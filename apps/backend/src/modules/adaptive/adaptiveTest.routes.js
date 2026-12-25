@@ -9,9 +9,10 @@ router.post("/session", protect, async (req, res) => {
   try {
     const { totalQuestions, startingDifficulty, testId } = req.body;
     const session = await adaptiveTestService.createSession(req.user.id, {
-      totalQuestions: parseInt(totalQuestions) || 30,
+      totalQuestions: totalQuestions ?? 30,
       startingDifficulty: startingDifficulty || "medium",
       testId,
+      user: req.user,
     });
     res.status(201).json({ success: true, data: session });
   } catch (error) {
@@ -22,10 +23,12 @@ router.post("/session", protect, async (req, res) => {
 });
 
 router.get("/session/:sessionId/next", protect, async (req, res) => {
+  res.set("Cache-Control", "private, no-store");
   try {
     const question = await adaptiveTestService.getNextQuestion(
       req.params.sessionId,
       req.user.id,
+      req.user,
     );
     if (!question) {
       return res.json({
@@ -45,19 +48,12 @@ router.get("/session/:sessionId/next", protect, async (req, res) => {
 router.post("/session/:sessionId/answer", protect, async (req, res) => {
   try {
     const { questionId, selectedOption, timeSpent } = req.body;
-    const parsedOption =
-      selectedOption === null ||
-      selectedOption === undefined ||
-      selectedOption === ""
-        ? null
-        : Number.parseInt(selectedOption, 10);
-    const normalizedOption = Number.isNaN(parsedOption) ? null : parsedOption;
     const result = await adaptiveTestService.submitAnswer(
       req.params.sessionId,
       req.user.id,
       questionId,
-      normalizedOption,
-      parseInt(timeSpent, 10) || 0,
+      selectedOption,
+      timeSpent,
     );
     res.json({ success: true, data: result });
   } catch (error) {
@@ -77,6 +73,21 @@ router.post("/session/:sessionId/complete", protect, async (req, res) => {
   } catch (error) {
     res
       .status(400)
+      .json({ success: false, message: sanitizeErrorMessage(error) });
+  }
+});
+
+router.get("/session/:sessionId/history", protect, async (req, res) => {
+  try {
+    const history = await adaptiveTestService.getSessionHistory(
+      req.params.sessionId,
+      req.user.id,
+    );
+    res.set("Cache-Control", "private, no-store");
+    res.json({ success: true, data: history });
+  } catch (error) {
+    res
+      .status(404)
       .json({ success: false, message: sanitizeErrorMessage(error) });
   }
 });

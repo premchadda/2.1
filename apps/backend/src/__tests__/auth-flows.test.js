@@ -211,11 +211,33 @@ describe("Phone signup email verification", () => {
   const mockGenerateToken = jest.fn(() => "test-access-token");
   const mockSetAuthCookies = jest.fn();
   let mockTwoFactorGlobal = false;
-  const otpData = JSON.stringify({
-    otp: "123456",
-    expiresAt: Date.now() + 10 * 60 * 1000,
-    attempts: 0,
+  const mockRedisData = new Map();
+  const mockRedisEval = jest.fn(async (script, count, key, ...args) => {
+    expect(count).toBe(1);
+    if (script.includes("KEEPTTL")) {
+      const [expected, action, replacement] = args;
+      if (mockRedisData.get(key) !== expected) return 0;
+      if (action === "delete") mockRedisData.delete(key);
+      else mockRedisData.set(key, replacement);
+      return 1;
+    }
+    if (script.includes("INCR")) {
+      const [limit] = args;
+      const value = Number(mockRedisData.get(key) ?? 0);
+      if (value >= Number(limit)) return 0;
+      mockRedisData.set(key, String(value + 1));
+      return 1;
+    }
+    throw new Error("Unexpected Redis script");
   });
+  const mockInvalidateResponseCache = jest.fn(async () => {});
+  const mockSendOtp = jest.fn(async () => ({ success: true }));
+  const seedOtp = (attempts = 0, expiresAt = Date.now() + 600_000) => {
+    mockRedisData.set(
+      "otp:9876543210",
+      JSON.stringify({ otp: "123456", expiresAt, attempts }),
+    );
+  };
 
   jest.unstable_mockModule(
     "../infrastructure/database/postgres-helpers.js",
@@ -232,13 +254,22 @@ describe("Phone signup email verification", () => {
   );
 
   jest.unstable_mockModule("../infrastructure/cache/redisClient.js", () => ({
+    isRedisReady: () => true,
+    recordRedisFailure: jest.fn(),
+    recordRedisSuccess: jest.fn(),
     getRedisClient: () => ({
       status: "ready",
-      get: async (key) => (String(key).startsWith("otp:") ? otpData : null),
-      setex: async () => "OK",
-      set: async () => "OK",
-      del: async () => 1,
+      get: async (key) => mockRedisData.get(key) ?? null,
+      setex: async (key, ttl, value) => {
+        mockRedisData.set(key, value);
+        return "OK";
+      },
+      eval: (...args) => mockRedisEval(...args),
     }),
+  }));
+
+  jest.unstable_mockModule("../middleware/responseCache.middleware.js", () => ({
+    invalidateResponseCache: (...args) => mockInvalidateResponseCache(...args),
   }));
 
   jest.unstable_mockModule("../middleware/auth.middleware.js", () => ({
@@ -268,7 +299,7 @@ describe("Phone signup email verification", () => {
   jest.unstable_mockModule("../services/SmsService.js", () => ({
     default: {
       isEnabled: async () => true,
-      sendOtp: async () => ({ success: true }),
+      sendOtp: (...args) => mockSendOtp(...args),
     },
   }));
 
@@ -300,14 +331,15 @@ describe("Phone signup email verification", () => {
     getClientIp: () => "127.0.0.1",
   }));
 
-  const invokeVerifyOtp = async (body) => {
+  const invokePhoneRoute = async (path, body, user = undefined) => {
     const router = (await import("../api/routes/phoneAuth.js")).default;
     const layer = router.stack.find(
-      (l) => l.route && l.route.path === "/verify-otp" && l.route.methods.post,
+      (l) => l.route && l.route.path === path && l.route.methods.post,
     );
     const handler = layer.route.stack[layer.route.stack.length - 1].handle;
     const req = {
       body,
+      user,
       headers: {},
       ip: "127.0.0.1",
       socket: { remoteAddress: "127.0.0.1" },
@@ -334,6 +366,8 @@ describe("Phone signup email verification", () => {
     return res;
   };
 
+  const invokeVerifyOtp = (body) => invokePhoneRoute("/verify-otp", body);
+
   const findCall = (pattern) =>
     mockDbQuery.mock.calls.find(([sql]) => pattern.test(String(sql)));
 
@@ -342,8 +376,89 @@ describe("Phone signup email verification", () => {
     process.env.JWT_REFRESH_SECRET = "test-refresh-secret";
     process.env.JWT_SECRET = "test-jwt-secret";
     mockTwoFactorGlobal = false;
+    mockRedisData.clear();
+    seedOtp();
     mockDbQuery.mockImplementation(async () => ({ rows: [] }));
     mockPoolQuery.mockResolvedValue({ rows: [] });
+  });
+
+  test("concurrent invalid guesses cannot bypass the three-attempt limit", async () => {
+    const bad = { phoneNumber: "9876543210", otp: "111111" };
+    const attempts = await Promise.all(
+      Array.from({ length: 5 }, () => invokeVerifyOtp(bad)),
+    );
+    expect(attempts.every((res) => res.statusCode === 400)).toBe(true);
+    expect(attempts.filter((res) => res.body.error === "Invalid OTP")).toHaveLength(2);
+    expect(attempts.filter((res) => res.body.error === "Too many failed attempts")).toHaveLength(1);
+    expect(mockRedisData.has("otp:9876543210")).toBe(false);
+    expect(mockDbQuery).not.toHaveBeenCalled();
+    const replay = await invokeVerifyOtp({ ...bad, otp: "123456" });
+    expect(replay.statusCode).toBe(400);
+  });
+
+  test("only one concurrent correct guess can issue a session", async () => {
+    mockDbQuery.mockImplementation(async (sql) => {
+      if (/INSERT INTO users/i.test(String(sql))) return { rows: [{ id: 42 }] };
+      return { rows: [] };
+    });
+    const body = { phoneNumber: "9876543210", otp: "123456" };
+    const outcomes = await Promise.all([invokeVerifyOtp(body), invokeVerifyOtp(body)]);
+    expect(outcomes.map((res) => res.statusCode).sort()).toEqual([200, 400]);
+    expect(mockSetAuthCookies).toHaveBeenCalledTimes(1);
+    expect(mockRedisData.has("otp:9876543210")).toBe(false);
+  });
+
+  test("a failed attempt keeps the original expiry; linking shares the attempt limit", async () => {
+    const expiresAt = Date.now() + 123_000;
+    seedOtp(1, expiresAt);
+    const body = { phoneNumber: "9876543210", otp: "111111" };
+    const first = await invokeVerifyOtp(body);
+    expect(first.statusCode).toBe(400);
+    expect(JSON.parse(mockRedisData.get("otp:9876543210"))).toMatchObject({
+      attempts: 2,
+      expiresAt,
+    });
+    expect(mockRedisEval.mock.calls[0][0]).toContain("KEEPTTL");
+    const second = await invokePhoneRoute("/link-phone", body, { id: 42 });
+    expect(second.body.error).toBe("Too many failed attempts");
+    expect(mockRedisData.has("otp:9876543210")).toBe(false);
+  });
+
+  test("a concurrent resend cannot be deleted or accepted by an older verification", async () => {
+    const nextExpiry = Date.now() + 300_000;
+    // The first CAS observes a new challenge issued after the old GET.
+    mockRedisEval.mockImplementationOnce(async (script, count, key) => {
+      mockRedisData.set(key, JSON.stringify({ otp: "654321", attempts: 0, expiresAt: nextExpiry }));
+      return 0;
+    });
+    const res = await invokeVerifyOtp({ phoneNumber: "9876543210", otp: "123456" });
+    expect(res.statusCode).toBe(400);
+    expect(res.body.error).toBe("Invalid OTP");
+    expect(mockDbQuery).not.toHaveBeenCalled();
+    expect(JSON.parse(mockRedisData.get("otp:9876543210"))).toEqual({
+      otp: "654321",
+      attempts: 1,
+      expiresAt: nextExpiry,
+    });
+  });
+
+  test("an expired challenge cannot access account lookup", async () => {
+    seedOtp(0, Date.now() - 1);
+    const res = await invokeVerifyOtp({ phoneNumber: "9876543210", otp: "123456" });
+    expect(res.statusCode).toBe(400);
+    expect(res.body.error).toBe("OTP expired");
+    expect(mockDbQuery).not.toHaveBeenCalled();
+    expect(mockRedisData.has("otp:9876543210")).toBe(false);
+  });
+
+  test("parallel OTP sends are capped at three per window", async () => {
+    const body = { phoneNumber: "9876543210" };
+    const outcomes = await Promise.all(
+      Array.from({ length: 5 }, () => invokePhoneRoute("/send-otp", body)),
+    );
+    expect(outcomes.map((res) => res.statusCode).sort()).toEqual([200, 200, 200, 429, 429]);
+    expect(mockSendOtp).toHaveBeenCalledTimes(3);
+    expect(mockRedisData.get("otp:rate:9876543210")).toBe("3");
   });
 
   test("does not mark a caller-supplied email as verified on phone signup", async () => {
@@ -462,6 +577,7 @@ describe("Phone signup email verification", () => {
 
     expect(res.statusCode).toBe(200);
     expect(res.body.requires2FA).toBe(true);
+    expect(mockRedisData.has("otp:9876543210")).toBe(false);
     expect(res.body.data?.tempToken).toBeTruthy();
     const decoded = jwt.verify(
       res.body.data.tempToken,

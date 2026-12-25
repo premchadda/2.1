@@ -102,7 +102,8 @@ describe("PracticeSessionCanvas - Interactive Socratic Tutor", () => {
       />,
     );
 
-    const tutorBtn = screen.getByText("AI Hint");
+    const tutorBtn = screen.getByText("AI Hint").closest("button");
+    tutorBtn.focus();
     fireEvent.click(tutorBtn);
 
     // Socratic drawer should open
@@ -123,6 +124,11 @@ describe("PracticeSessionCanvas - Interactive Socratic Tutor", () => {
         screen.getByText(/Recall that the square root of a number/i),
       ).toBeInTheDocument();
     });
+    const dialog = screen.getByRole("dialog", { name: /socratic ai study tutor/i });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(document.activeElement, { key: "Escape" });
+    expect(dialog).not.toBeInTheDocument();
+    expect(tutorBtn).toHaveFocus();
   });
 
   it("allows unlocking Step 2 deduction hint with candidate attempt analysis", async () => {

@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import React, {
   useState,
   useEffect,
@@ -60,6 +61,7 @@ export default function ServerLogsManager() {
   const [customTestMsg, setCustomTestMsg] = useState("");
   const [testLogLevel, setTestLogLevel] = useState("info");
   const [showTestModal, setShowTestModal] = useState(false);
+  const [publishingTestLog, setPublishingTestLog] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [deferredPrompt, setDeferredPrompt] = useState(null);
   const [isInstallable, setIsInstallable] = useState(false);
@@ -505,6 +507,8 @@ export default function ServerLogsManager() {
 
   // Send a test log
   const handleSendTestLog = async () => {
+    if (publishingTestLog) return;
+    setPublishingTestLog(true);
     try {
       const msg =
         customTestMsg.trim() ||
@@ -521,6 +525,8 @@ export default function ServerLogsManager() {
         "Failed to publish test log: " +
           (err.response?.data?.message || err.message),
       );
+    } finally {
+      setPublishingTestLog(false);
     }
   };
 
@@ -1206,7 +1212,13 @@ export default function ServerLogsManager() {
 
       {/* Test Log Modal */}
       {showTestModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+        <DialogSurface
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+          label="Publish Live Test Log"
+          onDismiss={() => setShowTestModal(false)}
+          dismissDisabled={publishingTestLog}
+          aria-busy={publishingTestLog}
+        >
           <div className="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl w-full max-w-md p-5 shadow-2xl space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="font-bold text-gray-900 dark:text-white flex items-center gap-2">
@@ -1215,6 +1227,9 @@ export default function ServerLogsManager() {
               </h3>
               <button
                 onClick={() => setShowTestModal(false)}
+                disabled={publishingTestLog}
+                aria-label="Close test log dialog"
+                data-dialog-initial-focus
                 className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
               >
                 <X className="w-5 h-5" />
@@ -1231,6 +1246,8 @@ export default function ServerLogsManager() {
                     key={lvl}
                     type="button"
                     onClick={() => setTestLogLevel(lvl)}
+                    disabled={publishingTestLog}
+                    aria-pressed={testLogLevel === lvl}
                     className={`py-1.5 text-xs font-semibold uppercase rounded-lg border transition-all ${
                       testLogLevel === lvl
                         ? "bg-indigo-600 text-white border-indigo-600 shadow-sm"
@@ -1255,6 +1272,7 @@ export default function ServerLogsManager() {
                 rows={3}
                 placeholder="Enter log message to emit..."
                 value={customTestMsg}
+                disabled={publishingTestLog}
                 onChange={(e) => setCustomTestMsg(e.target.value)}
                 className="w-full text-xs p-2.5 bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-lg text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
@@ -1264,6 +1282,7 @@ export default function ServerLogsManager() {
               <button
                 type="button"
                 onClick={() => setShowTestModal(false)}
+                disabled={publishingTestLog}
                 className="px-3 py-1.5 text-xs font-medium rounded-lg text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-slate-800 transition-colors"
               >
                 Cancel
@@ -1271,6 +1290,7 @@ export default function ServerLogsManager() {
               <button
                 type="button"
                 onClick={handleSendTestLog}
+                disabled={publishingTestLog}
                 className="px-4 py-1.5 text-xs font-semibold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm transition-colors flex items-center gap-1.5"
               >
                 <Send className="w-3.5 h-3.5" />
@@ -1278,7 +1298,7 @@ export default function ServerLogsManager() {
               </button>
             </div>
           </div>
-        </div>
+        </DialogSurface>
       )}
     </div>
   );

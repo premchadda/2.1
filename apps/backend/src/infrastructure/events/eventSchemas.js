@@ -65,7 +65,14 @@ export const NotificationSentSchema = z.object({
   message: z.string(),
 });
 
+export const ScheduledReminderEmailSchema = z.object({
+  source: z.literal("scheduler"),
+  userId: z.number().int().positive(),
+  notificationUuid: z.uuid(),
+});
+
 export const DomainEventSchemas = {
+  scheduled_reminder_email: ScheduledReminderEmailSchema,
   test_started: TestStartedSchema,
   test_submitted: TestSubmittedSchema,
   question_answered: QuestionAnsweredSchema,

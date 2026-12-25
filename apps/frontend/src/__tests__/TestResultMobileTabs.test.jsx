@@ -461,3 +461,35 @@ describe("TestResult Mobile Tabs", () => {
     ).not.toBeInTheDocument();
   });
 });
+
+it("dismisses the actual reattempt dialog without starting a new attempt (ID 26)", async () => {
+  render(
+    <HelmetProvider>
+      <MemoryRouter
+        initialEntries={["/ssc-cgl/tests/test-123/result"]}
+        future={ROUTER_FUTURE_FLAGS}
+      >
+        <Routes>
+          <Route
+            path="/:seriesSlug/tests/:testId/result"
+            element={<TestResult />}
+          />
+        </Routes>
+      </MemoryRouter>
+    </HelmetProvider>,
+  );
+  const opener = (
+    await screen.findAllByRole("button", { name: /Reattempt Test/ })
+  )[0];
+  opener.focus();
+  fireEvent.click(opener);
+  const dialog = await screen.findByRole("dialog", {
+    name: "Reattempt This Test?",
+  });
+  expect(
+    within(dialog).getByRole("button", { name: "No, Cancel" }),
+  ).toHaveFocus();
+  fireEvent.keyDown(document.activeElement, { key: "Escape" });
+  expect(dialog).not.toBeInTheDocument();
+  expect(opener).toHaveFocus();
+});

@@ -1,5 +1,3 @@
-SET LOCAL lock_timeout = '5s';
-
 CREATE TABLE public.catalog_quiz_attempts (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   quiz_id integer REFERENCES public.quizzes(id) ON DELETE SET NULL,

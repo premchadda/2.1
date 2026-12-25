@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, describe, test, expect } from "vitest";
+import { afterEach, describe, test, expect, vi } from "vitest";
 import {
   clearCsrfToken,
   getCsrfToken,
@@ -193,6 +193,74 @@ describe("Admin Panel Security & apiClient Validation", () => {
       expect(refreshes).toBe(1);
       expect(getCsrfToken()).toBe("new-csrf");
     });
+
+    test.each([
+      ["/api/auth/login-history", "/auth/login-history"],
+      ["/auth/register-extra", "/auth/register-extra"],
+      ["api/auth/refresh-status", "/auth/refresh-status"],
+      ["/api/admin/users?next=/auth/login", "/admin/users?next=/auth/login"],
+      ["/admin/users#/auth/register", "/admin/users#/auth/register"],
+    ])(
+      "refreshes protected endpoint %s without unauthorized event",
+      async (url, normalized) => {
+        applyAuthSession({ rememberMe: true });
+        const unauthorized = vi.fn();
+        window.addEventListener("unauthorized", unauthorized);
+        const adapter = vi.fn(async (config) => {
+          if (config.url !== "/auth/refresh" && !config._authRefreshAttempted) {
+            throw Object.assign(new Error("Access expired"), {
+              config,
+              response: { status: 401, headers: {}, data: {} },
+            });
+          }
+          return { config, status: 200, headers: {}, data: { success: true } };
+        });
+        apiClient.defaults.adapter = adapter;
+        try {
+          await expect(apiClient.get(url)).resolves.toMatchObject({
+            status: 200,
+          });
+          expect(adapter.mock.calls.map(([config]) => config.url)).toEqual([
+            normalized,
+            "/auth/refresh",
+            normalized,
+          ]);
+          expect(unauthorized).not.toHaveBeenCalled();
+        } finally {
+          window.removeEventListener("unauthorized", unauthorized);
+        }
+      },
+    );
+
+    test.each([
+      ["/api/auth/login?source=app", "/auth/login?source=app"],
+      ["/auth/register/", "/auth/register/"],
+      ["api/auth/refresh#ignored", "/auth/refresh#ignored"],
+      ["/auth/login/subroute", "/auth/login/subroute"],
+    ])(
+      "does not recursively refresh auth endpoint %s",
+      async (url, normalized) => {
+        applyAuthSession({ rememberMe: true });
+        const unauthorized = vi.fn();
+        window.addEventListener("unauthorized", unauthorized);
+        const adapter = vi.fn(async (config) => {
+          throw Object.assign(new Error("Unauthorized"), {
+            config,
+            response: { status: 401, headers: {}, data: {} },
+          });
+        });
+        apiClient.defaults.adapter = adapter;
+        try {
+          await expect(apiClient.post(url, {})).rejects.toThrow("Unauthorized");
+          expect(adapter.mock.calls.map(([config]) => config.url)).toEqual([
+            normalized,
+          ]);
+          expect(unauthorized).toHaveBeenCalledTimes(1);
+        } finally {
+          window.removeEventListener("unauthorized", unauthorized);
+        }
+      },
+    );
 
     test("leaves the multipart content type and boundary to the adapter", async () => {
       const data = new FormData();

@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useEffect, useMemo } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
@@ -39,6 +40,7 @@ export default function NavigationManager() {
   const [navItems, setNavItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
+  const [savingForm, setSavingForm] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [search, setSearch] = useState("");
   const [filterCategory, setFilterCategory] = useState("all");
@@ -92,6 +94,8 @@ export default function NavigationManager() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (savingForm) return;
+    setSavingForm(true);
     const payload = {
       id: formData.id,
       label: formData.label,
@@ -125,6 +129,8 @@ export default function NavigationManager() {
     } catch (error) {
       logger.error("Failed to save navigation item:", error);
       toast.error("Failed to save navigation item");
+    } finally {
+      setSavingForm(false);
     }
   };
 
@@ -226,15 +232,6 @@ export default function NavigationManager() {
     setEditingId(null);
     setShowForm(false);
   };
-
-  useEffect(() => {
-    if (!showForm) return;
-    const onKeyDown = (e) => {
-      if (e.key === "Escape") resetForm();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [showForm]);
 
   const CATEGORY_LABELS = {
     dashboard: "Dashboard",
@@ -771,11 +768,15 @@ export default function NavigationManager() {
       {showForm &&
         typeof document !== "undefined" &&
         createPortal(
-          <div
+          <DialogSurface
             className="fixed inset-0 bg-black/60 backdrop-blur-[2px] flex items-end sm:items-center justify-center z-[9999] p-0 sm:p-4 animate-fade-in"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) resetForm();
-            }}
+            label={
+              editingId ? "Edit Navigation Item" : "Create Navigation Item"
+            }
+            onDismiss={resetForm}
+            dismissDisabled={savingForm}
+            aria-busy={savingForm}
+            closeOnBackdrop
           >
             <div className="bg-white dark:bg-gray-800 rounded-t-2xl sm:rounded-2xl shadow-2xl w-full sm:max-w-2xl max-h-[92dvh] sm:max-h-[90vh] flex flex-col overflow-hidden border border-gray-200 dark:border-gray-700 animate-scale-up">
               <div className="flex items-center justify-between p-4 sm:p-6 border-b border-gray-200 dark:border-gray-700 bg-gray-50/80 dark:bg-gray-800/80 shrink-0">
@@ -794,7 +795,8 @@ export default function NavigationManager() {
                 </div>
                 <button
                   onClick={resetForm}
-                  aria-label="Close"
+                  disabled={savingForm}
+                  aria-label="Close navigation form"
                   className="w-9 h-9 grid place-items-center rounded-xl hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition shrink-0"
                 >
                   <X className="w-5 h-5" />
@@ -815,6 +817,7 @@ export default function NavigationManager() {
                     </label>
                     <input
                       id="id"
+                      data-dialog-initial-focus={!editingId ? "" : undefined}
                       type="text"
                       value={formData.id}
                       onChange={(e) =>
@@ -840,6 +843,7 @@ export default function NavigationManager() {
                     </label>
                     <input
                       id="label"
+                      data-dialog-initial-focus={editingId ? "" : undefined}
                       type="text"
                       value={formData.label}
                       onChange={(e) =>
@@ -1054,12 +1058,14 @@ export default function NavigationManager() {
                   <button
                     type="button"
                     onClick={resetForm}
+                    disabled={savingForm}
                     className="w-full sm:w-auto px-5 py-2.5 border border-gray-200 dark:border-gray-600 text-gray-700 dark:text-gray-300 rounded-xl hover:bg-gray-50 dark:hover:bg-gray-700 font-semibold text-sm transition"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
+                    disabled={savingForm}
                     className="w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white px-6 py-2.5 rounded-xl font-semibold shadow-lg shadow-indigo-500/20 text-sm transition active:scale-[0.98]"
                   >
                     <Save className="w-4 h-4" />
@@ -1068,7 +1074,7 @@ export default function NavigationManager() {
                 </div>
               </form>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
     </div>

@@ -1,4 +1,5 @@
-import { useState, useEffect } from "react";
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
+import { useState } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
 import { userAPI, authAPI } from "../../../shared/lib/dataService";
@@ -24,16 +25,6 @@ function ProfileSecurityTab({ user, refreshUser, logout, navigate }) {
   const [sessions, setSessions] = useState([]);
   const [sessionsLoading, setSessionsLoading] = useState(false);
   const { confirm, ConfirmDialog } = useConfirm();
-
-  // Lock background scrolling while the sessions modal is open
-  useEffect(() => {
-    if (!showSessionsModal) return;
-    const originalOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.body.style.overflow = originalOverflow;
-    };
-  }, [showSessionsModal]);
 
   const handleSyncProfile = async () => {
     try {
@@ -230,6 +221,7 @@ function ProfileSecurityTab({ user, refreshUser, logout, navigate }) {
             icon={<Smartphone className="w-4 h-4 text-indigo-500" />}
             iconBg="#EEF2FF"
             label="Session Management"
+            keyboardAction
             sub="View and manage active devices"
             onClick={() => {
               setShowSessionsModal(true);
@@ -265,7 +257,11 @@ function ProfileSecurityTab({ user, refreshUser, logout, navigate }) {
 
       {showSessionsModal &&
         createPortal(
-          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm animate-fade-in">
+          <DialogSurface
+            label="Active Sessions"
+            onDismiss={() => setShowSessionsModal(false)}
+            className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm animate-fade-in"
+          >
             <div className="bg-white dark:bg-gray-800 rounded-3xl w-full max-w-md overflow-hidden shadow-2xl flex flex-col max-h-[80vh] max-h-[80dvh]">
               <div className="p-5 border-b border-gray-100 dark:border-gray-700 flex justify-between items-center">
                 <div>
@@ -277,6 +273,7 @@ function ProfileSecurityTab({ user, refreshUser, logout, navigate }) {
                   </p>
                 </div>
                 <button
+                  aria-label="Close active sessions"
                   onClick={() => setShowSessionsModal(false)}
                   className="p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-full text-gray-500 transition-colors"
                 >
@@ -397,7 +394,7 @@ function ProfileSecurityTab({ user, refreshUser, logout, navigate }) {
                 )}
               </div>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
       {ConfirmDialog}

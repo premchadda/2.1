@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import React from "react";
 import { createPortal } from "react-dom";
 import { Layers, X } from "lucide-react";
@@ -84,10 +85,17 @@ export default function CurriculumGeneralModal({
   }
 
   return createPortal(
-    <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[9999] p-4 animate-fade-in">
+    <DialogSurface
+      labelledBy="admin-dialog-109-title"
+      onDismiss={() => setModalConfig(null)}
+      className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[9999] p-4 animate-fade-in"
+    >
       <div className="bg-white dark:bg-gray-800 rounded-xl shadow-2xl max-w-md w-full max-h-[90vh] overflow-y-auto">
         <div className="p-4 border-b border-gray-100 flex justify-between items-center bg-gray-50 dark:bg-gray-900">
-          <h3 className="font-bold text-gray-900 dark:text-white capitalize flex items-center gap-2">
+          <h3
+            id="admin-dialog-109-title"
+            className="font-bold text-gray-900 dark:text-white capitalize flex items-center gap-2"
+          >
             <Layers className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
             {modalConfig.item ? "Edit" : "Add"}{" "}
             {modalConfig.tabId === "subjects"
@@ -97,6 +105,8 @@ export default function CurriculumGeneralModal({
                 )?.label.slice(0, -1)}
           </h3>
           <button
+            aria-label="Close dialog"
+            type="button"
             onClick={() => setModalConfig(null)}
             className="text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:text-gray-400"
           >
@@ -537,7 +547,7 @@ export default function CurriculumGeneralModal({
           </div>
         </form>
       </div>
-    </div>,
+    </DialogSurface>,
     document.body,
   );
 }

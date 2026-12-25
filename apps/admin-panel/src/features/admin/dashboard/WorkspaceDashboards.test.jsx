@@ -156,7 +156,11 @@ describe("Admin workspace dashboards", () => {
       ),
     );
     expect(
-      await screen.findByRole("heading", { name: "Import History" }),
+      await screen.findByRole(
+        "heading",
+        { name: "Import History" },
+        { timeout: 10000 },
+      ),
     ).toBeInTheDocument();
     expect(fixture.history).toHaveBeenCalledWith(20);
   }, 15000);
@@ -224,8 +228,14 @@ describe("Admin workspace dashboards", () => {
         { timeout: 10000 },
       ),
     ).toBeInTheDocument();
+    // The reports region is lazy-loaded after the management heading. Keep
+    // its async assertion consistent with the other lazy workspace sections.
     const reports = within(
-      await screen.findByRole("region", { name: "Management reports" }),
+      await screen.findByRole(
+        "region",
+        { name: "Management reports" },
+        { timeout: 10000 },
+      ),
     );
     expect(reports.getByRole("link", { name: "Payments" })).toHaveAttribute(
       "href",

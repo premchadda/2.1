@@ -1,84 +1,174 @@
 import { pool } from "../../infrastructure/database/postgres-helpers.js";
 import logger from "../../infrastructure/logger/logger.js";
 
+import {
+  assertDocumentName,
+  assertDocumentText,
+  iterateChunkRanges,
+  RAG_INSERT_BATCH_SIZE,
+  RAG_MAX_CHUNKS,
+} from "./ragChunking.js";
+import { assertRagIngestionAuthorized } from "./ragIngestionGuard.js";
+
+const MAX_CONCURRENT_INDEX_JOBS = 2;
+const INDEX_JOB_TIMEOUT_MS = 120_000;
+const RETRYABLE_TRANSACTION_CODES = new Set(["40001", "40P01", "55P03"]);
+let activeIndexJobs = 0;
+
 /**
- * GIN tsvector full-text-search RAG Service
+ * Persist a complete replacement in one transaction. Unlike an unguarded
+ * DELETE+INSERT, a per-name transaction advisory lock also serializes two
+ * simultaneous first-time imports of the same document. Readers observe
+ * the previous index until the complete replacement commits.
+ */
+async function replaceDocumentOnce(name, text, ranges, deadline) {
+  let client;
+  let inTransaction = false;
+  let commitStarted = false;
+  try {
+    client = await pool.connect();
+    await client.query("BEGIN");
+    inTransaction = true;
+    await client.query("SET LOCAL lock_timeout = '5s'");
+    await client.query(
+      "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))",
+      [`trstprep:rag:document:${name}`],
+    );
+    await client.query("DELETE FROM document_chunks WHERE document_name = $1", [
+      name,
+    ]);
+
+    for (
+      let offset = 0;
+      offset < ranges.length;
+      offset += RAG_INSERT_BATCH_SIZE
+    ) {
+      if (Date.now() > deadline) {
+        throw new Error("Document indexing exceeded its processing time limit");
+      }
+      const batch = ranges.slice(offset, offset + RAG_INSERT_BATCH_SIZE);
+      const params = [];
+      const values = batch.map(([start, end], index) => {
+        const parameter = index * 3;
+        params.push(name, offset + index, text.slice(start, end));
+        return `($${parameter + 1}, $${parameter + 2}, $${parameter + 3})`;
+      });
+      await client.query(
+        `INSERT INTO document_chunks (document_name, chunk_index, content)
+         VALUES ${values.join(", ")}`,
+        params,
+      );
+    }
+
+    if (Date.now() > deadline) {
+      throw new Error("Document indexing exceeded its processing time limit");
+    }
+    commitStarted = true;
+    await client.query("COMMIT");
+    inTransaction = false;
+    return { ok: true };
+  } catch (error) {
+    if (client && inTransaction) {
+      try {
+        await client.query("ROLLBACK");
+        inTransaction = false;
+        // Only retry an explicitly aborted transaction. A lost COMMIT response
+        // is ambiguous, so never automatically replay it as if nothing changed.
+        if (!commitStarted && RETRYABLE_TRANSACTION_CODES.has(error.code)) {
+          return { ok: false, retryable: true, error };
+        }
+      } catch {
+        // Release with an error below to discard a potentially broken client.
+      }
+    }
+    throw error;
+  } finally {
+    if (client)
+      client.release(
+        inTransaction
+          ? new Error("RAG index transaction state unknown")
+          : undefined,
+      );
+  }
+}
+
+/**
+ * GIN tsvector full-text-search RAG Service. This document path does not call
+ * the paid semantic embedding provider.
  */
 export const ragService = {
   /**
-   * Split text into overlapping chunks (capped so a giant extraction can't
-   * blow up rows/memory in a single ingest transaction).
+   * Compatibility helper for callers/tests that explicitly need the chunks.
+   * Ingestion retains only source ranges, not duplicated strings.
    */
-  chunkText(text, chunkSize = 1000, chunkOverlap = 200, maxChunks = 200) {
-    const chunks = [];
-    if (!text || typeof text !== "string") return chunks;
-    let startIndex = 0;
-    while (startIndex < text.length && chunks.length < maxChunks) {
-      const endIndex = Math.min(startIndex + chunkSize, text.length);
-      chunks.push(text.substring(startIndex, endIndex));
-      if (endIndex === text.length) break;
-      startIndex += chunkSize - chunkOverlap;
-    }
-    return chunks;
+  chunkText(
+    text,
+    chunkSize = 1000,
+    chunkOverlap = 200,
+    maxChunks = RAG_MAX_CHUNKS,
+  ) {
+    if (!text || typeof text !== "string") return [];
+    assertDocumentText(text);
+    return Array.from(
+      iterateChunkRanges(text, chunkSize, chunkOverlap, maxChunks),
+      ([start, end]) => text.slice(start, end),
+    );
   },
 
-  /**
-   * Add a document to the RAG system
-   */
   async addDocument(documentName, text) {
-    const safeName = String(documentName || "").substring(0, 255);
-    if (!safeName)
-      return { success: false, message: "Document name is required" };
-    const chunks = this.chunkText(text);
-    if (chunks.length === 0)
-      return { success: false, message: "No content to index" };
-
-    let client;
+    assertRagIngestionAuthorized();
+    if (activeIndexJobs >= MAX_CONCURRENT_INDEX_JOBS) {
+      return {
+        success: false,
+        message: "Document indexer is busy; retry shortly",
+      };
+    }
+    activeIndexJobs++;
     try {
-      client = await pool.connect();
-      await client.query("BEGIN");
-
-      // Delete existing chunks for same document to prevent duplicates
-      await client.query(
-        "DELETE FROM document_chunks WHERE document_name = $1",
-        [safeName],
-      );
-
-      if (chunks.length > 0) {
-        // Multi-row batch insert to minimize network roundtrips
-        const BATCH_SIZE = 50;
-        for (let b = 0; b < chunks.length; b += BATCH_SIZE) {
-          const slice = chunks.slice(b, b + BATCH_SIZE);
-          const values = [];
-          const params = [];
-          slice.forEach((chunk, idx) => {
-            const chunkIdx = b + idx;
-            const offset = idx * 3;
-            values.push(`($${offset + 1}, $${offset + 2}, $${offset + 3})`);
-            params.push(safeName, chunkIdx, chunk);
-          });
-          await client.query(
-            `INSERT INTO document_chunks (document_name, chunk_index, content)
-             VALUES ${values.join(", ")}`,
-            params,
-          );
+      let ranges;
+      try {
+        assertDocumentName(documentName);
+        assertDocumentText(text);
+        // Preflight every range before opening a transaction or deleting prior
+        // rows. Memory is bounded to the capped number of offset pairs.
+        ranges = Array.from(iterateChunkRanges(text));
+      } catch (error) {
+        if (error instanceof RangeError) {
+          return { success: false, message: error.message };
         }
+        throw error;
       }
 
-      await client.query("COMMIT");
+      const deadline = Date.now() + INDEX_JOB_TIMEOUT_MS;
+      let result = await replaceDocumentOnce(
+        documentName,
+        text,
+        ranges,
+        deadline,
+      );
+      if (!result.ok && result.retryable && Date.now() < deadline) {
+        // One bounded retry for deadlocks, serialization failures and lock
+        // contention after a confirmed rollback. No provider calls are repeated.
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        result = await replaceDocumentOnce(
+          documentName,
+          text,
+          ranges,
+          deadline,
+        );
+      }
+      if (!result.ok) throw result.error;
+
       logger.info(
-        { document: safeName, chunks: chunks.length },
+        { document: documentName, chunks: ranges.length },
         "[RAG] Document indexed",
       );
-      return { success: true, chunksCount: chunks.length };
+      return { success: true, chunksCount: ranges.length };
     } catch (error) {
-      if (client) {
-        await client.query("ROLLBACK").catch(() => {});
-      }
       logger.error({ err: error }, "[RAG] Indexing failed");
       throw error;
     } finally {
-      if (client) client.release();
+      activeIndexJobs--;
     }
   },
 
@@ -93,8 +183,12 @@ export const ragService = {
   async retrieveContext(query, limit = 3) {
     if (!query || typeof query !== "string") return "";
 
-    const runPass = async (client, dict) =>
-      client.query(
+    // pool.query establishes transaction-local identity on the RLS runtime
+    // pool. A directly borrowed client without BEGIN would lose the verified
+    // request's admin/user identity and silently return an empty corpus.
+    // Separate transactions preserve fallback after a missing dictionary.
+    const runPass = async (dict) =>
+      pool.query(
         `SELECT content, ts_rank_cd(tsv_content, plainto_tsquery($1, $2)) AS rank
        FROM document_chunks
        WHERE tsv_content @@ plainto_tsquery($1, $2)
@@ -103,14 +197,12 @@ export const ragService = {
         [dict, query, limit],
       );
 
-    let client;
     try {
-      client = await pool.connect();
       // Find matching chunks using standard plainto_tsquery and ts_rank
       let result = null;
       for (const dict of ["english", "simple", "hindi"]) {
         try {
-          result = await runPass(client, dict);
+          result = await runPass(dict);
         } catch (dictErr) {
           // Missing text-search dictionary (or bad config) — try the next.
           const code = String(dictErr?.code || "");
@@ -149,8 +241,6 @@ export const ragService = {
         /* failure logging is best-effort */
       }
       return "";
-    } finally {
-      if (client) client.release();
     }
   },
 };

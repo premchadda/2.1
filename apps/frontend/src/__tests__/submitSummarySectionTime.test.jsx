@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { useState } from "react";
 import SubmitSummaryModal from "../pages/tests/components/SubmitSummaryModal";
 
 describe("SubmitSummaryModal recorded section attribution", () => {
@@ -29,4 +30,49 @@ describe("SubmitSummaryModal recorded section attribution", () => {
     expect(within(row).getByText("00m 35s")).toBeInTheDocument();
     expect(within(dialog).getAllByText("00m 36s").length).toBeGreaterThan(0);
   });
+});
+
+it("traps summary keyboard focus, rejects dismissal during submission, and restores focus when cancelled (ID 36)", () => {
+  function Harness() {
+    const [open, setOpen] = useState(false);
+    const [pending, setPending] = useState(false);
+    return (
+      <>
+        <button onClick={() => setOpen(true)}>Review submission</button>
+        <SubmitSummaryModal
+          isOpen={open}
+          isSubmitting={pending}
+          onClose={() => setOpen(false)}
+          onSubmit={() => setPending(true)}
+        />
+      </>
+    );
+  }
+  render(<Harness />);
+  const opener = screen.getByRole("button", { name: "Review submission" });
+  opener.focus();
+  fireEvent.click(opener);
+  const dialog = screen.getByRole("dialog", { name: "Submit Test Summary" });
+  const close = within(dialog).getByRole("button", { name: "Close dialog" });
+  const submit = within(dialog).getByRole("button", {
+    name: "Confirm & Submit",
+  });
+  expect(close).toHaveFocus();
+  fireEvent.keyDown(close, { key: "Tab", shiftKey: true });
+  expect(submit).toHaveFocus();
+  fireEvent.keyDown(submit, { key: "Tab" });
+  expect(close).toHaveFocus();
+  fireEvent.keyDown(close, { key: "Escape" });
+  expect(dialog).not.toBeInTheDocument();
+  expect(opener).toHaveFocus();
+  fireEvent.click(opener);
+  fireEvent.click(screen.getByRole("button", { name: "Confirm & Submit" }));
+  const pendingDialog = screen.getByRole("dialog", {
+    name: "Submit Test Summary",
+  });
+  fireEvent.keyDown(pendingDialog, { key: "Escape" });
+  expect(pendingDialog).toBeInTheDocument();
+  expect(
+    within(pendingDialog).getByRole("button", { name: "Close dialog" }),
+  ).toBeDisabled();
 });

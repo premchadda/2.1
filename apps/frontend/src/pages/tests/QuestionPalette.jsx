@@ -121,6 +121,7 @@ function QuestionPalette({
         <div
           onClick={() => setShowPalette(false)}
           className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 md:hidden transition-all duration-300 animate-fade-in"
+          data-exam-shortcuts-block
           aria-hidden="true"
         />
       )}

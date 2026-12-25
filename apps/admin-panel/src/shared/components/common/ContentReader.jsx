@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { createPortal } from "react-dom";
 import { logger } from "@trstprep/shared-config";
 import {
@@ -33,12 +34,18 @@ export default function ContentReader({ isOpen, onClose, contentData }) {
   };
 
   return createPortal(
-    <div className="fixed inset-0 bg-gray-50 dark:bg-gray-900 z-[9999] overflow-y-auto animate-fade-in">
+    <DialogSurface
+      label={String(contentData?.title || "").trim() || "Study Material"}
+      onDismiss={onClose}
+      className="fixed inset-0 bg-gray-50 dark:bg-gray-900 z-[9999] overflow-y-auto animate-fade-in"
+    >
       {/* Header */}
       <div className="sticky top-0 bg-white border-b border-gray-200 shadow-sm z-10">
         <div className="max-w-4xl mx-auto px-4 py-4 flex items-center justify-between">
           <button
             onClick={onClose}
+            aria-label="Close content reader"
+            data-dialog-initial-focus
             className="p-2 hover:bg-gray-100 rounded-lg transition-colors"
           >
             <X className="w-5 h-5 text-gray-600" />
@@ -197,7 +204,7 @@ export default function ContentReader({ isOpen, onClose, contentData }) {
 
       {/* Footer Spacing */}
       <div className="h-20"></div>
-    </div>,
+    </DialogSurface>,
     document.body,
   );
 }

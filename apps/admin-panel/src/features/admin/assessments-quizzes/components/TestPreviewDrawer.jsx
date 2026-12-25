@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import React from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
@@ -14,11 +15,10 @@ export default function TestPreviewDrawer({
   if (!previewTest) return null;
 
   return createPortal(
-    <div
+    <DialogSurface
+      labelledBy="test-slide-title"
+      onDismiss={onClose}
       className="fixed inset-0 z-[9985] overflow-hidden"
-      aria-labelledby="test-slide-title"
-      role="dialog"
-      aria-modal="true"
     >
       <div className="absolute inset-0 overflow-hidden">
         {/* Backdrop */}
@@ -44,6 +44,7 @@ export default function TestPreviewDrawer({
                   </p>
                 </div>
                 <button
+                  aria-label="Close dialog"
                   onClick={onClose}
                   className="p-2 hover:bg-gray-200 dark:hover:bg-gray-700 rounded-lg text-gray-500 dark:text-gray-400"
                 >
@@ -239,7 +240,7 @@ export default function TestPreviewDrawer({
           </div>
         </div>
       </div>
-    </div>,
+    </DialogSurface>,
     document.body,
   );
 }

@@ -1,11 +1,31 @@
-import { describe, it, expect } from "@jest/globals";
-import {
+import { describe, it, expect, jest, beforeEach } from "@jest/globals";
+const rows = new Map();
+const mockQuery = jest.fn(async (sql, params) => {
+  const key = JSON.stringify(params.slice(0, 2));
+  const used = rows.get(key) ?? 0;
+  if (sql.includes("SELECT used_count")) {
+    return { rows: used ? [{ used_count: used }] : [] };
+  }
+  if (sql.includes("ON CONFLICT")) {
+    if (used >= params[2]) return { rows: [] };
+    rows.set(key, used + 1);
+    return { rows: [{ used_count: used + 1 }] };
+  }
+  throw new Error("Unexpected SQL");
+});
+jest.unstable_mockModule(
+  "../infrastructure/database/postgres-helpers.js",
+  () => ({
+    pool: { query: (...args) => mockQuery(...args) },
+  }),
+);
+const {
   calculateAttemptXP,
   calculateUserLevel,
   getStreakFreezeStatus,
   applyStreakFreeze,
   evaluateMilestoneBadges,
-} from "../services/core/gamificationService.js";
+} = await import("../services/core/gamificationService.js");
 
 describe("Gamification, XP & Milestone Badges Service", () => {
   describe("calculateAttemptXP", () => {
@@ -93,9 +113,13 @@ describe("Gamification, XP & Milestone Badges Service", () => {
   });
 
   describe("Streak Freeze Mechanism", () => {
-    it("provides 1 freeze for free users and 2 freezes for Pro pass users", () => {
-      const freeStatus = getStreakFreezeStatus(801, false);
-      const proStatus = getStreakFreezeStatus(802, true);
+    beforeEach(() => {
+      rows.clear();
+      mockQuery.mockClear();
+    });
+    it("provides 1 freeze for free users and 2 freezes for Pro pass users", async () => {
+      const freeStatus = await getStreakFreezeStatus(801, false);
+      const proStatus = await getStreakFreezeStatus(802, true);
 
       expect(freeStatus.maxFreezes).toBe(1);
       expect(freeStatus.availableFreezes).toBe(1);
@@ -106,20 +130,43 @@ describe("Gamification, XP & Milestone Badges Service", () => {
       expect(proStatus.canFreeze).toBe(true);
     });
 
-    it("consumes freeze token and preserves streak", () => {
+    it("consumes freeze token and preserves streak", async () => {
       const userId = 803;
-      const initial = getStreakFreezeStatus(userId, false);
+      const initial = await getStreakFreezeStatus(userId, false);
       expect(initial.availableFreezes).toBe(1);
 
-      const freezeResult = applyStreakFreeze(userId, 14, false);
+      const freezeResult = await applyStreakFreeze(userId, 14, false);
       expect(freezeResult.frozen).toBe(true);
       expect(freezeResult.preservedStreak).toBe(14);
       expect(freezeResult.availableFreezes).toBe(0);
 
       // Subsequent attempt in same month must fail
-      const secondAttempt = applyStreakFreeze(userId, 14, false);
+      const secondAttempt = await applyStreakFreeze(userId, 14, false);
       expect(secondAttempt.frozen).toBe(false);
       expect(secondAttempt.reason).toBe("NO_FREEZES_AVAILABLE");
+    });
+    it("uses a single conflict-guarded SQL statement per consumption", async () => {
+      const results = await Promise.all(
+        Array.from({ length: 8 }, () => applyStreakFreeze(900, 15, true)),
+      );
+      expect(results.filter((result) => result.frozen)).toHaveLength(2);
+      expect(mockQuery).toHaveBeenCalledTimes(8);
+      for (const [sql, params] of mockQuery.mock.calls) {
+        expect(sql).toContain("ON CONFLICT (user_id, month_start) DO UPDATE");
+        expect(sql).toContain("WHERE user_streak_freeze_usage.used_count < $3");
+        expect(params).toEqual([
+          900,
+          expect.stringMatching(/^\d{4}-\d{2}-01$/),
+          2,
+        ]);
+      }
+    });
+
+    it("does not grant a freeze when the persistent ledger fails", async () => {
+      mockQuery.mockRejectedValueOnce(new Error("database unavailable"));
+      await expect(applyStreakFreeze(900)).rejects.toThrow(
+        "database unavailable",
+      );
     });
   });
 

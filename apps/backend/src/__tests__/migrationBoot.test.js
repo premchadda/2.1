@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, jest } from "@jest/globals";
+import fs from "node:fs";
 import {
   createMigrationPool,
   getWritePool,
@@ -11,6 +12,8 @@ describe("boot migrations", () => {
   const original = {
     [timeoutKey]: process.env[timeoutKey],
     [urlKey]: process.env[urlKey],
+    ALLOW_STAGING_MIGRATIONS: process.env.ALLOW_STAGING_MIGRATIONS,
+    PG_MIGRATION_LOCK_TIMEOUT: process.env.PG_MIGRATION_LOCK_TIMEOUT,
   };
 
   afterEach(() => {
@@ -52,6 +55,70 @@ describe("boot migrations", () => {
       await migrations.end();
     }
   });
+
+  it.each([false, true])(
+    "locks historical SQL without rewriting it (staging opt-in: %s)",
+    async (allowStaging) => {
+      process.env.PG_MIGRATION_LOCK_TIMEOUT = "2s";
+      process.env.ALLOW_STAGING_MIGRATIONS = allowStaging ? "true" : "false";
+      const dir = new URL(
+        "../infrastructure/database/migrations/",
+        import.meta.url,
+      );
+      const history = "150_tests_active_status_created_index.sql";
+      const stage = "195_revision_artifact_stage.sql";
+      const applied = fs
+        .readdirSync(dir)
+        .filter(
+          (file) => file.endsWith(".sql") && file !== history && file !== stage,
+        )
+        .map((file) => ({ migration_name: file }));
+      const lockClient = {
+        query: jest.fn(async (sql) => {
+          if (sql.includes("pg_try_advisory_lock")) {
+            return { rows: [{ pg_try_advisory_lock: true }] };
+          }
+          if (sql === "SELECT migration_name FROM schema_migrations;") {
+            return { rows: applied };
+          }
+          return { rows: [] };
+        }),
+        release: jest.fn(),
+      };
+      const migrationClient = {
+        query: jest.fn().mockResolvedValue({ rows: [] }),
+        release: jest.fn(),
+      };
+      const pool = {
+        connect: jest
+          .fn()
+          .mockResolvedValueOnce(lockClient)
+          .mockResolvedValue(migrationClient),
+      };
+      await runMigrations(pool);
+      expect(migrationClient.query).toHaveBeenCalledWith(
+        "SET LOCAL lock_timeout = '2s'",
+      );
+      expect(migrationClient.query).toHaveBeenCalledWith(
+        fs.readFileSync(new URL(history, dir), "utf8").trim(),
+      );
+      const stageApplied = migrationClient.query.mock.calls.some(
+        ([sql, params]) =>
+          sql.startsWith("INSERT INTO schema_migrations") &&
+          params[0] === stage,
+      );
+      expect(stageApplied).toBe(allowStaging);
+      if (allowStaging) {
+        expect(migrationClient.query).toHaveBeenCalledWith(
+          "SET lock_timeout = '2s'",
+        );
+        expect(migrationClient.query).toHaveBeenCalledWith(
+          "RESET lock_timeout",
+        );
+      }
+      expect(lockClient.release).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("never executes migration SQL if another instance holds the advisory lock", async () => {
     jest.useFakeTimers();

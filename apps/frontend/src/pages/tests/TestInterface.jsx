@@ -1,3 +1,4 @@
+import { shouldSkipExamShortcut } from "../../shared/utils/examKeyboard.js";
 import {
   isAttemptAnswerBlank,
   matchesTypedAnswer,
@@ -43,6 +44,7 @@ import { sendAutosaveBeacon } from "../../shared/lib/autosaveBeacon.js";
 import { clearDashboardCache } from "../../shared/lib/dashboardCache";
 import Telemetry from "../../shared/lib/telemetry";
 import { formatTime } from "../../shared/lib/format.js";
+import { readRecordedNumber } from "../../shared/lib/questionUtils.js";
 import { useAuth } from "../../shared/providers/AuthContext";
 // M25: code-split the heavy, conditionally-shown panels out of the main
 // TestInterface chunk so they're only fetched when the user actually opens
@@ -1360,7 +1362,9 @@ function TestInterfaceContent() {
             );
             openedAlreadyExpiredRef.current = remainingFromEndMs <= 0;
             endTimeRef.current = Date.now() + remainingFromEndMs;
-            pausedRemainingMsRef.current = remainingFromEndMs;
+            // This is an active server deadline, not a paused clock. Loading
+            // the local attempt journal must not extend that deadline.
+            pausedRemainingMsRef.current = null;
             serverDeadlineAnchoredRef.current = true;
             const remainingSec = Math.ceil(remainingFromEndMs / 1000);
             timeLeftRef.current = remainingSec;
@@ -1373,7 +1377,7 @@ function TestInterfaceContent() {
             );
             openedAlreadyExpiredRef.current = calculatedLeft <= 0;
             endTimeRef.current = Date.now() + calculatedLeft * 1000;
-            pausedRemainingMsRef.current = calculatedLeft * 1000;
+            pausedRemainingMsRef.current = null;
             serverDeadlineAnchoredRef.current = true;
             timeLeftRef.current = calculatedLeft;
             setFrozenTimeLeft(calculatedLeft);
@@ -2151,7 +2155,7 @@ function TestInterfaceContent() {
         );
 
       const currentRemainingSec = getRemainingSeconds();
-      await apiClient.post("/api/attempt/pause", {
+      const pauseResponse = await apiClient.post("/api/attempt/pause", {
         attemptId,
         remainingTime: currentRemainingSec,
         currentQuestionIndex: currentQuestion,
@@ -2159,7 +2163,17 @@ function TestInterfaceContent() {
         sectionTimers: computeSectionTimers(),
       });
 
-      const frozenMs = Math.max(0, endTimeRef.current - Date.now());
+      const serverRemaining = pauseResponse.data?.data?.remainingTime;
+      // The server freezes at its own pause transition; response latency
+      // must not make the displayed paused clock lose additional time.
+      const frozenMs =
+        serverRemaining !== undefined &&
+        serverRemaining !== null &&
+        serverRemaining !== "" &&
+        Number.isFinite(Number(serverRemaining)) &&
+        Number(serverRemaining) >= 0
+          ? Number(serverRemaining) * 1000
+          : Math.max(0, endTimeRef.current - Date.now());
       const frozenSec = Math.ceil(frozenMs / 1000);
       pausedRemainingMsRef.current = frozenMs;
       timeLeftRef.current = frozenSec;
@@ -2227,10 +2241,31 @@ function TestInterfaceContent() {
         Number(data.remainingTime) >= 0
       ) {
         const restoredRemaining = Math.max(0, Number(data.remainingTime));
-        pausedRemainingMsRef.current = restoredRemaining * 1000;
+        endTimeRef.current = Date.now() + restoredRemaining * 1000;
+        pausedRemainingMsRef.current = null;
+        serverDeadlineAnchoredRef.current = true;
         timeLeftRef.current = restoredRemaining;
         setFrozenTimeLeft(restoredRemaining);
         setIsTimeExpired(restoredRemaining <= 0);
+      }
+
+      // The resume contract restores the overall budget, but does not include
+      // section deadlines adjusted for the server's cumulative pause credit.
+      // Keep the modal closed to answering until those clocks are refreshed;
+      // stale deadlines could otherwise immediately expire a still-live section.
+      if (
+        serverSectionsRef.current.some(
+          (section) => section?.key && section.key !== "overall",
+        )
+      ) {
+        const response = await apiClient.get(
+          `/api/tests/${encodeURIComponent(testId)}/attempts/${encodeURIComponent(attemptId)}/deadlines`,
+        );
+        const timing = response.data?.data;
+        if (!Array.isArray(timing?.deadlines) || !timing.deadlines.length) {
+          throw new Error("Section timing could not be synchronized. Retry resume or reload this attempt.");
+        }
+        serverSectionsRef.current = readSectionDeadlines(timing, timing.serverNow);
       }
 
       // Reset the start time reference BEFORE computing section timers,
@@ -2302,6 +2337,7 @@ function TestInterfaceContent() {
   }, [
     reviewMode,
     attemptId,
+    testId,
     currentQuestion,
     logAntiCheatEvent,
     questions,
@@ -2373,59 +2409,6 @@ function TestInterfaceContent() {
     };
   }, [attemptId, test, reviewMode, isPaused, showSubmitSummary]);
 
-  // Lock background scrolling while the pause modal is open
-  useEffect(() => {
-    if (showPauseModal) {
-      const prev = document.body.style.overflow;
-      document.body.style.overflow = "hidden";
-      return () => {
-        document.body.style.overflow = prev;
-      };
-    }
-  }, [showPauseModal]);
-
-  useEffect(() => {
-    if (showSubmitSummary) {
-      const prev = document.body.style.overflow;
-      document.body.style.overflow = "hidden";
-      return () => {
-        document.body.style.overflow = prev;
-      };
-    }
-  }, [showSubmitSummary]);
-
-  // A11y: move focus into the pause modal on open, restore it to the trigger on close.
-  useEffect(() => {
-    if (!showPauseModal) return;
-    const prev = document.activeElement;
-    const node = pauseDialogRef.current;
-    if (node) {
-      const focusable = node.querySelector(
-        'input, button, [href], select, textarea, [tabindex]:not([tabindex="-1"])',
-      );
-      (focusable || node).focus();
-    }
-    return () => {
-      if (prev && typeof prev.focus === "function") prev.focus();
-    };
-  }, [showPauseModal]);
-
-  // A11y: move focus into the submit summary modal on open, restore it on close.
-  useEffect(() => {
-    if (!showSubmitSummary) return;
-    const prev = document.activeElement;
-    const node = submitDialogRef.current;
-    if (node) {
-      const focusable = node.querySelector(
-        'input, button, [href], select, textarea, [tabindex]:not([tabindex="-1"])',
-      );
-      (focusable || node).focus();
-    }
-    return () => {
-      if (prev && typeof prev.focus === "function") prev.focus();
-    };
-  }, [showSubmitSummary]);
-
   // Keyboard shortcuts for power users (1-4 to select options, arrows to
   // navigate, M to mark for review, C to clear, Ctrl+Enter for next).
   // Disabled during review mode, while paused, or when an input/textarea has focus.
@@ -2436,14 +2419,7 @@ function TestInterfaceContent() {
   const keyHandlerRef = useRef(null);
   useLayoutEffect(() => {
     keyHandlerRef.current = (e) => {
-      const tag = e.target?.tagName;
-      if (
-        tag === "INPUT" ||
-        tag === "TEXTAREA" ||
-        tag === "SELECT" ||
-        e.target?.isContentEditable
-      )
-        return;
+      if (shouldSkipExamShortcut(e)) return;
 
       const currentQ = questions[currentQuestion];
       if (!currentQ) return;
@@ -3024,10 +3000,15 @@ function TestInterfaceContent() {
     return `${m}:${s.toString().padStart(2, "0")}`;
   };
 
-  const totalReviewTime =
-    reviewResultData?.timeSpent ||
-    reviewResultData?.timeTaken ||
-    (test?.duration ? test.duration * 60 : 0);
+  // Review data may be fetched from the exact-result endpoint rather than
+  // navigation state. Preserve recorded seconds (including a recorded zero),
+  // instead of inventing a duration rounded up to whole exam minutes.
+  const totalReviewTime = readRecordedNumber(
+    test?.timeSpent,
+    test?.timeTaken,
+    test?.time_spent,
+    test?.time_taken,
+  );
   const reviewCurrentResponse = reviewComparisons[currentQuestion];
 
   // Handlers

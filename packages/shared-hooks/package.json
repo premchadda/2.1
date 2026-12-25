@@ -43,7 +43,9 @@
     "./HorizontalScroll": "./src/HorizontalScroll.jsx",
     "./src/HorizontalScroll.jsx": "./src/HorizontalScroll.jsx",
     "./ThemeContext": "./ThemeContext.jsx",
-    "./ThemeContext.jsx": "./ThemeContext.jsx"
+    "./ThemeContext.jsx": "./ThemeContext.jsx",
+    "./useAccessibleDialog.js": "./useAccessibleDialog.js",
+    "./DialogSurface.jsx": "./DialogSurface.jsx"
   },
   "dependencies": {
     "react-hot-toast": "^2.6.1",

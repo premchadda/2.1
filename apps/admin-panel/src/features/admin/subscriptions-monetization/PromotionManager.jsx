@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useEffect, useCallback } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
@@ -31,6 +32,7 @@ export default function PromotionManager() {
   const [selectedStatus, setSelectedStatus] = useState("");
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(null);
+  const [deletingPromotion, setDeletingPromotion] = useState(false);
   const [editingPromotion, setEditingPromotion] = useState(null);
   const [pagination, setPagination] = useState({
     page: 1,
@@ -103,6 +105,8 @@ export default function PromotionManager() {
   }, [fetchPromotions]);
 
   const handleDelete = async (promotionId) => {
+    if (deletingPromotion) return;
+    setDeletingPromotion(true);
     try {
       await adminApi.delete(`/admin/promotions/${promotionId}`);
       toast.success("Promotion deleted successfully");
@@ -110,6 +114,8 @@ export default function PromotionManager() {
       fetchPromotions();
     } catch (error) {
       toast.error("Failed to delete promotion");
+    } finally {
+      setDeletingPromotion(false);
     }
   };
 
@@ -193,11 +199,16 @@ export default function PromotionManager() {
         title="Promotions & Offers"
         subtitle="Manage discounts, trials, and promotional campaigns"
         icon={Megaphone}
-        action={{
-          label: "Create Promotion",
-          onClick: () => setShowCreateModal(true),
-          icon: Plus,
-        }}
+        actions={
+          <button
+            type="button"
+            onClick={() => setShowCreateModal(true)}
+            className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-500"
+          >
+            <Plus className="w-4 h-4" />
+            Create Promotion
+          </button>
+        }
       />
 
       {/* Stats Cards */}
@@ -587,14 +598,23 @@ export default function PromotionManager() {
       {showDeleteModal &&
         typeof document !== "undefined" &&
         createPortal(
-          <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-fade-in">
+          <DialogSurface
+            labelledBy="admin-dialog-112-title"
+            dismissDisabled={deletingPromotion}
+            aria-busy={deletingPromotion}
+            onDismiss={() => setShowDeleteModal(null)}
+            className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-fade-in"
+          >
             <div className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-200 dark:border-gray-700 p-6 max-w-md w-full shadow-2xl">
               <div className="flex items-center gap-3 mb-4">
                 <div className="w-10 h-10 rounded-full bg-red-500/20 flex items-center justify-center">
                   <AlertCircle className="w-5 h-5 text-red-500" />
                 </div>
                 <div>
-                  <h3 className="text-lg font-semibold text-gray-900 dark:text-white">
+                  <h3
+                    id="admin-dialog-112-title"
+                    className="text-lg font-semibold text-gray-900 dark:text-white"
+                  >
                     Delete Promotion
                   </h3>
                   <p className="text-xs text-gray-500">
@@ -608,22 +628,27 @@ export default function PromotionManager() {
               </p>
               <div className="flex gap-3">
                 <button
+                  type="button"
+                  data-dialog-initial-focus
+                  disabled={deletingPromotion}
                   onClick={() => setShowDeleteModal(null)}
                   className="flex-1 px-4 py-2.5 rounded-xl bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-200 transition-colors text-sm font-semibold"
                 >
                   Cancel
                 </button>
                 <button
+                  type="button"
+                  disabled={deletingPromotion}
                   onClick={() =>
                     handleDelete(showDeleteModal.id || showDeleteModal._id)
                   }
                   className="flex-1 px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white transition-colors text-sm font-semibold shadow-md shadow-red-500/20"
                 >
-                  Delete Promotion
+                  {deletingPromotion ? "Deleting..." : "Delete Promotion"}
                 </button>
               </div>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
     </div>
@@ -693,14 +718,25 @@ function PromotionFormModal({ promotion, onClose, onSave }) {
   };
 
   const modalContent = (
-    <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-fade-in">
+    <DialogSurface
+      labelledBy="admin-dialog-113-title"
+      onDismiss={onClose}
+      dismissDisabled={loading}
+      aria-busy={loading}
+      className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-fade-in"
+    >
       <div className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-200 dark:border-gray-700 max-w-2xl w-full max-h-[90vh] overflow-y-auto shadow-2xl">
         <div className="p-5 sm:p-6">
           <div className="flex items-center justify-between mb-6 border-b border-gray-100 dark:border-gray-800 pb-4">
-            <h3 className="text-lg font-bold text-gray-900 dark:text-white">
+            <h3
+              id="admin-dialog-113-title"
+              className="text-lg font-bold text-gray-900 dark:text-white"
+            >
               {promotion ? "Edit Promotion" : "Create New Promotion"}
             </h3>
             <button
+              type="button"
+              disabled={loading}
               onClick={onClose}
               className="p-1.5 text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition"
               aria-label="Close"
@@ -1017,6 +1053,7 @@ function PromotionFormModal({ promotion, onClose, onSave }) {
 
             <div className="flex gap-3 pt-4 border-t border-gray-100 dark:border-gray-800">
               <button
+                disabled={loading}
                 type="button"
                 onClick={onClose}
                 className="flex-1 px-4 py-2.5 rounded-xl bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-200 transition-colors text-xs sm:text-sm font-semibold"
@@ -1038,7 +1075,7 @@ function PromotionFormModal({ promotion, onClose, onSave }) {
           </form>
         </div>
       </div>
-    </div>
+    </DialogSurface>
   );
 
   return typeof document !== "undefined"

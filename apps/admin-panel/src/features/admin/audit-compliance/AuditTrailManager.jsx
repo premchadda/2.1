@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
@@ -661,9 +662,11 @@ export default function AuditTrailManager() {
       {selectedLog &&
         typeof document !== "undefined" &&
         createPortal(
-          <div
+          <DialogSurface
+            labelledBy="admin-dialog-84-title"
+            onDismiss={() => setSelectedLog(null)}
+            closeOnBackdrop
             className="fixed inset-0 bg-black/60 backdrop-blur-xs z-[9999] flex items-center justify-center p-4 animate-fade-in"
-            onClick={() => setSelectedLog(null)}
           >
             <div
               className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl max-w-2xl w-full max-h-[85vh] overflow-hidden border border-gray-100 dark:border-gray-700 animate-scale-in"
@@ -672,11 +675,16 @@ export default function AuditTrailManager() {
               <div className="p-4 border-b border-gray-100 dark:border-gray-700 flex items-center justify-between bg-gray-50/50 dark:bg-gray-900/30">
                 <div className="flex items-center gap-2">
                   <Shield className="w-5 h-5 text-indigo-600" />
-                  <h3 className="font-extrabold text-sm text-gray-900 dark:text-white">
+                  <h3
+                    id="admin-dialog-84-title"
+                    className="font-extrabold text-sm text-gray-900 dark:text-white"
+                  >
                     Audit Event Details
                   </h3>
                 </div>
                 <button
+                  aria-label="Close dialog"
+                  type="button"
                   onClick={() => setSelectedLog(null)}
                   className="p-1.5 hover:bg-gray-200 dark:hover:bg-gray-700 rounded-xl text-gray-400 hover:text-gray-600"
                 >
@@ -791,7 +799,7 @@ export default function AuditTrailManager() {
                 )}
               </div>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
     </div>

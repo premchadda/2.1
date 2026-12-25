@@ -90,19 +90,25 @@ export async function runMigrations(
       afterMigrations,
     });
   } finally {
+    let lockReleaseError;
     if (acquired) {
       try {
         await lockClient.query("SELECT pg_advisory_unlock($1)", [
           MIGRATION_ADVISORY_LOCK_KEY,
         ]);
       } catch (unlockError) {
+        // A pooled session may still hold the lock; evict rather than recycle it.
+        lockReleaseError = unlockError;
         logger.error(
           "[Migrations] Failed to release advisory lock:",
           unlockError.message,
         );
       }
     }
-    if (lockClient) lockClient.release();
+    if (lockClient) {
+      if (lockReleaseError) lockClient.release(lockReleaseError);
+      else lockClient.release();
+    }
   }
 }
 
@@ -214,7 +220,7 @@ async function runMigrationsLocked(
     }
 
     let client;
-    let setSessionLockTimeout = false;
+    let discardClientError;
     try {
       client = await pool.connect();
       // Prefer DB_ENCRYPTION_KEY (canonical) then PGCRYPTO_KEY (legacy alias); never use JWT_SECRET
@@ -241,11 +247,9 @@ async function runMigrationsLocked(
 
       if (hasTransaction) {
         await client.query(`SET lock_timeout = '${lockTimeout}'`);
-        setSessionLockTimeout = true;
         await client.query(trimmedSql);
       } else if (isConcurrent) {
         await client.query(`SET lock_timeout = '${lockTimeout}'`);
-        setSessionLockTimeout = true;
         for (const statement of statements) await client.query(statement);
       } else {
         await client.query("BEGIN");
@@ -263,6 +267,8 @@ async function runMigrationsLocked(
         try {
           await client.query("ROLLBACK");
         } catch (rollbackError) {
+          // The session might still be in a failed transaction.
+          discardClientError = rollbackError;
           logger.error("[Migrations] Rollback failed:", rollbackError.message);
         }
       }
@@ -271,15 +277,29 @@ async function runMigrationsLocked(
       throw error; // halt backend startup on migration failure
     } finally {
       if (client) {
-        await client.query("RESET app.pgcrypto_key").catch(() => {});
+        // Even SQL wrapped in BEGIN/COMMIT can contain a session-level SET
+        // (e.g. migration 201). Reset on every path, but only on this dedicated
+        // migration client, so no history file needs to be rewritten.
+        for (const reset of [
+          "RESET app.pgcrypto_key",
+          "RESET lock_timeout",
+          "RESET maintenance_work_mem",
+        ]) {
+          try {
+            await client.query(reset);
+          } catch (cleanupError) {
+            discardClientError ??= cleanupError;
+            logger.error(
+              `[Migrations] Session cleanup failed (${reset}):`,
+              cleanupError.message,
+            );
+          }
+        }
+        // Passing the error to pg.Pool.release evicts a possibly dirty session.
+        // A cleanup failure must not replace the original migration exception.
+        if (discardClientError) client.release(discardClientError);
+        else client.release();
       }
-      if (client && setSessionLockTimeout) {
-        await client.query("RESET lock_timeout").catch(() => {});
-      }
-      if (client && isConcurrent) {
-        await client.query("RESET maintenance_work_mem").catch(() => {});
-      }
-      if (client) client.release();
     }
   }
 

@@ -619,7 +619,19 @@ describe("Recorded assessment data", () => {
         true,
       ),
     ).toEqual([
-      { name: "Typing", questionCount: 0, totalMarks: 0, timeLimit: 0.75 },
+      {
+        id: null,
+        parentId: null,
+        componentLevel: null,
+        sectionCode: null,
+        path: null,
+        isQualifying: false,
+        modules: [],
+        name: "Typing",
+        questionCount: 0,
+        totalMarks: 0,
+        timeLimit: 0.75,
+      },
     ]);
   });
 

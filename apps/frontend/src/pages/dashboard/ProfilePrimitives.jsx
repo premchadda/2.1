@@ -40,6 +40,7 @@ export function Cell({
   sub,
   right,
   onClick,
+  keyboardAction = false,
   danger,
   last,
 }) {
@@ -47,6 +48,21 @@ export function Cell({
   return (
     <div
       onClick={onClick}
+      role={keyboardAction ? "button" : undefined}
+      tabIndex={keyboardAction ? 0 : undefined}
+      onKeyDown={
+        keyboardAction
+          ? (event) => {
+              if (
+                event.target === event.currentTarget &&
+                (event.key === "Enter" || event.key === " ")
+              ) {
+                event.preventDefault();
+                onClick?.(event);
+              }
+            }
+          : undefined
+      }
       onPointerDown={() => onClick && setPressed(true)}
       onPointerUp={() => setPressed(false)}
       onPointerLeave={() => setPressed(false)}

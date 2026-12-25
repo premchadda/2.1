@@ -1037,7 +1037,7 @@ describe("Answer save receipts and section transactions", () => {
     expect(mockDbUpdateById).not.toHaveBeenCalled();
   });
 
-  it("reads only this test's small status projection for the instruction policy", async () => {
+  it("reads only this test's status and mode metadata for the instruction policy", async () => {
     mockDbFind.mockResolvedValue([
       { id: 11, test_id: 10, status: "in_progress", is_completed: false },
       { id: 12, test_id: 99, status: "completed", is_completed: true },
@@ -1056,9 +1056,44 @@ describe("Answer save receipts and section transactions", () => {
       { userId: 42, testId: 10 },
       null,
       null,
-      ["id", "test_id", "status", "is_completed"],
+      ["id", "test_id", "status", "is_completed", "metadata"],
     );
     expect(result.body.data.canResume).toBe(true);
+  });
+
+  it("does not advertise an adaptive attempt as a standard resumption", async () => {
+    mockDbFind.mockResolvedValue([
+      {
+        id: 11,
+        test_id: 10,
+        status: "in_progress",
+        is_completed: false,
+        metadata: { adaptiveSession: true },
+      },
+    ]);
+    const result = await invokeFinalHandler(
+      testRouter,
+      "get",
+      "/:testId/policy",
+      {
+        params: { testId: 10 },
+      },
+    );
+    expect(result.statusCode).toBe(200);
+    expect(result.body.data.canResume).toBe(false);
+  });
+
+  it("refuses standard autosave for a locked adaptive attempt", async () => {
+    const adaptive = { ...row(), metadata: { adaptiveSession: true } };
+    mockClientQuery.mockImplementation(async (sql) => ({
+      rows: sql.includes("FOR UPDATE") ? [adaptive] : [],
+    }));
+    const result = await save();
+    expect(result).toMatchObject({
+      statusCode: 409,
+      body: { code: "ADAPTIVE_ATTEMPT" },
+    });
+    expect(mockDbUpdateById).not.toHaveBeenCalled();
   });
 
   it.each([false, true])(
@@ -1571,5 +1606,216 @@ describe("staging artifact owner and result availability", () => {
         questions: [{ questionText: "Safe" }],
       },
     });
+  });
+});
+
+describe("adaptive result isolation", () => {
+  const standard = {
+    id: 100,
+    userId: 42,
+    testId: 10,
+    status: "completed",
+    isCompleted: true,
+    submittedAt: "2026-12-01T00:00:00Z",
+    score: 2,
+    totalMarks: 2,
+    correct: 1,
+    wrong: 0,
+    metadata: { questionSnapshotCount: 1 },
+  };
+  const adaptive = {
+    ...standard,
+    id: 200,
+    submittedAt: "2026-12-25T00:00:00Z",
+    metadata: { adaptiveSession: true },
+  };
+  const historicalQuestion = {
+    id: 990,
+    attempt_id: 100,
+    question_id: 501,
+    text: "Historical standard question",
+    options: ["A", "B"],
+    correct_answer: 0,
+    question_number: 1,
+    marks: 2,
+    negative_marks: 0.5,
+    question_type: "single_correct",
+    metadata: {
+      snapshotFormat: 2,
+      answerKey: 0,
+      optionIds: ["option-a", "option-b"],
+      answerOptionIds: ["option-a"],
+    },
+  };
+
+  const latestResult = () =>
+    invokeFinalHandler(testRouter, "GET", "/:testId/result", {
+      params: { testId: "10" },
+    });
+
+  const exactResult = (id) =>
+    invokeFinalHandler(testRouter, "GET", "/:testId/result/:attemptId", {
+      params: { testId: "10", attemptId: String(id) },
+    });
+
+  const snapshotCalls = () =>
+    mockPoolQuery.mock.calls.filter(([sql]) =>
+      String(sql).includes("FROM attempt_question_snapshots aqs"),
+    );
+
+  const standardSnapshot = (sql, params) =>
+    String(sql).includes("FROM attempt_question_snapshots aqs") &&
+    String(params?.[0]) === "100"
+      ? { rows: [historicalQuestion] }
+      : { rows: [] };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockFindTest.mockResolvedValue({
+      id: 10,
+      _id: 10,
+      status: "published",
+      title: "Standard result",
+      duration: 60,
+    });
+    mockPoolQuery.mockImplementation(async (sql, params) =>
+      standardSnapshot(sql, params),
+    );
+    mockClientQuery.mockResolvedValue({ rows: [] });
+    mockDbFind.mockResolvedValue([]);
+    mockFindEntityByIdentifier.mockImplementation(
+      async (_db, collection, identifier) =>
+        collection !== "attempts"
+          ? null
+          : String(identifier) === "200"
+            ? adaptive
+            : String(identifier) === "100"
+              ? standard
+              : null,
+    );
+  });
+
+  it.each([
+    { adaptiveSession: true },
+    { adaptiveSession: "true" },
+    {
+      startingDifficulty: "medium",
+      questionHistory: [],
+      difficultyHistory: [],
+    },
+  ])(
+    "rejects completed adaptive attempt metadata %p before fetching questions",
+    async (metadata) => {
+      mockFindEntityByIdentifier.mockResolvedValue({
+        ...adaptive,
+        metadata,
+      });
+      const result = await exactResult(200);
+      expect(result).toMatchObject({
+        statusCode: 409,
+        body: { success: false, code: "ADAPTIVE_ATTEMPT" },
+      });
+      expect(mockPoolQuery).not.toHaveBeenCalled();
+      expect(mockReadTestContent).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps exact historical standard results available", async () => {
+    const result = await exactResult(100);
+    expect(result).toMatchObject({
+      statusCode: 200,
+      body: {
+        success: true,
+        data: {
+          attemptId: 100,
+          score: 2,
+          questions: [
+            { questionText: "Historical standard question", correctOption: 0 },
+          ],
+        },
+      },
+    });
+    expect(snapshotCalls()[0][1]).toEqual([100]);
+  });
+
+  it("selects the older standard attempt when a newer adaptive result exists", async () => {
+    mockPoolQuery.mockImplementation(async (sql, params) => {
+      if (
+        String(sql).includes("SELECT *") &&
+        String(sql).includes("FROM attempts")
+      ) {
+        // Emulate the SQL LIMIT and its null-safe metadata predicate.
+        const filtersAdaptive =
+          sql.includes("AND NOT COALESCE((") &&
+          sql.includes("metadata->>'adaptiveSession'") &&
+          sql.includes("metadata ? 'startingDifficulty'") &&
+          sql.includes("jsonb_typeof(metadata->'questionHistory')") &&
+          sql.includes("jsonb_typeof(metadata->'difficultyHistory')");
+        return { rows: [filtersAdaptive ? standard : adaptive] };
+      }
+      return standardSnapshot(sql, params);
+    });
+
+    const result = await latestResult();
+    expect(result).toMatchObject({
+      statusCode: 200,
+      body: { success: true, data: { attemptId: 100, score: 2 } },
+    });
+    expect(mockPoolQuery.mock.calls[0][0]).toContain("), false)");
+    expect(mockDbFind).not.toHaveBeenCalled();
+    expect(snapshotCalls()[0][1]).toEqual([100]);
+  });
+
+  it("skips linked adaptive results in the legacy fallback and still returns a standard attempt", async () => {
+    mockDbFind.mockImplementation(async (collection) =>
+      collection === "results"
+        ? [
+            {
+              id: 999,
+              attemptId: 200,
+              testId: 10,
+              userId: 42,
+              isCompleted: true,
+              createdAt: "2026-12-25T00:00:00Z",
+            },
+          ]
+        : collection === "attempts"
+          ? [standard]
+          : [],
+    );
+    const result = await latestResult();
+    expect(result).toMatchObject({
+      statusCode: 200,
+      body: { success: true, data: { attemptId: 100, score: 2 } },
+    });
+    expect(mockFindEntityByIdentifier).toHaveBeenCalledWith(
+      expect.anything(),
+      "attempts",
+      200,
+    );
+    expect(snapshotCalls()[0][1]).toEqual([100]);
+  });
+
+  it("returns no standard result when every completed attempt is adaptive", async () => {
+    mockDbFind.mockImplementation(async (collection) =>
+      collection === "attempts"
+        ? [
+            adaptive,
+            {
+              ...adaptive,
+              id: 201,
+              metadata: {
+                startingDifficulty: "medium",
+                questionHistory: [],
+                difficultyHistory: [],
+              },
+            },
+          ]
+        : [],
+    );
+    const result = await latestResult();
+    expect(result.statusCode).toBe(404);
+    expect(snapshotCalls()).toHaveLength(0);
+    expect(mockReadTestContent).not.toHaveBeenCalled();
   });
 });

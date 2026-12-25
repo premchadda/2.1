@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useAccessibleDialog } from "@trstprep/shared-hooks/useAccessibleDialog.js";
 import { Link, useLocation } from "react-router-dom";
 import { X, LogOut, Settings } from "lucide-react";
 import { useAuth } from "../../providers/AuthContext";
@@ -16,20 +16,7 @@ function Sidebar({ isOpen, onClose }) {
 
   const handleNavClick = () => onClose();
 
-  // Close on Escape key press and lock body scrolling when open
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", handleKeyDown);
-    const originalOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.removeEventListener("keydown", handleKeyDown);
-      document.body.style.overflow = originalOverflow;
-    };
-  }, [isOpen, onClose]);
+  const dialogRef = useAccessibleDialog({ open: isOpen, onDismiss: onClose });
 
   const isActive = (path) => {
     if (path === "/") return location.pathname === "/";
@@ -53,6 +40,8 @@ function Sidebar({ isOpen, onClose }) {
 
       {/* Right Slide-over Drawer */}
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label="Navigation menu"

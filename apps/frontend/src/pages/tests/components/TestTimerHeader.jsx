@@ -1,3 +1,4 @@
+import { useAccessibleDialog } from "@trstprep/shared-hooks/useAccessibleDialog.js";
 import PropTypes from "prop-types";
 import {
   ArrowLeft,
@@ -9,6 +10,10 @@ import {
   RotateCcw,
 } from "lucide-react";
 import ExamCountdown from "./ExamCountdown";
+import {
+  readReviewNavigation,
+  withResultAttempt,
+} from "../../../shared/utils/resultNavigation.js";
 
 export default function TestTimerHeader({
   test,
@@ -36,6 +41,15 @@ export default function TestTimerHeader({
   reattemptMode = false,
   toggleReattemptMode,
 }) {
+  const dialogRef = useAccessibleDialog({
+    open: !reviewMode && showPauseModal,
+    dismissDisabled: true,
+  });
+  const setPauseDialogRef = (node) => {
+    dialogRef.current = node;
+    if (typeof pauseDialogRef === "function") pauseDialogRef(node);
+    else if (pauseDialogRef) pauseDialogRef.current = node;
+  };
   const effectiveFrozenSec =
     frozenRemainingSec !== undefined ? frozenRemainingSec : timeLeft;
   const timerPaused = Boolean(isPaused || showPauseModal);
@@ -53,9 +67,18 @@ export default function TestTimerHeader({
                 if (reviewMode) {
                   // Canonical result route (see src/App.jsx + post-submit
                   // navigate in TestInterface.jsx): /:seriesSlug/tests/:testId/result
-                  navigate(`/${seriesId}/tests/${testId}/result`, {
-                    state: { attemptId: location.state?.attemptId },
-                  });
+                  const selected = readReviewNavigation(
+                    location.search,
+                    location.state,
+                  );
+                  const path = `/${seriesId}/tests/${testId}/result`;
+                  if (selected.invalid) {
+                    navigate("/attempted-tests");
+                  } else {
+                    navigate(withResultAttempt(path, selected.attemptId), {
+                      state: { attemptId: selected.attemptId },
+                    });
+                  }
                 } else {
                   navigate(-1);
                 }
@@ -185,7 +208,7 @@ export default function TestTimerHeader({
       {!reviewMode && showPauseModal && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
           <div
-            ref={pauseDialogRef}
+            ref={setPauseDialogRef}
             role="dialog"
             aria-modal="true"
             aria-label="Test Paused"

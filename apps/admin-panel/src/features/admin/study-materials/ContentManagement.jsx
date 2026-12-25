@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
@@ -1981,12 +1982,24 @@ export default function ContentManagement() {
         editingItem &&
         typeof document !== "undefined" &&
         createPortal(
-          <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-start justify-center z-[9999] p-4 pt-8 overflow-y-auto animate-fade-in">
+          <DialogSurface
+            labelledBy="admin-dialog-102-title"
+            onDismiss={() => {
+              setShowEditModal(false);
+              setEditingItem(null);
+            }}
+            dismissDisabled={saving}
+            aria-busy={saving}
+            className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-start justify-center z-[9999] p-4 pt-8 overflow-y-auto animate-fade-in"
+          >
             <div className="bg-white dark:bg-gray-800 rounded-2xl w-full max-w-lg shadow-2xl my-4 border border-gray-200 dark:border-gray-700 overflow-hidden">
               {/* Header */}
               <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between bg-gray-50/75 dark:bg-gray-800/75">
                 <div>
-                  <h2 className="text-lg font-bold text-gray-900 dark:text-white flex items-center gap-2">
+                  <h2
+                    id="admin-dialog-102-title"
+                    className="text-lg font-bold text-gray-900 dark:text-white flex items-center gap-2"
+                  >
                     <Link2 className="w-5 h-5 text-indigo-500" />
                     Edit {tabs.find((t) => t.id === activeTab)?.label}
                   </h2>
@@ -1995,6 +2008,9 @@ export default function ContentManagement() {
                   </p>
                 </div>
                 <button
+                  aria-label="Close dialog"
+                  type="button"
+                  disabled={saving}
                   onClick={() => {
                     setShowEditModal(false);
                     setEditingItem(null);
@@ -3019,6 +3035,7 @@ export default function ContentManagement() {
 
               <div className="px-6 py-4 border-t border-gray-200 dark:border-gray-700 flex justify-end gap-3">
                 <button
+                  type="button"
                   onClick={() => {
                     setShowEditModal(false);
                     setEditingItem(null);
@@ -3037,7 +3054,7 @@ export default function ContentManagement() {
                 </button>
               </div>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
 
@@ -3046,13 +3063,25 @@ export default function ContentManagement() {
         deletingItem &&
         typeof document !== "undefined" &&
         createPortal(
-          <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[9999] p-4 animate-fade-in">
+          <DialogSurface
+            labelledBy="admin-dialog-103-title"
+            onDismiss={() => {
+              setShowDeleteModal(false);
+              setDeletingItem(null);
+            }}
+            dismissDisabled={saving}
+            aria-busy={saving}
+            className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[9999] p-4 animate-fade-in"
+          >
             <div className="bg-white dark:bg-gray-800 rounded-2xl w-full max-w-sm overflow-hidden shadow-2xl border border-gray-200 dark:border-gray-700">
               <div className="p-6 text-center">
                 <div className="w-12 h-12 bg-red-100 dark:bg-red-900/20 rounded-full flex items-center justify-center mx-auto mb-4">
                   <Trash2 className="w-6 h-6 text-red-600 dark:text-red-400" />
                 </div>
-                <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-2">
+                <h3
+                  id="admin-dialog-103-title"
+                  className="text-lg font-bold text-gray-900 dark:text-white mb-2"
+                >
                   Delete Content?
                 </h3>
                 <p className="text-sm text-gray-600 dark:text-gray-400 mb-1">
@@ -3066,6 +3095,8 @@ export default function ContentManagement() {
               </div>
               <div className="px-6 py-4 border-t border-gray-200 dark:border-gray-700 flex justify-center gap-3">
                 <button
+                  type="button"
+                  data-dialog-initial-focus
                   onClick={() => {
                     setShowDeleteModal(false);
                     setDeletingItem(null);
@@ -3084,7 +3115,7 @@ export default function ContentManagement() {
                 </button>
               </div>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
 
@@ -3092,14 +3123,26 @@ export default function ContentManagement() {
       {showAddModal &&
         typeof document !== "undefined" &&
         createPortal(
-          <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[9999] p-4 overflow-y-auto animate-fade-in">
+          <DialogSurface
+            labelledBy="admin-dialog-104-title"
+            onDismiss={() => setShowAddModal(false)}
+            dismissDisabled={saving}
+            aria-busy={saving}
+            className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[9999] p-4 overflow-y-auto animate-fade-in"
+          >
             <div className="bg-white dark:bg-gray-800 rounded-2xl w-full max-w-lg shadow-2xl my-4 border border-gray-200 dark:border-gray-700 overflow-hidden">
               {/* Header */}
               <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between bg-gray-50/75 dark:bg-gray-800/75">
-                <h2 className="text-lg font-bold text-gray-900 dark:text-white">
+                <h2
+                  id="admin-dialog-104-title"
+                  className="text-lg font-bold text-gray-900 dark:text-white"
+                >
                   Add {tabs.find((t) => t.id === activeTab)?.label}
                 </h2>
                 <button
+                  aria-label="Close dialog"
+                  type="button"
+                  disabled={saving}
                   onClick={() => setShowAddModal(false)}
                   className="p-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg transition"
                 >
@@ -4063,6 +4106,7 @@ export default function ContentManagement() {
               {/* Footer */}
               <div className="px-6 py-4 border-t border-gray-200 dark:border-gray-700 flex justify-end gap-3">
                 <button
+                  type="button"
                   onClick={() => setShowAddModal(false)}
                   disabled={saving}
                   className="px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700 dark:bg-gray-900 transition text-sm"
@@ -4080,7 +4124,7 @@ export default function ContentManagement() {
                 </button>
               </div>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
 

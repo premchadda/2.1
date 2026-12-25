@@ -1,3 +1,4 @@
+import { useAccessibleDialog } from "@trstprep/shared-hooks/useAccessibleDialog.js";
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import {
@@ -57,6 +58,18 @@ export default function CommandPalette({ canViewItem, isOpen, onClose }) {
   const itemRefs = useRef([]);
   const navigate = useNavigate();
   const { isDarkMode, toggleDarkMode } = useTheme();
+  const dialogRef = useAccessibleDialog({
+    open: isOpen,
+    onDismiss: () => {
+      if (query) {
+        setQuery("");
+        setSelectedIndex(0);
+        inputRef.current?.focus();
+      } else {
+        onClose();
+      }
+    },
+  });
 
   const navItems = useMemo(() => {
     return getSearchNavItems()
@@ -267,7 +280,6 @@ export default function CommandPalette({ canViewItem, isOpen, onClose }) {
       setQuery("");
       setSelectedIndex(0);
       setRecentSearches(getRecentSearches());
-      setTimeout(() => inputRef.current?.focus(), 50);
     }
   }, [isOpen]);
 
@@ -308,18 +320,12 @@ export default function CommandPalette({ canViewItem, isOpen, onClose }) {
         if (filteredItems[selectedIndex]) {
           executeItem(filteredItems[selectedIndex]);
         }
-      } else if (e.key === "Tab") {
+      } else if (e.ctrlKey && e.code === "Space") {
         if (filteredItems[selectedIndex]) {
           e.preventDefault();
           setQuery(filteredItems[selectedIndex].name);
         }
-      } else if (e.key === "Escape") {
-        if (query) {
-          setQuery("");
-        } else {
-          onClose();
-        }
-      } else if (!query.trim()) {
+      } else if (!query.trim() && !e.ctrlKey && !e.metaKey && e.altKey) {
         // Hotkeys when command palette query is empty
         const key = e.key.toUpperCase();
         const matchedAction = actions.find((a) => a.shortcut === key);
@@ -329,7 +335,7 @@ export default function CommandPalette({ canViewItem, isOpen, onClose }) {
         }
       }
     },
-    [filteredItems, selectedIndex, executeItem, onClose, query, actions],
+    [filteredItems, selectedIndex, executeItem, query, actions],
   );
 
   if (!isOpen) return null;
@@ -337,6 +343,9 @@ export default function CommandPalette({ canViewItem, isOpen, onClose }) {
   return (
     <div
       className="fixed inset-0 z-[9999] flex items-start justify-center pt-[10vh] sm:pt-[14vh] p-2 sm:p-4 animate-fade-in"
+      ref={dialogRef}
+      data-admin-command-palette
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-label="Command palette"
@@ -354,6 +363,7 @@ export default function CommandPalette({ canViewItem, isOpen, onClose }) {
           <Search className="w-5 h-5 text-indigo-500 shrink-0" />
           <input
             ref={inputRef}
+            data-dialog-initial-focus
             type="text"
             aria-label="Search commands and pages"
             value={query}
@@ -387,6 +397,14 @@ export default function CommandPalette({ canViewItem, isOpen, onClose }) {
               <X className="w-4 h-4" />
             </button>
           )}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close command palette"
+            className="p-1 text-gray-400 hover:text-gray-600 rounded-lg"
+          >
+            <X className="w-4 h-4" />
+          </button>
           <kbd className="hidden sm:inline-flex items-center gap-0.5 px-2 py-1 text-[11px] font-extrabold text-gray-400 dark:text-gray-400 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 shadow-xs">
             <Command className="w-3 h-3" />K
           </kbd>
@@ -401,6 +419,7 @@ export default function CommandPalette({ canViewItem, isOpen, onClose }) {
           ].map((filter) => (
             <button
               key={filter.id}
+              aria-pressed={activeCategoryFilter === filter.id}
               onClick={() => {
                 setActiveCategoryFilter(filter.id);
                 setSelectedIndex(0);
@@ -548,7 +567,7 @@ export default function CommandPalette({ canViewItem, isOpen, onClose }) {
 
                   {item.shortcut ? (
                     <kbd className="text-[10px] font-black px-2 py-0.5 bg-white dark:bg-gray-800 text-gray-500 dark:text-gray-400 rounded-lg border border-gray-200 dark:border-gray-700 uppercase shrink-0 shadow-xs">
-                      {item.shortcut}
+                      Alt+{item.shortcut}
                     </kbd>
                   ) : (
                     <ChevronRight
@@ -582,7 +601,7 @@ export default function CommandPalette({ canViewItem, isOpen, onClose }) {
             </span>
             <span className="flex items-center gap-1">
               <kbd className="px-1.5 py-0.5 bg-white dark:bg-gray-800 rounded border border-gray-200 dark:border-gray-700 text-[10px] font-black">
-                Tab
+                Ctrl+Space
               </kbd>{" "}
               Autocomplete
             </span>

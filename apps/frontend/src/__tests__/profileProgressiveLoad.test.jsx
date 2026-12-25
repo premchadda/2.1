@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { HelmetProvider } from "react-helmet-async";
 import { MemoryRouter } from "react-router-dom";
@@ -41,7 +41,11 @@ vi.mock("../shared/components/common/ConfirmModal", () => ({
   useConfirm: () => ({}),
 }));
 vi.mock("../pages/dashboard/profile/ProfilePersonalTab", () => ({
-  default: () => null,
+  default: ({ setShowLocationModal }) => (
+    <button onClick={() => setShowLocationModal(true)}>
+      Select fixture location
+    </button>
+  ),
 }));
 vi.mock("../pages/dashboard/profile/ProfileTabs", () => ({
   default: () => null,
@@ -56,13 +60,27 @@ vi.mock("../pages/dashboard/profile/ProfileFeaturesTab", () => ({
   default: () => null,
 }));
 vi.mock("../pages/dashboard/profile/ProfileExamsTab", () => ({
-  default: () => null,
+  default: ({ setShowUnenrollConfirm }) => (
+    <button
+      onClick={() =>
+        setShowUnenrollConfirm({
+          type: "series",
+          item: { id: 1, title: "Fixture series" },
+        })
+      }
+    >
+      Unenroll fixture
+    </button>
+  ),
 }));
 vi.mock("../pages/dashboard/profile/ProfileHeader", () => ({
-  default: ({ userStats }) => (
-    <div data-testid="stats">
-      {userStats.testsAttempted}/{userStats.streak}
-    </div>
+  default: ({ userStats, handlePhotoClick }) => (
+    <>
+      <div data-testid="stats">
+        {userStats.testsAttempted}/{userStats.streak}
+      </div>
+      <button onClick={handlePhotoClick}>Photo fixture</button>
+    </>
   ),
 }));
 
@@ -148,3 +166,42 @@ it("clears previous profile stats and uses the next account's explicit analytics
     expect.objectContaining({ signal: expect.anything() }),
   );
 });
+
+it.each([
+  ["personal", "Photo fixture", "Profile Picture"],
+  ["personal", "Select fixture location", "Select Location"],
+  ["exams", "Unenroll fixture", "Unenroll from series?"],
+])(
+  "opens the profile %s route's %s modal and restores its trigger (IDs 5/6/7)",
+  async (tab, button, title) => {
+    const user = { id: 55, name: "Fixture", avatar: "/api/users/me/avatar" };
+    mocks.auth.user = user;
+    mocks.getUserAnalytics.mockResolvedValue({ totalTests: 0 });
+    mocks.getUserStreak.mockResolvedValue({
+      data: { data: { currentStreak: 0 } },
+    });
+    mocks.userAPI.getProfile.mockResolvedValue({ data: { data: user } });
+    mocks.getExams.mockResolvedValue([]);
+    mocks.userAPI.getEnrolledSeries.mockResolvedValue({ data: { data: [] } });
+    mocks.userAPI.getAttempts.mockResolvedValue({ data: { data: [] } });
+    render(
+      <HelmetProvider>
+        <MemoryRouter initialEntries={[`/profile?tab=${tab}`]}>
+          <Profile />
+        </MemoryRouter>
+      </HelmetProvider>,
+    );
+    const opener = await screen.findByRole("button", { name: button });
+    opener.focus();
+    fireEvent.click(opener);
+    const dialog = await screen.findByRole("dialog", { name: title });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    if (title === "Unenroll from series?")
+      expect(
+        within(dialog).getByRole("button", { name: "Cancel" }),
+      ).toHaveFocus();
+    fireEvent.keyDown(document.activeElement, { key: "Escape" });
+    expect(dialog).not.toBeInTheDocument();
+    expect(opener).toHaveFocus();
+  },
+);

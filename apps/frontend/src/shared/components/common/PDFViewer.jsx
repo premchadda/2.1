@@ -1,9 +1,6 @@
+import { useAccessibleDialog } from "@trstprep/shared-hooks/useAccessibleDialog.js";
 import { createPortal } from "react-dom";
-import { useEffect, useRef } from "react";
 import { X, Download, ExternalLink } from "lucide-react";
-
-const FOCUSABLE =
-  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 function isSafeUrl(url) {
   if (!url || typeof url !== "string") return false;
@@ -57,35 +54,7 @@ function getEmbedUrl(url) {
 }
 
 export default function PDFViewer({ isOpen, onClose, pdfData }) {
-  const dialogRef = useRef(null);
-
-  // Escape-to-close + focus move on open, focus restore on close. No Tab trap
-  // on purpose: the embedded PDF viewer has its own controls to reach.
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleEsc = (e) => {
-      if (e.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", handleEsc);
-
-    const prevFocused = document.activeElement;
-    const node = dialogRef.current;
-    if (node) {
-      const focusable = node.querySelector(FOCUSABLE);
-      (focusable || node).focus();
-    }
-
-    return () => {
-      document.removeEventListener("keydown", handleEsc);
-      if (
-        prevFocused &&
-        typeof prevFocused.focus === "function" &&
-        document.contains(prevFocused)
-      ) {
-        prevFocused.focus();
-      }
-    };
-  }, [isOpen, onClose]);
+  const dialogRef = useAccessibleDialog({ open: isOpen, onDismiss: onClose });
 
   if (!isOpen || typeof document === "undefined") return null;
 

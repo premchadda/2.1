@@ -221,7 +221,7 @@ const rankingService = {
     const result = await pool.query(
       `
         SELECT
-          DATE(a.completed_at) as date,
+          DATE(a.submitted_at) as date,
           a.test_id,
           t.title as test_title,
           a.score,
@@ -234,8 +234,8 @@ const rankingService = {
         JOIN tests t ON t.id = a.test_id
         WHERE a.user_id = $1
           AND a.is_completed = true
-          AND a.completed_at >= NOW() - ($2 * INTERVAL '1 day')
-        ORDER BY a.completed_at DESC
+          AND a.submitted_at >= NOW() - ($2 * INTERVAL '1 day')
+        ORDER BY a.submitted_at DESC
       `,
       [userId, days],
     );
@@ -260,7 +260,7 @@ const rankingService = {
            AND (is_completed = true OR LOWER(COALESCE(status, '')) IN ('completed', 'submitted'))
            AND LOWER(COALESCE(status, '')) NOT IN ('abandoned', 'expired', 'revoked')
            AND score IS NOT NULL
-         ORDER BY score DESC, COALESCE(time_spent, 1e18) ASC, completed_at DESC NULLS LAST, id ASC
+         ORDER BY score DESC, COALESCE(time_spent, 1e18) ASC, submitted_at DESC NULLS LAST, id ASC
          LIMIT 1`,
       [userId, testId],
     );
@@ -336,9 +336,9 @@ const rankingService = {
 
     let dateFilter = "";
     if (period === "week") {
-      dateFilter = `AND a.completed_at >= NOW() - INTERVAL '7 days'`;
+      dateFilter = `AND a.submitted_at >= NOW() - INTERVAL '7 days'`;
     } else if (period === "month") {
-      dateFilter = `AND a.completed_at >= NOW() - INTERVAL '30 days'`;
+      dateFilter = `AND a.submitted_at >= NOW() - INTERVAL '30 days'`;
     }
 
     const result = await pool.query(

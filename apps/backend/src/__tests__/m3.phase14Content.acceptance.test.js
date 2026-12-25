@@ -1,4 +1,5 @@
-import { describe, it, expect, jest } from "@jest/globals";
+import { afterAll, describe, it, expect, jest } from "@jest/globals";
+import { createPhase14SyntheticFixture } from "../../test/fixtures/phase14Synthetic.js";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,10 +30,15 @@ const { validateJsonSchema } =
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, "../../../..");
-const P14_DIR = path.join(
-  REPO_ROOT,
-  "content-pipeline/output-json/phase-14-tests",
-);
+// Public CI deliberately has no private/generated content-pipeline files.
+// Exercise the actual extractor and combiner with a synthetic corpus by
+// default. To audit real generated bundles (a separate release prerequisite),
+// explicitly provide TRSTPREP_PHASE14_CONTENT_DIR; missing/invalid content then
+// fails the suite instead of silently falling back to synthetic data.
+const realContentDir = process.env.TRSTPREP_PHASE14_CONTENT_DIR;
+const fixture = realContentDir ? null : createPhase14SyntheticFixture(REPO_ROOT);
+const P14_DIR = realContentDir ? path.resolve(realContentDir) : fixture.contentDir;
+afterAll(() => fixture?.cleanup());
 
 function countUnescapedSingleDollars(str) {
   if (typeof str !== "string" || !str.includes("$")) return 0;
@@ -59,14 +65,45 @@ function collectQuestions(tests) {
   return out;
 }
 
-describe("M3 Acceptance: Phase-14 P6-C2 JSON schema, dollar escaping, <ul> cleanup, and README sync", () => {
+describe(`M3 Acceptance: Phase-14 ${realContentDir ? "real content audit" : "synthetic pipeline fixture (not real exam content)"}`, () => {
   const jsonFiles = fs
     .readdirSync(P14_DIR)
     .filter((f) => f.endsWith(".json"))
     .sort();
 
   it("contains all 8 Phase-14 test JSON bundles", () => {
-    expect(jsonFiles.length).toBe(8);
+    expect(jsonFiles).toEqual([
+      "p14-10th-full-tests.json",
+      "p14-10th-sectional-tests.json",
+      "p14-12th-full-tests.json",
+      "p14-12th-sectional-tests.json",
+      "p14-ALL-full-tests.json",
+      "p14-ALL-sectional-tests.json",
+      "p14-grad-full-tests.json",
+      "p14-grad-sectional-tests.json",
+    ]);
+  });
+
+  it("preserves combined PYP counts, taxonomy and recruitment year", () => {
+    for (const [kind, count, questionsPerTest] of [
+      ["full", 27, 100],
+      ["sectional", 108, 25],
+    ]) {
+      const tests = JSON.parse(
+        fs.readFileSync(path.join(P14_DIR, `p14-ALL-${kind}-tests.json`), "utf8"),
+      );
+      expect(tests).toHaveLength(count);
+      expect(new Set(tests.map((t) => t.id)).size).toBe(count);
+      const questions = collectQuestions(tests);
+      expect(questions).toHaveLength(count * questionsPerTest);
+      expect(new Set(questions.map(({ q }) => q.id)).size).toBe(questions.length);
+      for (const t of tests) {
+        expect(t.totalQuestions).toBe(questionsPerTest);
+        expect(t.testSeriesId).toBe("ssc-selection-post-2027");
+        expect(t.pyqYear).toBe(2026);
+        expect(t.isPyq).toBe(true);
+      }
+    }
   });
 
   it("validates every Phase-14 JSON file via validateJsonSchema with zero missing fields", () => {
@@ -153,9 +190,16 @@ describe("M3 Acceptance: Phase-14 P6-C2 JSON schema, dollar escaping, <ul> clean
       path.join(REPO_ROOT, "apps/admin-panel/src/styles/index.css"),
       "utf8",
     );
+    const sharedCss = fs.readFileSync(
+      path.join(REPO_ROOT, "packages/shared-config/src/shared.css"),
+      "utf8",
+    );
     for (const css of [feCss, apCss]) {
-      expect(css).toMatch(/\.exp-steps\s+ul/);
-      expect(css).toMatch(/\.exp-fig-box\b/);
+      // Verify the import is present in BOTH entry stylesheets, not just the
+      // extracted source file in isolation.
+      expect(css).toMatch(/@import\s+["']@trstprep\/shared-config\/src\/shared\.css["']/);
+      expect(sharedCss).toMatch(/\.exp-steps\s+ul/);
+      expect(sharedCss).toMatch(/\.exp-fig-box\b/);
     }
   });
 

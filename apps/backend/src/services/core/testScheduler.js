@@ -18,6 +18,8 @@ let maintenanceHandle = null;
 import { getRedisClient } from "../../infrastructure/cache/redisClient.js";
 
 const LOCK_KEY = "scheduler:lock";
+const MAINTENANCE_LOCK_KEY = "scheduler:daily-maintenance:lock";
+const MAINTENANCE_LOCK_TTL_MS = 10 * 60 * 1000;
 // Subscription expiry sweeps must NEVER share the scheduler lock: a long
 // subscription sweep would otherwise block test state transitions (and vice
 // versa). Subscription callers use SUBSCRIPTION_LOCK_KEY independently.
@@ -130,6 +132,51 @@ const processTransitions = async () => {
   }
 };
 
+// Maintenance deletes are idempotent, but doing them on every API replica
+// can generate unnecessary lock contention. Its lock must not block test
+// transitions or subscription sweeps. In Redis-less development, the local
+// guard still prevents overlapping work within a process.
+let isMaintenanceRunning = false;
+
+export const runScheduledMaintenance = async () => {
+  if (isMaintenanceRunning) return;
+  isMaintenanceRunning = true;
+  const redis = getRedisClient();
+  const token = globalThis.crypto.randomUUID();
+  let acquired = false;
+  try {
+    if (redis) {
+      acquired = Boolean(
+        await redis.set(
+          MAINTENANCE_LOCK_KEY,
+          token,
+          "PX",
+          MAINTENANCE_LOCK_TTL_MS,
+          "NX",
+        ),
+      );
+      if (!acquired) return;
+    }
+    await runDatabaseMaintenance();
+  } catch (error) {
+    logger.warn("[TestScheduler] Daily maintenance missed:", error.message);
+  } finally {
+    if (redis && acquired) {
+      try {
+        await redis.eval(
+          "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+          1,
+          MAINTENANCE_LOCK_KEY,
+          token,
+        );
+      } catch {
+        // The lock TTL is the crash/failure fallback.
+      }
+    }
+    isMaintenanceRunning = false;
+  }
+};
+
 export const startScheduler = () => {
   if (intervalHandle) return;
   processTransitions();
@@ -137,11 +184,11 @@ export const startScheduler = () => {
   intervalHandle.unref?.();
   // M22: lightweight daily maintenance (idempotent; never throws).
   maintenanceHandle = setInterval(
-    runDatabaseMaintenance,
+    runScheduledMaintenance,
     MAINTENANCE_INTERVAL_MS,
   );
   maintenanceHandle.unref?.();
-  runDatabaseMaintenance();
+  void runScheduledMaintenance();
   logger.info("[TestScheduler] Started (interval: 60s)");
 };
 

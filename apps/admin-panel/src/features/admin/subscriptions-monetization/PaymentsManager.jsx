@@ -1,4 +1,5 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
+import { useState, useEffect, useCallback, useRef, useId } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
 import {
@@ -69,6 +70,11 @@ export default function PaymentsManager() {
   const [statusFilter, setStatusFilter] = useState("");
   const [refundTarget, setRefundTarget] = useState(null);
   const [refunding, setRefunding] = useState(false);
+  const refundActionRef = useRef(false);
+  const refundDescriptionId = useId();
+  const closeRefund = () => {
+    if (!refundActionRef.current) setRefundTarget(null);
+  };
   const debounceRef = useRef(null);
   const didMountFiltersRef = useRef(false);
 
@@ -139,7 +145,8 @@ export default function PaymentsManager() {
   };
 
   const handleRefund = async () => {
-    if (!refundTarget) return;
+    if (!refundTarget || refundActionRef.current) return;
+    refundActionRef.current = true;
     setRefunding(true);
     try {
       const refundId = refundTarget.id || refundTarget._id;
@@ -159,6 +166,7 @@ export default function PaymentsManager() {
       logger.error("Refund failed:", error);
       toast.error(error.response?.data?.message || "Failed to process refund");
     } finally {
+      refundActionRef.current = false;
       setRefunding(false);
     }
   };
@@ -502,7 +510,14 @@ export default function PaymentsManager() {
       {refundTarget &&
         typeof document !== "undefined" &&
         createPortal(
-          <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[9999] p-4 animate-fade-in">
+          <DialogSurface
+            label="Confirm Refund"
+            describedBy={refundDescriptionId}
+            onDismiss={closeRefund}
+            dismissDisabled={refunding}
+            aria-busy={refunding}
+            className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[9999] p-4 animate-fade-in"
+          >
             <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl max-w-md w-full border border-gray-200 dark:border-gray-700 overflow-hidden">
               <div className="p-5 sm:p-6">
                 <div className="flex justify-between items-center mb-5 border-b border-gray-100 dark:border-gray-700 pb-3">
@@ -511,14 +526,20 @@ export default function PaymentsManager() {
                     Confirm Refund
                   </h2>
                   <button
-                    onClick={() => setRefundTarget(null)}
+                    type="button"
+                    aria-label="Close refund dialog"
+                    disabled={refunding}
+                    onClick={closeRefund}
                     className="p-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg transition"
                   >
                     <X className="w-5 h-5" />
                   </button>
                 </div>
 
-                <p className="text-sm text-gray-600 dark:text-gray-400 mb-4 leading-relaxed">
+                <p
+                  id={refundDescriptionId}
+                  className="text-sm text-gray-600 dark:text-gray-400 mb-4 leading-relaxed"
+                >
                   Are you sure you want to refund this payment? This action will
                   mark the payment as refunded and cannot be undone from this
                   panel.
@@ -564,13 +585,16 @@ export default function PaymentsManager() {
 
                 <div className="flex justify-end gap-3 pt-2">
                   <button
-                    onClick={() => setRefundTarget(null)}
+                    type="button"
+                    data-dialog-initial-focus
+                    onClick={closeRefund}
                     disabled={refunding}
                     className="px-4 py-2.5 border border-gray-300 dark:border-gray-600 rounded-xl hover:bg-gray-50 dark:hover:bg-gray-700 disabled:opacity-50 text-sm font-semibold text-gray-700 dark:text-gray-300 transition"
                   >
                     Cancel
                   </button>
                   <button
+                    type="button"
                     onClick={handleRefund}
                     disabled={refunding}
                     className="flex items-center gap-2 px-5 py-2.5 bg-red-600 text-white rounded-xl hover:bg-red-700 disabled:opacity-50 text-sm font-semibold shadow-md shadow-red-500/20 transition"
@@ -585,7 +609,7 @@ export default function PaymentsManager() {
                 </div>
               </div>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
     </div>

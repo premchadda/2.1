@@ -1,5 +1,6 @@
 import os
 import sys
+from contextlib import redirect_stdout
 
 MAX_PDF_BYTES = 50 * 1024 * 1024
 
@@ -16,26 +17,29 @@ def extract(pdf_path):
         sys.exit(1)
 
     try:
-        try:
-            # Prefer MIT-licensed Docling when installed
-            from docling.document_converter import DocumentConverter
+        # The Node caller treats stdout as document content. Parsers may print
+        # progress/OCR diagnostics (even for a document with no readable text);
+        # never index these as if they were source material.
+        with redirect_stdout(sys.stderr):
+            try:
+                # Prefer MIT-licensed Docling when installed
+                from docling.document_converter import DocumentConverter
+            except ImportError:
+                if os.environ.get("ALLOW_AGPL_PYMUPDF4LLM") != "true":
+                    print(
+                        "Error: Docling (MIT) is not installed in .venv. Install optional "
+                        "ai-ocr extra (`docling`) or explicitly set ALLOW_AGPL_PYMUPDF4LLM=true.",
+                        file=sys.stderr,
+                    )
+                    sys.exit(2)
+                import pymupdf4llm
 
-            converter = DocumentConverter()
-            result = converter.convert(pdf_path)
-            print(result.document.export_to_markdown())
-            return
-        except ImportError:
-            if os.environ.get("ALLOW_AGPL_PYMUPDF4LLM") != "true":
-                print(
-                    "Error: Docling (MIT) is not installed in .venv. Install optional "
-                    "ai-ocr extra (`docling`) or explicitly set ALLOW_AGPL_PYMUPDF4LLM=true.",
-                    file=sys.stderr,
-                )
-                sys.exit(2)
-            import pymupdf4llm
-
-            md_text = pymupdf4llm.to_markdown(pdf_path)
-            print(md_text)
+                md_text = pymupdf4llm.to_markdown(pdf_path)
+            else:
+                converter = DocumentConverter()
+                result = converter.convert(pdf_path)
+                md_text = result.document.export_to_markdown()
+        print(md_text)
     except Exception as e:
         print(f"Error during PDF extraction: {e}", file=sys.stderr)
         sys.exit(1)

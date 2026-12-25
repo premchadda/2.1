@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import React, { useState, useEffect, useCallback } from "react";
 import PropTypes from "prop-types";
 import { createPortal } from "react-dom";
@@ -104,6 +105,7 @@ export default function TestQuestionsModal({
   const testTitle = selectedTest.title || selectedTest.name || "Untitled Test";
 
   const handleAttachSelected = async () => {
+    if (attaching) return;
     if (selectedBankIds.length === 0 || !onAttachQuestions) return;
     try {
       setAttaching(true);
@@ -116,15 +118,19 @@ export default function TestQuestionsModal({
   };
 
   return createPortal(
-    <div
+    <DialogSurface
+      label="Test Questions"
+      onDismiss={handleBackToTests}
+      dismissDisabled={attaching}
+      aria-busy={attaching}
       className="fixed inset-0 z-[9960] flex items-center justify-center p-3 sm:p-5"
-      role="dialog"
-      aria-modal="true"
     >
       {/* Backdrop */}
       <div
         className="fixed inset-0 bg-slate-950/65 backdrop-blur-xs transition-opacity cursor-pointer"
-        onClick={handleBackToTests}
+        onClick={(event) => {
+          if (!attaching) handleBackToTests(event);
+        }}
       />
 
       {/* Modal Dialog */}
@@ -138,8 +144,12 @@ export default function TestQuestionsModal({
         <div className="px-4 sm:px-6 pt-3 pb-3.5 border-b border-gray-100 dark:border-gray-800 shrink-0 bg-gray-50/50 dark:bg-gray-850/50 space-y-3">
           <div className="flex items-center justify-between gap-3">
             <button
+              aria-label="Close dialog"
+              disabled={attaching}
               type="button"
-              onClick={handleBackToTests}
+              onClick={(event) => {
+                if (!attaching) handleBackToTests(event);
+              }}
               className="inline-flex items-center gap-2 px-3.5 py-1.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs sm:text-sm font-bold text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-750 transition cursor-pointer shadow-xs"
             >
               <ArrowLeft className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
@@ -147,8 +157,11 @@ export default function TestQuestionsModal({
             </button>
 
             <button
+              disabled={attaching}
               type="button"
-              onClick={handleBackToTests}
+              onClick={(event) => {
+                if (!attaching) handleBackToTests(event);
+              }}
               aria-label="Close test questions modal"
               className="p-2 rounded-xl border border-gray-200/80 dark:border-gray-700 text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 transition cursor-pointer"
             >
@@ -455,6 +468,7 @@ export default function TestQuestionsModal({
           onSearch={setBankSearch}
           questions={bankQuestions}
           loading={bankLoading}
+          dismissDisabled={attaching}
           onLoadMore={
             bankHasMore
               ? () => loadBankQuestions(bankPage + 1, bankSearch, true)
@@ -502,7 +516,7 @@ export default function TestQuestionsModal({
           </button>
         </QuestionPicker>
       )}
-    </div>,
+    </DialogSurface>,
     document.body,
   );
 }

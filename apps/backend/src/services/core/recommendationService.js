@@ -252,6 +252,21 @@ export const getRecommendationsForUser = async (userId, { limit = 6 } = {}) => {
   return payload;
 };
 
+// Trusted background refreshes run with the target learner's least-privileged
+// RLS identity. The service pool is used only to enumerate eligible recipients;
+// normal recommendation reads/writes (including analytics) must stay scoped
+// even when no HTTP request identity exists.
+function refreshForLearner(userId) {
+  const id = Number(userId);
+  if (!Number.isSafeInteger(id) || id <= 0) {
+    throw new Error("Invalid recommendation recipient");
+  }
+  return dbReplicas.runWithRequestIdentity(
+    { userId: id, isAdmin: false },
+    () => getRecommendationsForUser(userId, { limit: 6 }),
+  );
+}
+
 export const refreshRecommendationsFromEvent = async ({ userId, testId }) => {
   if (!userId) {
     if (!testId) return { refreshed: 0 };
@@ -283,14 +298,12 @@ export const refreshRecommendationsFromEvent = async ({ userId, testId }) => {
       );
     }
     await Promise.all(
-      usersForTest.map((entryUserId) =>
-        getRecommendationsForUser(entryUserId, { limit: 6 }),
-      ),
+      usersForTest.map((entryUserId) => refreshForLearner(entryUserId)),
     );
     return { refreshed: usersForTest.length };
   }
 
-  await getRecommendationsForUser(userId, { limit: 6 });
+  await refreshForLearner(userId);
   return { refreshed: 1 };
 };
 

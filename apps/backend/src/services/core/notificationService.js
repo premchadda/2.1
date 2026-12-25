@@ -2,6 +2,11 @@ import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
 import emailService from "../EmailService.js";
 import { isNotificationEnabled, getFullSettings } from "../SettingsService.js";
 import logger from "../../infrastructure/logger/logger.js";
+import {
+  sendScheduledReminders,
+  deliverScheduledReminderEmail,
+} from "./scheduledReminderService.js";
+export { sendScheduledReminders };
 
 export const createInAppNotification = async (
   userId,
@@ -174,6 +179,7 @@ export const dispatchNotification = async (
     sendPush = true,
     metadata = {},
     preloadedUser = null,
+    preloadedSettings = null,
   } = {},
 ) => {
   const user = preloadedUser || (await dbHelpers.findById("users", userId));
@@ -191,10 +197,16 @@ export const dispatchNotification = async (
   let effectiveSendEmail = sendEmail;
   let effectiveSendPush = sendPush;
   let notificationFrequency = "instant";
+  const notificationEnabled = (key) => {
+    const policy = preloadedSettings?.notifications;
+    return policy && Object.hasOwn(policy, key)
+      ? Boolean(policy[key])
+      : isNotificationEnabled(key);
+  };
   try {
     notificationFrequency =
-      (await getFullSettings()).notifications?.notificationFrequency ||
-      "instant";
+      (preloadedSettings || (await getFullSettings())).notifications
+        ?.notificationFrequency || "instant";
   } catch {
     // intentionally empty - use default instant frequency if settings lookup fails
   }
@@ -206,23 +218,23 @@ export const dispatchNotification = async (
         type === "purchase" ||
         type === "payment"
       ) {
-        if (!(await isNotificationEnabled("emailOnPayment")))
+        if (!(await notificationEnabled("emailOnPayment")))
           effectiveSendEmail = false;
       } else if (type === "registration" || type === "verification") {
-        if (!(await isNotificationEnabled("emailOnRegistration")))
+        if (!(await notificationEnabled("emailOnRegistration")))
           effectiveSendEmail = false;
       } else {
         // Generic email: require at least one email toggle to be on
-        const emailOnReg = await isNotificationEnabled("emailOnRegistration");
-        const emailOnPay = await isNotificationEnabled("emailOnPayment");
+        const emailOnReg = await notificationEnabled("emailOnRegistration");
+        const emailOnPay = await notificationEnabled("emailOnPayment");
         if (!emailOnReg && !emailOnPay) effectiveSendEmail = false;
       }
       // smsOnOrder gates order-related notifications; fall back to push toggle for others
-      if (type === "order" && !(await isNotificationEnabled("smsOnOrder"))) {
+      if (type === "order" && !(await notificationEnabled("smsOnOrder"))) {
         // smsOnOrder disabled does not block email, but keep as signal
       }
     }
-    if (sendPush && !(await isNotificationEnabled("pushNotifications"))) {
+    if (sendPush && !(await notificationEnabled("pushNotifications"))) {
       effectiveSendPush = false;
     }
     // Frequency gate: non-critical types (reminder/result/info) are batched
@@ -293,6 +305,9 @@ export const dispatchNotification = async (
 };
 
 export const handleNotificationJob = async (jobName, payload = {}) => {
+  if (jobName === "notifications.scheduled-reminder-email") {
+    return deliverScheduledReminderEmail(payload);
+  }
   if (jobName === "notifications.test-result-ready") {
     const seriesSlug =
       payload.seriesSlug || payload.series_slug || "ssc-cgl-2026";
@@ -390,54 +405,6 @@ export const handleNotificationJob = async (jobName, payload = {}) => {
   }
 
   return { skipped: true, reason: "unknown_job_name" };
-};
-
-export const sendScheduledReminders = async ({ inactivityHours = 24 } = {}) => {
-  // Single query: find all active users whose last attempt activity is before the
-  // inactivity cutoff (or who have never attempted anything). No full-table scan.
-  const { rows: staleUsers } = await dbHelpers.pool.query(
-    `SELECT u.id, u.email, u.name, u.notification_preferences, u.is_active
-     FROM users u
-     LEFT JOIN (
-       SELECT user_id,
-              MAX(GREATEST(
-                COALESCE(updated_at, '1970-01-01'),
-                COALESCE(submitted_at, '1970-01-01'),
-                COALESCE(created_at,  '1970-01-01')
-              )) AS last_activity
-       FROM attempts
-       GROUP BY user_id
-     ) a ON a.user_id = u.id
-     WHERE u.is_active = true AND COALESCE(u.is_deleted,false)=false AND u.deleted_at IS NULL
-       AND (a.last_activity IS NULL
-            OR a.last_activity <= NOW() - ($1 * INTERVAL '1 hour'))`,
-    [inactivityHours],
-  );
-
-  if (staleUsers.length === 0) {
-    return { remindersSent: 0 };
-  }
-
-  let reminders = 0;
-  for (const row of staleUsers) {
-    const user = dbHelpers.toCamel ? dbHelpers.toCamel(row) : row;
-    const userId = user.id || user._id;
-    if (!userId) continue;
-
-    await dispatchNotification(userId, {
-      title: "Practice reminder",
-      message:
-        "You have pending revision and quizzes. Resume today to stay on track.",
-      type: "reminder",
-      sendPush: true,
-      sendEmail: true,
-      metadata: { reason: "scheduled_inactivity_reminder" },
-      preloadedUser: user,
-    });
-    reminders += 1;
-  }
-
-  return { remindersSent: reminders };
 };
 
 export const notificationService = {

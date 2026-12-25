@@ -172,6 +172,42 @@ describe("Standard attempt recovery", () => {
     }
   });
 
+  it("suspends standard exam shortcuts while a modal is visible and resumes immediately after close", async () => {
+    mount();
+    await screen.findByText("Alpha");
+    const opener = screen.getByText("Submit Test");
+    fireEvent.click(opener);
+    const summary = await screen.findByRole("dialog", {
+      name: "Submit Test Summary",
+    });
+    fireEvent.keyDown(summary, { key: "1" });
+    fireEvent.keyDown(summary, { key: "c" });
+    fireEvent.keyDown(summary, { key: "m" });
+    fireEvent.keyDown(summary, { key: "Enter", ctrlKey: true, shiftKey: true });
+    expect(localStorage.getItem(key)).toBeNull();
+    expect(
+      mocks.put.mock.calls.filter(([url]) => url.endsWith("/submit")),
+    ).toHaveLength(0);
+    fireEvent.keyDown(summary, { key: "Escape" });
+    expect(summary).not.toBeInTheDocument();
+
+    // A standalone portal with modal semantics must also block shortcuts,
+    // even when it is not one of the route's existing React state flags.
+    const overlay = document.createElement("div");
+    overlay.setAttribute("role", "alertdialog");
+    overlay.setAttribute("aria-modal", "true");
+    document.body.append(overlay);
+    try {
+      fireEvent.keyDown(window, { key: "1" });
+      expect(localStorage.getItem(key)).toBeNull();
+      overlay.hidden = true;
+      fireEvent.keyDown(window, { key: "1" });
+      expect(JSON.parse(localStorage.getItem(key)).answers).toEqual({ 0: 0 });
+    } finally {
+      overlay.remove();
+    }
+  });
+
   it("opens the confirmed result without waiting for profile refresh", async () => {
     let finishRefresh;
     mocks.refresh.mockImplementationOnce(
@@ -626,6 +662,7 @@ describe("Standard attempt recovery", () => {
       data: {
         data: {
           attemptId: "att-old",
+          timeSpent: 65,
           questionsPinned: true,
           questions: [
             { ...question, questionText: "Historic first question" },
@@ -652,6 +689,7 @@ describe("Standard attempt recovery", () => {
       expect(
         mocks.get.mock.calls.some(([url]) => url === "/api/tests/10/result"),
       ).toBe(false);
+      expect(screen.getByText("01:05")).toBeInTheDocument();
       expect(mocks.post).not.toHaveBeenCalled();
     } finally {
       view.unmount();

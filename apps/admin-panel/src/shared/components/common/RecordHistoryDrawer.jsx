@@ -1,4 +1,5 @@
-﻿import { useId } from "react";
+import { useAccessibleDialog } from "@trstprep/shared-hooks/useAccessibleDialog.js";
+import { useId } from "react";
 import { createPortal } from "react-dom";
 import { History, X } from "lucide-react";
 
@@ -10,18 +11,15 @@ export default function RecordHistoryDrawer({
   footer,
 }) {
   const titleId = useId();
+  const dialogRef = useAccessibleDialog({ onDismiss: onClose });
   return createPortal(
     <div
       className="fixed inset-0 z-[100100] flex justify-end bg-black/50"
       onClick={onClose}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          event.stopPropagation();
-          onClose();
-        }
-      }}
     >
       <section
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -44,7 +42,7 @@ export default function RecordHistoryDrawer({
             )}
           </div>
           <button
-            autoFocus
+            data-dialog-initial-focus
             type="button"
             aria-label={`Close ${title}`}
             onClick={onClose}

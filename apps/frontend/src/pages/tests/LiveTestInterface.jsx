@@ -1,3 +1,4 @@
+import { shouldSkipExamShortcut } from "../../shared/utils/examKeyboard.js";
 import { getRecordedMarking } from "../../shared/lib/questionUtils.js";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
@@ -520,8 +521,7 @@ const LiveTestInterface = () => {
     if (loading || isSubmitted || !test) return;
 
     const handleKeyDown = async (e) => {
-      if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")
-        return;
+      if (shouldSkipExamShortcut(e)) return;
 
       const key = e.key.toLowerCase();
 

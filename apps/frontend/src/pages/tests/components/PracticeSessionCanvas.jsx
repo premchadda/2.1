@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 /**
  * @deprecated PracticeSessionCanvas is a legacy practice renderer kept only
  * for existing __tests__ imports. The canonical practice path is
@@ -95,16 +96,6 @@ export default function PracticeSessionCanvas({ session, onExit, onComplete }) {
     const timer = setInterval(() => setTimeSeconds((s) => s + 1), 1000);
     return () => clearInterval(timer);
   }, []);
-
-  // Escape closes the Socratic AI drawer (it is a modal drawer).
-  useEffect(() => {
-    if (!aiDrawerOpen) return;
-    const handleEsc = (e) => {
-      if (e.key === "Escape") setAiDrawerOpen(false);
-    };
-    document.addEventListener("keydown", handleEsc);
-    return () => document.removeEventListener("keydown", handleEsc);
-  }, [aiDrawerOpen]);
 
   // Reset per-question state when a different session is loaded — without
   // this, switching sessions reuses the previous session's answers/timer.
@@ -704,10 +695,10 @@ export default function PracticeSessionCanvas({ session, onExit, onComplete }) {
       {aiDrawerOpen &&
         typeof document !== "undefined" &&
         createPortal(
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Socratic AI Study Tutor"
+          <DialogSurface
+            label="Socratic AI Study Tutor"
+            onDismiss={() => setAiDrawerOpen(false)}
+
             className="fixed inset-0 z-[99999] flex justify-end bg-slate-900/60 backdrop-blur-sm animate-fade-in"
             onClick={() => setAiDrawerOpen(false)}
           >
@@ -866,7 +857,7 @@ export default function PracticeSessionCanvas({ session, onExit, onComplete }) {
                 Return to Question
               </button>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
     </div>

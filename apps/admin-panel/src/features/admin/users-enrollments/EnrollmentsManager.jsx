@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useEffect, useMemo, useCallback } from "react";
 import { logger } from "@trstprep/shared-config";
 import { useNavigate } from "react-router-dom";
@@ -1037,7 +1038,16 @@ export default function EnrollmentsManager() {
             return (
               <div
                 key={enrollment.userId}
+                role="button"
+                tabIndex={0}
+                aria-label={`Inspect enrollment for ${enrollment.userName || "candidate"}`}
                 onClick={() => setSelected(enrollment)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    setSelected(enrollment);
+                  }
+                }}
                 className="bg-white dark:bg-gray-900 p-4 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs hover:shadow-md transition-all card-hover-transitive cursor-pointer group flex flex-col justify-between space-y-3"
               >
                 <div>
@@ -1321,9 +1331,11 @@ export default function EnrollmentsManager() {
 
       {/* 5. Detail Slide-Over / Modal */}
       {selected && (
-        <div
+        <DialogSurface
           className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-fade-in"
-          role="dialog"
+
+          label={`Enrollment details for ${selected.userName || "user"}`}
+          onDismiss={() => setSelected(null)}
         >
           <div className="relative w-full max-w-xl bg-white dark:bg-gray-900 rounded-3xl shadow-2xl border border-gray-100 dark:border-gray-800 overflow-hidden animate-modal-pop max-h-[90vh] flex flex-col">
             {/* Header */}
@@ -1352,6 +1364,8 @@ export default function EnrollmentsManager() {
               </div>
               <button
                 onClick={() => setSelected(null)}
+                aria-label="Close enrollment details"
+                data-dialog-initial-focus
                 className="p-1.5 rounded-full hover:bg-gray-200 dark:hover:bg-gray-800 text-gray-400 hover:text-gray-700 dark:hover:text-white transition-colors"
               >
                 <X className="w-5 h-5" />
@@ -1530,7 +1544,7 @@ export default function EnrollmentsManager() {
               </button>
             </div>
           </div>
-        </div>
+        </DialogSurface>
       )}
     </div>
   );

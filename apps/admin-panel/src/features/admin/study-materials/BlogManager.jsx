@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useEffect, useCallback, useMemo } from "react";
 import {
   FileText,
@@ -713,15 +714,27 @@ export default function BlogManager() {
 
       {/* Create / Edit Modal */}
       {showModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <DialogSurface
+          labelledBy="admin-dialog-101-title"
+          onDismiss={() => setShowModal(false)}
+          dismissDisabled={saving}
+          aria-busy={saving}
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+        >
           <div className="bg-white dark:bg-gray-800 rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-hidden flex flex-col shadow-2xl border border-gray-200 dark:border-gray-700 animate-fade-in">
             {/* Modal Header */}
             <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between bg-gray-50 dark:bg-gray-800/80">
-              <h2 className="text-lg font-bold text-gray-900 dark:text-white flex items-center gap-2">
+              <h2
+                id="admin-dialog-101-title"
+                className="text-lg font-bold text-gray-900 dark:text-white flex items-center gap-2"
+              >
                 <FileText className="w-5 h-5 text-indigo-600" />
                 {editingBlog ? "Edit Article" : "Compose New Article"}
               </h2>
               <button
+                aria-label="Close dialog"
+                type="button"
+                disabled={saving}
                 onClick={() => setShowModal(false)}
                 className="p-1 rounded-lg text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700"
               >
@@ -940,6 +953,7 @@ export default function BlogManager() {
               {/* Modal Actions */}
               <div className="pt-4 border-t border-gray-200 dark:border-gray-700 flex items-center justify-end gap-3">
                 <button
+                  disabled={saving}
                   type="button"
                   onClick={() => setShowModal(false)}
                   className="px-4 py-2 border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 rounded-xl text-sm font-medium transition"
@@ -960,7 +974,7 @@ export default function BlogManager() {
               </div>
             </form>
           </div>
-        </div>
+        </DialogSurface>
       )}
     </div>
   );

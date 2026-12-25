@@ -1,3 +1,4 @@
+import { getActiveManagedDialog } from "@trstprep/shared-hooks/useAccessibleDialog.js";
 import {
   useState,
   useEffect,
@@ -101,7 +102,19 @@ export default function AdminLayout() {
   // Cmd+K / Ctrl+K keyboard shortcut for command palette
   useEffect(() => {
     const handleKeyDown = (e) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "k") {
+      if (e.defaultPrevented || e.isComposing || e.repeat) return;
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        !e.altKey &&
+        e.key.toLowerCase() === "k"
+      ) {
+        const activeDialog = getActiveManagedDialog(document);
+        // Never stack the low-z shell palette behind a higher-z page modal.
+        if (
+          activeDialog &&
+          !activeDialog.matches("[data-admin-command-palette]")
+        )
+          return;
         e.preventDefault();
         setCommandPaletteOpen((p) => !p);
       }
@@ -302,6 +315,7 @@ export default function AdminLayout() {
     const opener = document.activeElement;
     mobileDrawer.current?.querySelector("button")?.focus();
     const close = (event) => {
+      if (event.defaultPrevented || getActiveManagedDialog(document)) return;
       if (event.key === "Escape") setMobileMenuOpen(false);
     };
     document.addEventListener("keydown", close);

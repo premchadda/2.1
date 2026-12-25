@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useEffect } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
@@ -571,14 +572,23 @@ export default function CouponsManager() {
       {showForm &&
         typeof document !== "undefined" &&
         createPortal(
-          <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[9999] p-4 animate-fade-in">
+          <DialogSurface
+            labelledBy="admin-dialog-110-title"
+            onDismiss={resetForm}
+            className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[9999] p-4 animate-fade-in"
+          >
             <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto border border-gray-200 dark:border-gray-700">
               <div className="p-5 sm:p-6">
                 <div className="flex justify-between items-center mb-6 border-b border-gray-100 dark:border-gray-700 pb-4">
-                  <h2 className="text-xl font-bold text-gray-900 dark:text-white">
+                  <h2
+                    id="admin-dialog-110-title"
+                    className="text-xl font-bold text-gray-900 dark:text-white"
+                  >
                     {editingCoupon ? "Edit Coupon" : "Create New Coupon"}
                   </h2>
                   <button
+                    aria-label="Close dialog"
+                    type="button"
                     onClick={resetForm}
                     className="p-2 text-gray-500 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-600 dark:bg-gray-700 rounded"
                   >
@@ -981,7 +991,7 @@ export default function CouponsManager() {
                 </form>
               </div>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
     </div>

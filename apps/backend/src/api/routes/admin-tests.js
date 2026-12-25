@@ -1129,14 +1129,34 @@ router.post("/tests/bulk-delete", async (req, res) => {
   }
 });
 
+const normalizeBulkTestIds = (ids) => {
+  if (!Array.isArray(ids) || ids.length === 0) return null;
+  const parsed = ids.map((id) => {
+    if (typeof id !== "number" && typeof id !== "string") return NaN;
+    if (typeof id === "string" && !/^[0-9]+$/.test(id.trim())) return NaN;
+    return Number(id);
+  });
+  if (
+    parsed.some((id) => !Number.isSafeInteger(id) || id <= 0 || id > 2147483647)
+  )
+    return null;
+  return [...new Set(parsed)];
+};
+
 const updateBulkTestStatus = async (testIds, status, update) =>
   runInTransaction(async (client) => {
     if (status === "published") {
       const { rows: tests } = await client.query(
-        "SELECT * FROM tests WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE",
+        "SELECT * FROM tests WHERE id = ANY($1::int[]) AND is_deleted IS NOT TRUE ORDER BY id FOR UPDATE",
         [testIds],
       );
-      const errors = [];
+      const foundIds = new Set(tests.map((test) => Number(test.id)));
+      const errors = testIds
+        .filter((id) => !foundIds.has(id))
+        .map((testId) => ({
+          testId,
+          errors: [{ field: "testId", message: "Test is missing or deleted" }],
+        }));
       for (const test of tests) {
         const { errors: validationErrors } = await getPublicationValidation(
           test,
@@ -1168,16 +1188,19 @@ router.post("/tests/bulk-status", async (req, res) => {
         .status(400)
         .json({ success: false, message: "No test IDs provided" });
     }
+    if (!["published", "active", "draft"].includes(status)) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid bulk test status" });
+    }
     const targetStatus =
       status === "published" || status === "active" ? "published" : "draft";
     // Keep is_active = true when reverting to draft (mirrors POST /tests/:id/unpublish)
     const isActive = true;
 
     // Validate ids are positive integers
-    const validIds = ids.filter(
-      (id) => Number.isInteger(Number(id)) && Number(id) > 0,
-    );
-    if (validIds.length === 0) {
+    const validIds = normalizeBulkTestIds(ids);
+    if (!validIds) {
       return res
         .status(400)
         .json({ success: false, message: "No valid test IDs provided" });
@@ -1191,7 +1214,7 @@ router.post("/tests/bulk-status", async (req, res) => {
           `UPDATE tests SET status = $1::varchar, is_active = $2,
              is_live = CASE WHEN $1::varchar = 'draft' THEN false ELSE is_live END,
              version = COALESCE(version, 1) + 1, updated_at = NOW()
-           WHERE id = ANY($3::int[])`,
+           WHERE id = ANY($3::int[]) AND is_deleted IS NOT TRUE`,
           [targetStatus, isActive, validIds],
         );
         if (targetStatus === "draft") {
@@ -2614,14 +2637,16 @@ router.put("/tests/:id/reassign", async (req, res) => {
 // POST /api/admin/tests/bulk-publish - Bulk publish/unpublish tests
 router.post("/tests/bulk-publish", async (req, res) => {
   try {
-    const testIds = req.body?.test_ids ?? req.body?.testIds;
+    const testIds = normalizeBulkTestIds(
+      req.body?.test_ids ?? req.body?.testIds,
+    );
     const active =
       typeof req.body?.active === "boolean"
         ? req.body.active
         : typeof req.body?.is_active === "boolean"
           ? req.body.is_active
           : req.body?.isActive;
-    if (!Array.isArray(testIds) || testIds.length === 0) {
+    if (!testIds) {
       return res
         .status(400)
         .json({ success: false, message: "testIds array is required" });
@@ -2637,7 +2662,7 @@ router.post("/tests/bulk-publish", async (req, res) => {
     const result = await updateBulkTestStatus(testIds, targetStatus, (client) =>
       client.query(
         `UPDATE tests SET is_active = true, status = $2, updated_at = NOW()
-         WHERE id = ANY($1::int[]) AND (status IS DISTINCT FROM $2 OR is_active != true)`,
+         WHERE id = ANY($1::int[]) AND is_deleted IS NOT TRUE AND (status IS DISTINCT FROM $2 OR is_active != true)`,
         [testIds, targetStatus],
       ),
     );

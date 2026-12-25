@@ -21,6 +21,11 @@ import { drainEmailQueue } from "./infrastructure/email/emailService.js";
 // NOTE: no app-level responseCache import — route-level caching is authoritative.
 import requestDedup from "./middleware/requestDedup.js";
 import imageOptimization from "./middleware/imageOptimization.js";
+import {
+  guardAssetPath,
+  PUBLIC_PROFILE_ASSET_RE,
+  isPublicProfilePath,
+} from "./middleware/imagePath.js";
 import { initWebSocket } from "./infrastructure/websocket/websocketManager.js";
 import fs from "fs";
 import path from "path";
@@ -203,11 +208,13 @@ let subscriptionSweeperHandle = null;
 // Re-exported stopper for the stale-paused-attempt sweeper (tests/admin tooling).
 export const stopAttemptSweep = stopAttemptCleaner;
 
-const READY_FILE = path.join(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "..",
-  ".backend-ready",
-);
+const READY_FILE =
+  process.env.TRSTPREP_READY_FILE ||
+  path.join(
+    path.dirname(fileURLToPath(import.meta.url)),
+    "..",
+    ".backend-ready",
+  );
 
 dotenv.config();
 
@@ -816,30 +823,17 @@ app.use("/api/admin/assets/upload", createUploadLimiter());
 
 // QUESTION ENGINE FIX #5 (HIGH): question/answer/solution images under
 // /uploads and /storage must not be publicly fetchable. Guard image requests
-// with requireImageAuth (valid session required). Non-image files keep flowing
-// publicly for backward compatibility (study-material PDFs, etc.), and the
+// with requireImageAuth (valid session required). Legacy unguarded file types
+// keep flowing publicly for backward compatibility, and the
 // public avatar/banner route below is intentionally left unguarded.
-const IMAGE_EXT_RE = /\.(jpg|jpeg|png|gif|webp|avif|svg)$/i;
-const PUBLIC_PROFILE_ASSET_RE = /^(avatar|banner)_\d+_/i;
 
 // Image auth must run BEFORE imageOptimization and static serving so that
 // unauthenticated requests cannot bypass requireImageAuth by appending ?w=... or ?format=...
 app.use(
   "/uploads",
-  (req, res, next) => {
-    const baseName = path.basename(req.path);
-    // Avatars/banners are public profile assets — exempt from image auth
-    if (PUBLIC_PROFILE_ASSET_RE.test(baseName)) return next();
-    // Guard images, PDFs, videos, test imports, and uploaded documents with requireImageAuth
-    if (
-      IMAGE_EXT_RE.test(req.path) ||
-      /\.(pdf|json|csv|xlsx|xls|mp4|webm|mkv)$/i.test(req.path) ||
-      /\/test-imports\//i.test(req.path)
-    ) {
-      return requireImageAuth(req, res, next);
-    }
-    next();
-  },
+  guardAssetPath(path.join(__dirname, "..", "uploads"), {
+    requireAuth: requireImageAuth,
+  }),
   imageOptimization,
   (req, res, next) => {
     res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
@@ -851,8 +845,17 @@ app.use(
     etag: true,
   }),
   (req, res, next) => {
+    const safeProfileFile = (file) => {
+      try {
+        return fs.realpathSync(file) === file && fs.statSync(file).isFile();
+      } catch {
+        return false;
+      }
+    };
     // Check if an avatar/banner was requested from a legacy path or missing file
-    const filename = path.basename(req.path);
+    const decoded = req.decodedAssetPath;
+    if (!isPublicProfilePath(decoded)) return next();
+    const filename = path.basename(decoded);
     if (PUBLIC_PROFILE_ASSET_RE.test(filename) && /^avatar_/i.test(filename)) {
       const inAvatars = path.join(
         __dirname,
@@ -861,7 +864,7 @@ app.use(
         "avatars",
         filename,
       );
-      if (fs.existsSync(inAvatars)) {
+      if (safeProfileFile(inAvatars)) {
         return res.sendFile(inAvatars);
       }
       const inImages = path.join(
@@ -871,17 +874,24 @@ app.use(
         "images",
         filename,
       );
-      if (fs.existsSync(inImages)) {
+      if (safeProfileFile(inImages)) {
         return res.sendFile(inImages);
       }
       const match = filename.match(/^avatar_(\d+)_/i);
       if (match) {
         const userId = match[1];
         const avatarsDir = path.join(__dirname, "..", "uploads", "avatars");
-        if (fs.existsSync(avatarsDir)) {
+        if (
+          fs.existsSync(avatarsDir) &&
+          fs.realpathSync(avatarsDir) === avatarsDir
+        ) {
           const files = fs
             .readdirSync(avatarsDir)
-            .filter((f) => f.startsWith(`avatar_${userId}_`));
+            .filter((f) =>
+                f.startsWith(`avatar_${userId}_`) &&
+                isPublicProfilePath(`/avatars/${f}`) &&
+                safeProfileFile(path.join(avatarsDir, f)),
+              );
           if (files.length > 0) {
             return res.sendFile(path.join(avatarsDir, files[files.length - 1]));
           }
@@ -903,7 +913,7 @@ app.use(
         "avatars",
         filename,
       );
-      if (fs.existsSync(inAvatars)) {
+      if (safeProfileFile(inAvatars)) {
         return res.sendFile(inAvatars);
       }
       const inImages = path.join(
@@ -913,17 +923,24 @@ app.use(
         "images",
         filename,
       );
-      if (fs.existsSync(inImages)) {
+      if (safeProfileFile(inImages)) {
         return res.sendFile(inImages);
       }
       const match = filename.match(/^banner_(\d+)_/i);
       if (match) {
         const userId = match[1];
         const avatarsDir = path.join(__dirname, "..", "uploads", "avatars");
-        if (fs.existsSync(avatarsDir)) {
+        if (
+          fs.existsSync(avatarsDir) &&
+          fs.realpathSync(avatarsDir) === avatarsDir
+        ) {
           const files = fs
             .readdirSync(avatarsDir)
-            .filter((f) => f.startsWith(`banner_${userId}_`));
+            .filter((f) =>
+                f.startsWith(`banner_${userId}_`) &&
+                isPublicProfilePath(`/avatars/${f}`) &&
+                safeProfileFile(path.join(avatarsDir, f)),
+              );
           if (files.length > 0) {
             return res.sendFile(path.join(avatarsDir, files[files.length - 1]));
           }
@@ -995,15 +1012,10 @@ app.use(
 app.use(
   "/storage",
   guardTestContentStatic,
-  (req, res, next) => {
-    if (
-      IMAGE_EXT_RE.test(req.path) ||
-      /\.(pdf|json|csv|xlsx|xls)$/i.test(req.path)
-    ) {
-      return requireImageAuth(req, res, next);
-    }
-    next();
-  },
+  guardAssetPath(path.join(__dirname, "..", "storage"), {
+    storage: true,
+    requireAuth: requireImageAuth,
+  }),
   (req, res, next) => {
     res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
     next();
@@ -1554,9 +1566,7 @@ const startServer = async () => {
       logger.info(`API Health: http://${primaryIP}:${PORT}/api/health`);
       if (!isDevelopment) {
         try {
-          writeFile(READY_FILE, String(Date.now())).catch((e) =>
-            logger.warn(`Failed to write readiness signal: ${e.message}`),
-          );
+          await writeFile(READY_FILE, String(Date.now()));
           logger.info(`Readiness signal written to ${READY_FILE}`);
         } catch (e) {
           logger.warn(`Failed to write readiness signal: ${e.message}`);

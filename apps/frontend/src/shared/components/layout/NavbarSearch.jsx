@@ -1,3 +1,4 @@
+import { useAccessibleDialog } from "@trstprep/shared-hooks/useAccessibleDialog.js";
 import { useState, useEffect, useRef, useCallback } from "react";
 import { logger } from "@trstprep/shared-config";
 import { useNavigate } from "react-router-dom";
@@ -29,27 +30,6 @@ export default function NavbarSearch({ isOpen, onClose }) {
     };
   }, []);
 
-  // Auto-focus when opened
-  useEffect(() => {
-    if (isOpen && searchInputRef.current) {
-      const t = setTimeout(() => searchInputRef.current?.focus(), 100);
-      return () => clearTimeout(t);
-    }
-  }, [isOpen]);
-
-  // ESC handling & Cmd/Ctrl+K awareness is owned by parent Navbar,
-  // but also close on ESC when this overlay has focus.
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape") {
-        handleClose();
-      }
-    };
-    document.addEventListener("keydown", handleKeyDown);
-    return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen]);
-
   const handleClose = useCallback(() => {
     if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
     if (searchControllerRef.current) searchControllerRef.current.abort();
@@ -58,6 +38,11 @@ export default function NavbarSearch({ isOpen, onClose }) {
     setIsSearching(false);
     onClose?.();
   }, [onClose]);
+
+  const dialogRef = useAccessibleDialog({
+    open: isOpen,
+    onDismiss: handleClose,
+  });
 
   const performSearch = useCallback(async (query, generation) => {
     const trimmed = query.trim();
@@ -225,6 +210,8 @@ export default function NavbarSearch({ isOpen, onClose }) {
           handleClose();
         }
       }}
+      ref={dialogRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-label="Search"
@@ -239,12 +226,12 @@ export default function NavbarSearch({ isOpen, onClose }) {
           <input
             aria-label="Search tests, topics, exams"
             ref={searchInputRef}
+            data-dialog-initial-focus
             type="text"
             value={searchQuery}
             onChange={handleSearchChange}
             placeholder="Search tests, topics, exams..."
             className="flex-1 text-lg outline-none bg-transparent rounded-md focus-visible:ring-2 focus-visible:ring-indigo-500/40 dark:text-white dark:placeholder-gray-400"
-            autoFocus
             onKeyDown={(e) => {
               if (e.key === "Enter" && searchQuery.trim()) {
                 e.preventDefault();

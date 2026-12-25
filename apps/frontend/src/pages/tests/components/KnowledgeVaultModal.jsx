@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef } from "react";
+import { useAccessibleDialog } from "@trstprep/shared-hooks/useAccessibleDialog.js";
+import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createPortal } from "react-dom";
 import { practiceAPI } from "../../../shared/lib/practiceAPI";
@@ -55,31 +56,12 @@ export default function KnowledgeVaultModal({ questionId, isOpen, onClose }) {
   const [collection, setCollection] = useState("Default");
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
-  const dialogRef = useRef(null);
+  const dialogRef = useAccessibleDialog({
+    open: isOpen,
+    onDismiss: onClose,
+    dismissDisabled: saving,
+  });
   const queryClient = useQueryClient();
-
-  // Escape-to-close + move focus into the dialog on open, restore it on close.
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleEsc = (e) => {
-      if (e.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", handleEsc);
-
-    const prevFocused = document.activeElement;
-    dialogRef.current?.focus();
-
-    return () => {
-      document.removeEventListener("keydown", handleEsc);
-      if (
-        prevFocused &&
-        typeof prevFocused.focus === "function" &&
-        document.contains(prevFocused)
-      ) {
-        prevFocused.focus();
-      }
-    };
-  }, [isOpen, onClose]);
 
   const { data: vaultItems } = useQuery({
     queryKey: ["practice-vault-items"],
@@ -119,7 +101,9 @@ export default function KnowledgeVaultModal({ questionId, isOpen, onClose }) {
       aria-modal="true"
       aria-labelledby="knowledge-vault-title"
       className="fixed inset-0 z-[99999] flex items-center justify-center p-3 sm:p-4 bg-slate-900/70 backdrop-blur-md overflow-y-auto animate-fade-in"
-      onClick={onClose}
+      onClick={() => {
+        if (!saving) onClose();
+      }}
     >
       <div
         ref={dialogRef}
@@ -140,7 +124,10 @@ export default function KnowledgeVaultModal({ questionId, isOpen, onClose }) {
           </h3>
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => {
+              if (!saving) onClose();
+            }}
+            disabled={saving}
             aria-label="Close dialog"
             className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-gray-700"
           >
@@ -240,7 +227,10 @@ export default function KnowledgeVaultModal({ questionId, isOpen, onClose }) {
 
         <div className="flex items-center justify-end px-6 py-4 bg-slate-50 dark:bg-gray-900/50 border-t border-slate-100 dark:border-gray-700 gap-3">
           <button
-            onClick={onClose}
+            onClick={() => {
+              if (!saving) onClose();
+            }}
+            disabled={saving}
             className="px-4 py-2 text-sm font-medium text-slate-600 dark:text-gray-300 hover:text-slate-800 dark:hover:text-white"
           >
             Cancel

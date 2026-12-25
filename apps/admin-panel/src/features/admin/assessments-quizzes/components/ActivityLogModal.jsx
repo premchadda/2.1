@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import React from "react";
 import { createPortal } from "react-dom";
 import { Activity, X } from "lucide-react";
@@ -7,7 +8,11 @@ export default function ActivityLogModal({ isOpen, onClose }) {
   if (!isOpen) return null;
 
   return createPortal(
-    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-[9970] p-4">
+    <DialogSurface
+      label="Activity Log"
+      onDismiss={onClose}
+      className="fixed inset-0 bg-black/60 flex items-center justify-center z-[9970] p-4"
+    >
       <div className="bg-white rounded-xl w-full max-w-7xl max-h-[90vh] overflow-hidden flex flex-col shadow-2xl">
         <div className="px-6 py-4 border-b border-gray-200 flex items-center justify-between bg-gray-50">
           <div>
@@ -20,6 +25,7 @@ export default function ActivityLogModal({ isOpen, onClose }) {
             </p>
           </div>
           <button
+            aria-label="Close dialog"
             onClick={onClose}
             className="p-2 hover:bg-gray-200 rounded-lg transition-colors"
           >
@@ -30,7 +36,7 @@ export default function ActivityLogModal({ isOpen, onClose }) {
           <UserActivityLog />
         </div>
       </div>
-    </div>,
+    </DialogSurface>,
     document.body,
   );
 }

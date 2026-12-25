@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useEffect, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
@@ -956,10 +957,13 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
   };
 
   const modalContent = (
-    <div
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !importing) handleClose();
-      }}
+    <DialogSurface
+      label="Full Test Import"
+      onDismiss={handleClose}
+      dismissDisabled={importing || uploading || preflighting}
+      aria-busy={importing || uploading || preflighting}
+      closeOnBackdrop
+
       className="fixed inset-0 z-[10000] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto animate-fade-in"
     >
       <div className="bg-white dark:bg-gray-900 rounded-t-2xl sm:rounded-2xl w-full max-w-5xl overflow-hidden max-h-[94vh] sm:max-h-[90vh] flex flex-col shadow-2xl transition-all duration-300 border border-gray-200 dark:border-gray-800">
@@ -988,6 +992,7 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
             </div>
           </div>
           <button
+            disabled={!importing && (uploading || preflighting)}
             type="button"
             onClick={importing ? handleAbort : handleClose}
             className="p-2 hover:bg-gray-200 dark:hover:bg-gray-700 rounded-lg transition-colors min-w-[40px] min-h-[40px] flex items-center justify-center shrink-0"
@@ -1808,8 +1813,12 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
           </div>
           <div className="flex flex-col-reverse sm:flex-row gap-2 sm:gap-3">
             <button
+              aria-label="Close dialog"
               type="button"
-              onClick={handleClose}
+              onClick={(event) => {
+                if (!(importing || uploading || preflighting))
+                  handleClose(event);
+              }}
               disabled={uploading || importing}
               className="w-full sm:w-auto px-4 py-2.5 sm:py-2 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-50 text-xs sm:text-sm font-semibold text-gray-700 dark:text-gray-300 transition-colors text-center"
             >
@@ -1867,7 +1876,7 @@ const FullTestImportModal = ({ isOpen, onClose, onImported }) => {
           </div>
         </div>
       </div>
-    </div>
+    </DialogSurface>
   );
 
   return typeof document !== "undefined"

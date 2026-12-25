@@ -1,3 +1,4 @@
+import { useAccessibleDialog } from "@trstprep/shared-hooks/useAccessibleDialog.js";
 import { useState, useEffect, useRef, useMemo } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
@@ -22,7 +23,7 @@ export default function ContentReader({ isOpen, onClose, contentData }) {
   const [bookmarkLoading, setBookmarkLoading] = useState(false);
   const [shareSuccess, setShareSuccess] = useState(false);
   const shareTimerRef = useRef(null);
-  const dialogRef = useRef(null);
+  const dialogRef = useAccessibleDialog({ open: isOpen, onDismiss: onClose });
   const bookmarkItemType = contentData?.itemType || "study-material";
 
   useEffect(() => {
@@ -31,52 +32,6 @@ export default function ContentReader({ isOpen, onClose, contentData }) {
     };
   }, []);
 
-  // ESC to close + focus trap
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape") {
-        onClose?.();
-        return;
-      }
-      if (e.key === "Tab" && dialogRef.current) {
-        const focusable = dialogRef.current.querySelectorAll(
-          'a[href], button:not([disabled]), textarea, input, select, [tabindex]:not([tabindex="-1"])',
-        );
-        if (focusable.length === 0) return;
-        const first = focusable[0];
-        const last = focusable[focusable.length - 1];
-        if (e.shiftKey) {
-          if (document.activeElement === first) {
-            e.preventDefault();
-            last.focus();
-          }
-        } else {
-          if (document.activeElement === last) {
-            e.preventDefault();
-            first.focus();
-          }
-        }
-      }
-    };
-    document.addEventListener("keydown", handleKeyDown);
-    // Focus first focusable on open
-    const t = setTimeout(() => {
-      if (dialogRef.current) {
-        const focusable = dialogRef.current.querySelectorAll(
-          'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])',
-        );
-        if (focusable[0]) focusable[0].focus();
-      }
-    }, 0);
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.removeEventListener("keydown", handleKeyDown);
-      clearTimeout(t);
-      document.body.style.overflow = prevOverflow;
-    };
-  }, [isOpen, onClose]);
   // Memoize the sanitized content — DOMPurify is expensive and was previously
   // re-computed on every parent re-render even when contentData didn't change.
   const safeContent = useMemo(
@@ -166,6 +121,7 @@ export default function ContentReader({ isOpen, onClose, contentData }) {
   return createPortal(
     <div
       ref={dialogRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-label={contentData?.title || "Study material reader"}

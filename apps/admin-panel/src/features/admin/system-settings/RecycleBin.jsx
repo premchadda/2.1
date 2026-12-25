@@ -1,4 +1,12 @@
-import { useState, useEffect, useMemo, useCallback } from "react";
+import {
+  useState,
+  useEffect,
+  useMemo,
+  useCallback,
+  useId,
+  useRef,
+} from "react";
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
 import {
@@ -91,6 +99,29 @@ export default function RecycleBin() {
     confirmLabel: "",
     danger: false,
   });
+
+  const confirmTitleId = useId();
+  const confirmDescriptionId = useId();
+  const confirmActionRef = useRef(false);
+  const [confirmPending, setConfirmPending] = useState(false);
+  const closeConfirm = () => {
+    if (!confirmActionRef.current)
+      setConfirmModal((previous) => ({ ...previous, open: false }));
+  };
+  const runConfirmedAction = async () => {
+    if (confirmActionRef.current || !confirmModal.action) return;
+    confirmActionRef.current = true;
+    setConfirmPending(true);
+    try {
+      await confirmModal.action();
+    } catch {
+      toast.error("Action failed");
+    } finally {
+      confirmActionRef.current = false;
+      setConfirmPending(false);
+      setConfirmModal((previous) => ({ ...previous, open: false }));
+    }
+  };
 
   const fetchTrashItems = useCallback(async () => {
     setLoading(true);
@@ -794,10 +825,18 @@ export default function RecycleBin() {
       {confirmModal.open &&
         typeof document !== "undefined" &&
         createPortal(
-          <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4">
+          <DialogSurface
+            labelledBy={confirmTitleId}
+            describedBy={confirmDescriptionId}
+            onDismiss={closeConfirm}
+            dismissDisabled={confirmPending}
+            aria-busy={confirmPending}
+            className="fixed inset-0 z-[9999] flex items-center justify-center p-4"
+          >
             <div
               className="absolute inset-0 bg-black/60 backdrop-blur-sm"
-              onClick={() => setConfirmModal((p) => ({ ...p, open: false }))}
+              aria-hidden="true"
+              onClick={closeConfirm}
             />
 
             <div className="relative bg-white dark:bg-gray-900 rounded-2xl shadow-2xl w-full max-w-md p-5 sm:p-6">
@@ -810,17 +849,24 @@ export default function RecycleBin() {
                   />
                 </div>
                 <div className="flex-1 min-w-0">
-                  <h3 className="text-sm sm:text-base font-black text-gray-900 dark:text-white">
+                  <h3
+                    id={confirmTitleId}
+                    className="text-sm sm:text-base font-black text-gray-900 dark:text-white"
+                  >
                     {confirmModal.title}
                   </h3>
-                  <p className="text-xs sm:text-sm text-gray-600 dark:text-gray-400 mt-1 leading-relaxed">
+                  <p
+                    id={confirmDescriptionId}
+                    className="text-xs sm:text-sm text-gray-600 dark:text-gray-400 mt-1 leading-relaxed"
+                  >
                     {confirmModal.message}
                   </p>
                 </div>
                 <button
-                  onClick={() =>
-                    setConfirmModal((p) => ({ ...p, open: false }))
-                  }
+                  type="button"
+                  aria-label="Close confirmation"
+                  disabled={confirmPending}
+                  onClick={closeConfirm}
                   className="p-1.5 rounded-xl hover:bg-gray-100 dark:hover:bg-gray-800"
                 >
                   <X className="w-4 h-4 text-gray-400" />
@@ -828,31 +874,25 @@ export default function RecycleBin() {
               </div>
               <div className="flex items-center justify-end gap-2 mt-5">
                 <button
-                  onClick={() =>
-                    setConfirmModal((p) => ({ ...p, open: false }))
-                  }
+                  type="button"
+                  data-dialog-initial-focus
+                  disabled={confirmPending}
+                  onClick={closeConfirm}
                   className="px-4 py-2 text-xs font-bold bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 rounded-xl hover:bg-gray-200"
                 >
                   Cancel
                 </button>
                 <button
-                  onClick={async () => {
-                    setConfirmModal((p) => ({ ...p, open: false }));
-                    if (confirmModal.action) {
-                      try {
-                        await confirmModal.action();
-                      } catch (err) {
-                        toast.error("Action failed");
-                      }
-                    }
-                  }}
+                  type="button"
+                  disabled={confirmPending}
+                  onClick={runConfirmedAction}
                   className={`px-4 py-2 text-xs font-extrabold text-white rounded-xl shadow-sm ${confirmModal.danger ? "bg-red-600 hover:bg-red-700" : "bg-indigo-600 hover:bg-indigo-700"}`}
                 >
-                  {confirmModal.confirmLabel}
+                  {confirmPending ? "Processing..." : confirmModal.confirmLabel}
                 </button>
               </div>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
     </div>

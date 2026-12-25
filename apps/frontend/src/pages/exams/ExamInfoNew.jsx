@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import {
   fetchExamSeasons,
   getPublishedExamContent,
@@ -2275,7 +2276,9 @@ function ExamInfoNew() {
       {/* ── Report Error Modal ── */}
       {showReportModal &&
         createPortal(
-          <div
+          <DialogSurface
+            label="Report an Error"
+            onDismiss={() => setShowReportModal(false)}
             className="fixed inset-0 z-[10001] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm"
             onClick={() => setShowReportModal(false)}
           >
@@ -2348,7 +2351,7 @@ function ExamInfoNew() {
                 </div>
               </form>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
     </div>

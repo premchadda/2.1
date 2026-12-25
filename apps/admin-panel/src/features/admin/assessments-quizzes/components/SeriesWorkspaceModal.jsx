@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import React, { useState } from "react";
 import { createPortal } from "react-dom";
 import PropTypes from "prop-types";
@@ -119,7 +120,14 @@ export default function SeriesWorkspaceModal({
   if (!isOpen || !selectedSeries) return null;
 
   return createPortal(
-    <div className="fixed inset-0 z-[9950] flex items-center justify-center p-2 sm:p-4 animate-fade-in">
+    <DialogSurface
+      label="Test Series workspace"
+      onDismiss={() => {
+        onClose?.();
+        setSelectedTest?.(null);
+      }}
+      className="fixed inset-0 z-[9950] flex items-center justify-center p-2 sm:p-4 animate-fade-in"
+    >
       {/* Backdrop Overlay */}
       <div
         className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs cursor-pointer"
@@ -682,7 +690,7 @@ export default function SeriesWorkspaceModal({
           />
         )}
       </div>
-    </div>,
+    </DialogSurface>,
     document.body,
   );
 }

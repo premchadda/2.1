@@ -1,11 +1,16 @@
 import { jest, describe, it, expect, beforeEach } from "@jest/globals";
 
 const mockPoolQuery = jest.fn();
+const mockWebPoolQuery = jest.fn();
+
+jest.unstable_mockModule("../../config/database-replicas.js", () => ({
+  getServicePool: () => ({ query: (...args) => mockPoolQuery(...args) }),
+}));
 
 jest.unstable_mockModule(
   "../infrastructure/database/postgres-helpers.js",
   () => ({
-    pool: { query: (...args) => mockPoolQuery(...args) },
+    pool: { query: (...args) => mockWebPoolQuery(...args) },
   }),
 );
 
@@ -26,6 +31,7 @@ describe("Background job recipient guard (#78)", () => {
     expect(sql).toContain("COALESCE(is_deleted,false)=false");
     expect(sql).toContain("deleted_at IS NULL");
     expect(params).toEqual(["42", null]);
+    expect(mockWebPoolQuery).not.toHaveBeenCalled();
   });
 
   it("allows an active, non-deleted user", async () => {

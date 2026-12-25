@@ -1,8 +1,6 @@
 -- Migration 158: Drop redundant and duplicate indexes (PERF-02)
 -- Reduces write amplification and buffer cache bloat.
 
-SET LOCAL lock_timeout = '5s';
-
 DROP INDEX IF EXISTS public."idx_activity_logs_created";
 DROP INDEX IF EXISTS public."idx_activity_logs_user";
 DROP INDEX IF EXISTS public."idx_app_settings_key";

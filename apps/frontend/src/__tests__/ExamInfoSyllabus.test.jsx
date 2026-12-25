@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Routes, Route } from "react-router-dom";
 import { HelmetProvider } from "react-helmet-async";
@@ -195,4 +195,24 @@ describe("ExamInfo Overview guide", () => {
     expect(guide).not.toHaveTextContent("2025 cycle details");
     expect(guide).not.toHaveTextContent("recruitment timeline");
   });
+});
+
+
+it("opens Report an Error and restores its keyboard trigger without reporting (ID 13)", async () => {
+  getExams.mockResolvedValue([
+    { id: 1, examId: "ssc-cgl", title: "SSC CGL", categoryId: 1 },
+  ]);
+  api.get.mockResolvedValue({
+    data: { data: { id: 1, title: "SSC CGL", categoryId: 1 } },
+  });
+  renderExam();
+  const opener = await screen.findByTitle("Report an error");
+  opener.focus();
+  fireEvent.click(opener);
+  const dialog = await screen.findByRole("dialog", { name: "Report an Error" });
+  expect(dialog.contains(document.activeElement)).toBe(true);
+  fireEvent.keyDown(document.activeElement, { key: "Escape" });
+  expect(dialog).not.toBeInTheDocument();
+  expect(opener).toHaveFocus();
+  expect(api.post).not.toHaveBeenCalled();
 });

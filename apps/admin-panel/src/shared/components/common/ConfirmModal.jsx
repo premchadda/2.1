@@ -1,5 +1,6 @@
-import { useState, useCallback, useRef, useEffect } from "react";
+import { useState, useCallback, useRef, useEffect, useId } from "react";
 import { createPortal } from "react-dom";
+import { useAccessibleDialog } from "@trstprep/shared-hooks/useAccessibleDialog.js";
 import { AlertTriangle, Loader2 } from "lucide-react";
 
 /**
@@ -18,6 +19,8 @@ export function useConfirm() {
   const resolverRef = useRef(null);
 
   const confirm = useCallback((options) => {
+    // Do not replace an unresolved destructive-action confirmation.
+    if (resolverRef.current) return Promise.resolve(false);
     return new Promise((resolve) => {
       resolverRef.current = resolve;
       setState({
@@ -31,11 +34,21 @@ export function useConfirm() {
     });
   }, []);
 
-  const close = (result) => {
-    if (resolverRef.current) resolverRef.current(result);
+  const close = useCallback((result) => {
+    const resolve = resolverRef.current;
     resolverRef.current = null;
+    resolve?.(result);
     setState(null);
-  };
+  }, []);
+
+  useEffect(
+    () => () => {
+      const resolve = resolverRef.current;
+      resolverRef.current = null;
+      resolve?.(false);
+    },
+    [],
+  );
 
   const ConfirmDialog = state ? (
     <ConfirmModal
@@ -63,23 +76,41 @@ export function ConfirmModal({
   onConfirm,
   onCancel,
 }) {
-  // Close on Escape (but not while busy)
-  useEffect(() => {
-    const handler = (e) => {
-      if (e.key === "Escape" && !busy) onCancel();
-    };
-    document.addEventListener("keydown", handler);
-    return () => document.removeEventListener("keydown", handler);
-  }, [busy, onCancel]);
+  const titleId = useId();
+  const messageId = useId();
+  const actionRef = useRef(false);
+  const [confirming, setConfirming] = useState(false);
+  const pending = busy || confirming;
+  const handleCancel = () => {
+    if (!pending && !actionRef.current) onCancel();
+  };
+  const handleConfirm = async () => {
+    if (pending || actionRef.current) return;
+    actionRef.current = true;
+    setConfirming(true);
+    try {
+      await onConfirm();
+    } finally {
+      actionRef.current = false;
+      setConfirming(false);
+    }
+  };
+  const dialogRef = useAccessibleDialog({
+    onDismiss: handleCancel,
+    dismissDisabled: pending,
+  });
 
   const modalContent = (
     <div
+      ref={dialogRef}
       className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[999999] flex items-center justify-center p-3 sm:p-4 animate-fade-in"
       role="dialog"
       aria-modal="true"
-      aria-labelledby="confirm-title"
+      aria-labelledby={titleId}
+      aria-describedby={message ? messageId : undefined}
+      tabIndex={-1}
       onClick={(e) => {
-        if (e.target === e.currentTarget && !busy) onCancel();
+        if (e.target === e.currentTarget) handleCancel();
       }}
     >
       <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-2xl border border-gray-100 dark:border-gray-800 w-full max-w-sm overflow-hidden animate-modal-pop">
@@ -94,35 +125,41 @@ export function ConfirmModal({
             <AlertTriangle className="w-6 h-6" />
           </div>
           <h3
-            id="confirm-title"
+            id={titleId}
             className="text-base sm:text-lg font-black text-gray-900 dark:text-white mb-1.5"
           >
             {title}
           </h3>
           {message && (
-            <p className="text-xs sm:text-sm text-gray-600 dark:text-gray-400 whitespace-pre-line leading-relaxed font-medium">
+            <p
+              id={messageId}
+              className="text-xs sm:text-sm text-gray-600 dark:text-gray-400 whitespace-pre-line leading-relaxed font-medium"
+            >
               {message}
             </p>
           )}
         </div>
         <div className="px-4 sm:px-6 py-3.5 border-t border-gray-100 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-800/40 flex justify-center gap-2.5">
           <button
-            onClick={onCancel}
-            disabled={busy}
+            type="button"
+            data-dialog-initial-focus
+            onClick={handleCancel}
+            disabled={pending}
             className="px-3.5 py-2 border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300 rounded-xl hover:bg-gray-100 dark:hover:bg-gray-800 transition text-xs sm:text-sm font-bold disabled:opacity-50 tap-feedback"
           >
             {cancelLabel}
           </button>
           <button
-            onClick={onConfirm}
-            disabled={busy}
+            type="button"
+            onClick={handleConfirm}
+            disabled={pending}
             className={`px-4 py-2 text-white rounded-xl transition text-xs sm:text-sm font-bold flex items-center gap-1.5 disabled:opacity-60 shadow-md tap-feedback ${
               danger
                 ? "bg-red-600 hover:bg-red-700 shadow-red-500/20"
                 : "bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 shadow-indigo-500/25"
             }`}
           >
-            {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            {pending && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
             {confirmLabel}
           </button>
         </div>
@@ -142,6 +179,7 @@ export function ConfirmModal({
  */
 const listeners = new Set();
 const confirmQueue = [];
+let nextConfirmId = 0;
 
 function notifyConfirmListeners() {
   listeners.forEach((cb) => cb());
@@ -151,6 +189,7 @@ export function confirmOnce(options) {
   return new Promise((resolve) => {
     const entry = {
       ...options,
+      id: ++nextConfirmId,
       resolve,
       onCancel: () => {
         resolve(false);
@@ -183,6 +222,7 @@ export function GlobalConfirmHost() {
   if (!opts) return null;
   return (
     <ConfirmModal
+      key={opts.id}
       title={opts.title}
       message={opts.message}
       confirmLabel={opts.confirmLabel}

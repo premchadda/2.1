@@ -1,7 +1,5 @@
 -- Migration 160: Force RLS on sensitive tables, backfill PII encryption, and harmonize check constraints (SEC-03, SEC-04, SCH-03)
 
-SET LOCAL lock_timeout = '5s';
-
 -- 1. Force RLS on sensitive tables so table owners/superusers cannot inadvertently bypass policies
 ALTER TABLE public.two_factor_secrets FORCE ROW LEVEL SECURITY;
 ALTER TABLE public.users FORCE ROW LEVEL SECURITY;

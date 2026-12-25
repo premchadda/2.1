@@ -30,6 +30,7 @@ const resultFields = [
   "created_at",
   "updated_at",
   "question_text",
+  "question_text_hi",
   "q_difficulty",
   "rank",
   "similarity",
@@ -57,12 +58,16 @@ router.get("/search", protect, aiRateLimiter, async (req, res) => {
       limit = 20,
       offset = 0,
     } = req.query;
-    if (!q) {
+    if (typeof q !== "string" || !q.trim() || q.length > 2000) {
       return res
         .status(400)
-        .json({ success: false, message: "Search query (q) is required" });
+        .json({
+          success: false,
+          message:
+            "Search query (q) must be a non-empty string of up to 2000 characters",
+        });
     }
-    const results = await questionSearchService.searchByText(q, {
+    const results = await questionSearchService.searchByText(q.trim(), {
       ...accessFor(req.user),
       difficulty,
       topicId,
@@ -177,6 +182,15 @@ router.post("/index/bulk", protect, admin, aiRateLimiter, async (req, res) => {
     const truncated = requested > 50;
     const afterId = req.body.afterId ?? req.body.afterCursor ?? null;
     const maxPages = parseInt(req.body.maxPages) || 1;
+    if (req.body.refreshBilingual === true) {
+      // Explicit, one-page operation. The caller can resume using nextCursor;
+      // avoid a silent table-wide update as part of boot or ordinary indexing.
+      const batch = await questionSearchService.refreshBilingualRows(
+        boundInteger(limit, 50, 1, 50),
+        afterId ?? "0",
+      );
+      return res.json({ success: true, data: { ...batch, truncated } });
+    }
     const indexed = await questionSearchService.bulkIndex(
       limit,
       afterId,

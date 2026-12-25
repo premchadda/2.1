@@ -4,7 +4,9 @@ import {
   clearCsrfToken,
   getCsrfToken,
   isValidApiEndpoint,
+  isAuthEndpoint,
 } from "@trstprep/shared-config";
+import { apiClient, setSessionActive } from "../src/shared/lib/apiClient.js";
 
 function axiosError(
   config,
@@ -44,7 +46,6 @@ function makeClient(adapter, onAuthFailure = vi.fn(), overrides = {}) {
       "/api/auth/refresh",
     ],
     refreshUrl: "/api/auth/refresh",
-    authUrlMatch: "includes",
     onAuthFailure,
     ...overrides,
   });
@@ -90,6 +91,288 @@ describe("createApiClient refresh handling", () => {
     expect(refreshCalls).toBe(1);
     expect(getCsrfToken()).toBe("csrf-after-refresh");
     expect(onAuthFailure).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    "/api/protected?next=/api/auth/login",
+    "/api/protected#/api/auth/register",
+    "/api/auth/login-history",
+    "/api/auth/register-extra",
+    "/api/archive/api/auth/refresh",
+  ])("refreshes protected request despite auth-like text: %s", async (url) => {
+    const adapter = vi.fn(async (config) => {
+      if (config.url === "/api/auth/refresh") return response(config);
+      if (!config._authRefreshAttempted) throw axiosError(config, 401);
+      return response(config);
+    });
+    const { client, onAuthFailure } = makeClient(adapter);
+    await expect(client.get(url)).resolves.toMatchObject({ status: 200 });
+    expect(adapter.mock.calls.map(([config]) => config.url)).toEqual([
+      url,
+      "/api/auth/refresh",
+      url,
+    ]);
+    expect(onAuthFailure).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    "/api/auth/login?source=app",
+    "/api/auth/register/",
+    "/api/auth/refresh#ignored",
+    "/api/auth/login/subroute",
+  ])("does not recursively refresh auth request %s", async (url) => {
+    const adapter = vi.fn(async (config) => {
+      throw axiosError(config, 401);
+    });
+    const { client, onAuthFailure } = makeClient(adapter);
+    await expect(client.post(url, {})).rejects.toMatchObject({ status: 401 });
+    expect(adapter).toHaveBeenCalledTimes(1);
+    expect(onAuthFailure).toHaveBeenCalledTimes(1);
+  });
+
+  test("normalizes actual Axios base paths without matching other origins or prefixes", () => {
+    const baseURL = "https://api.test/gateway/api/";
+    const endpoints = ["/auth/login", "/auth/register", "/auth/refresh"];
+    for (const url of [
+      "/auth/login?source=app",
+      "auth/register",
+      "https://api.test/gateway/api/auth/refresh/",
+    ]) {
+      expect(isAuthEndpoint({ url, baseURL }, endpoints, baseURL)).toBe(true);
+    }
+    for (const url of [
+      "/auth/login-extra",
+      "/api/auth/login",
+      "/other/auth/login",
+      "/items?next=/auth/login",
+      "https://other.test/gateway/api/auth/login",
+      "https://api.test/api/auth/login",
+    ]) {
+      expect(isAuthEndpoint({ url, baseURL }, endpoints, baseURL)).toBe(false);
+    }
+    expect(
+      isAuthEndpoint(
+        { url: "/auth/login", baseURL: "https://other.test/gateway/api" },
+        endpoints,
+        baseURL,
+      ),
+    ).toBe(false);
+    expect(
+      isAuthEndpoint(
+        { url: "/auth/refresh", baseURL: "/api" },
+        endpoints,
+        "/api",
+      ),
+    ).toBe(true);
+  });
+
+  test("student transport refreshes a query lookalike without unauthorized event", async () => {
+    const originalAdapter = apiClient.defaults.adapter;
+    const unauthorized = vi.fn();
+    window.addEventListener("unauthorized", unauthorized);
+    sessionStorage.setItem("trstprep_has_session", "1");
+    setSessionActive(true);
+    const url = "/api/search/questions?next=/api/auth/login";
+    const adapter = vi.fn(async (config) => {
+      if (config.url === "/api/auth/refresh") return response(config);
+      if (!config._authRefreshAttempted) throw axiosError(config, 419);
+      return response(config);
+    });
+    apiClient.defaults.adapter = adapter;
+    try {
+      await expect(apiClient.get(url)).resolves.toMatchObject({ status: 200 });
+      expect(adapter.mock.calls.map(([config]) => config.url)).toEqual([
+        url,
+        "/api/auth/refresh",
+        url,
+      ]);
+      expect(unauthorized).not.toHaveBeenCalled();
+    } finally {
+      apiClient.defaults.adapter = originalAdapter;
+      sessionStorage.removeItem("trstprep_has_session");
+      setSessionActive(false);
+      window.removeEventListener("unauthorized", unauthorized);
+    }
+  });
+
+  test.each([401, 419])(
+    "cancels late old-generation %s without refreshing or logging out",
+    async (status) => {
+      let releaseOld;
+      const oldGate = new Promise((resolve) => {
+        releaseOld = resolve;
+      });
+      const adapter = vi.fn(async (config) => {
+        if (config.url === "/api/old") {
+          await oldGate;
+          throw axiosError(config, status);
+        }
+        return response(config);
+      });
+      const { client, onAuthFailure } = makeClient(adapter);
+      const old = client.get("/api/old");
+      const canceled = expect(old).rejects.toMatchObject({
+        code: "ERR_CANCELED",
+      });
+      await vi.waitFor(() => expect(adapter).toHaveBeenCalledTimes(1));
+      client.resetAuthState();
+      await client.post("/api/auth/login", {});
+      releaseOld();
+      await canceled;
+      expect(adapter.mock.calls.map(([config]) => config.url)).toEqual([
+        "/api/old",
+        "/api/auth/login",
+      ]);
+      expect(onAuthFailure).not.toHaveBeenCalled();
+    },
+  );
+
+  test.each(["success", "401"])(
+    "old refresh settling with %s cannot alter new generation queue or token",
+    async (outcome) => {
+      let releaseOld, releaseNew;
+      const oldGate = new Promise((resolve) => {
+        releaseOld = resolve;
+      });
+      const newGate = new Promise((resolve) => {
+        releaseNew = resolve;
+      });
+      const calls = [];
+      let refreshes = 0;
+      const { client, onAuthFailure } = makeClient(async (config) => {
+        calls.push([config.url, config.headers.Authorization]);
+        if (config.url === "/api/auth/refresh") {
+          const refresh = ++refreshes;
+          if (refresh === 1) {
+            await oldGate;
+            if (outcome === "401") throw axiosError(config, 401);
+            return response(config, {
+              data: { token: "old-fixture", csrfToken: "old-csrf" },
+            });
+          }
+          if (refresh === 2) {
+            await newGate;
+            return response(config, {
+              data: { token: "new-fixture", csrfToken: "new-csrf" },
+            });
+          }
+          throw new Error("Unexpected refresh");
+        }
+        if (config.url === "/api/auth/login") return response(config);
+        if (!config._authRefreshAttempted) throw axiosError(config, 401);
+        return response(config);
+      });
+      // Independently exercise the per-instance state machine without relying
+      // on whether this test environment implements the cross-tab Web Lock.
+      const locks = { request: (_name, _options, callback) => callback() };
+      const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+      Object.defineProperty(navigator, "locks", {
+        configurable: true,
+        value: locks,
+      });
+      try {
+        const old = client.get("/api/old");
+        const oldCanceled = expect(old).rejects.toMatchObject({
+          code: "ERR_CANCELED",
+        });
+        await vi.waitFor(() => expect(refreshes).toBe(1));
+        const oldWaiter = client.get("/api/old-waiter");
+        const waiterCanceled = expect(oldWaiter).rejects.toMatchObject({
+          code: "ERR_CANCELED",
+        });
+        await vi.waitFor(() =>
+          expect(calls.some(([url]) => url === "/api/old-waiter")).toBe(true),
+        );
+        client.resetAuthState();
+        await waiterCanceled;
+        await client.post("/api/auth/login", {});
+        const newLeader = client.get("/api/new");
+        await vi.waitFor(() => expect(refreshes).toBe(2));
+        const newWaiter = client.get("/api/new-waiter");
+        const newResults = Promise.all([newLeader, newWaiter]);
+        // Attach a handler immediately so a buggy early rejection is captured.
+        const checked = expect(newResults).resolves.toHaveLength(2);
+        await vi.waitFor(() =>
+          expect(calls.some(([url]) => url === "/api/new-waiter")).toBe(true),
+        );
+        releaseOld();
+        await oldCanceled;
+        expect(refreshes).toBe(2);
+        expect(getCsrfToken()).not.toBe("old-csrf");
+        expect(localStorage.getItem("trstprep_last_refresh_timestamp")).toBe(
+          "0",
+        );
+        expect(onAuthFailure).not.toHaveBeenCalled();
+        const newThird = client.get("/api/new-third");
+        const thirdChecked = expect(newThird).resolves.toMatchObject({
+          status: 200,
+        });
+        await vi.waitFor(() =>
+          expect(calls.some(([url]) => url === "/api/new-third")).toBe(true),
+        );
+        expect(refreshes).toBe(2);
+        releaseNew();
+        await checked;
+        await thirdChecked;
+        expect(getCsrfToken()).toBe("new-csrf");
+        expect(
+          calls
+            .filter(([url]) => url.startsWith("/api/old"))
+            .map(([url]) => url),
+        ).toEqual(["/api/old", "/api/old-waiter"]);
+        for (const url of ["/api/new", "/api/new-waiter", "/api/new-third"]) {
+          expect(calls.filter(([path]) => path === url)).toEqual([
+            [url, undefined],
+            [url, "Bearer new-fixture"],
+          ]);
+        }
+        expect(onAuthFailure).not.toHaveBeenCalled();
+      } finally {
+        releaseOld();
+        releaseNew();
+        if (originalLocks)
+          Object.defineProperty(navigator, "locks", originalLocks);
+        else delete navigator.locks;
+      }
+    },
+  );
+
+  test("obsolete Web Lock callback cannot start refresh after a reset", async () => {
+    let acquired;
+    const requests = [];
+    const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+    Object.defineProperty(navigator, "locks", {
+      configurable: true,
+      value: {
+        request: (_name, _options, callback) =>
+          new Promise((resolve, reject) => {
+            acquired = () =>
+              Promise.resolve().then(callback).then(resolve, reject);
+          }),
+      },
+    });
+    const { client, onAuthFailure } = makeClient(async (config) => {
+      requests.push(config.url);
+      if (config.url === "/api/old") throw axiosError(config, 401);
+      return response(config);
+    });
+    try {
+      const old = client.get("/api/old");
+      const canceled = expect(old).rejects.toMatchObject({
+        code: "ERR_CANCELED",
+      });
+      await vi.waitFor(() => expect(acquired).toBeTypeOf("function"));
+      client.resetAuthState();
+      await client.post("/api/auth/login", {});
+      await acquired();
+      await canceled;
+      expect(requests).toEqual(["/api/old", "/api/auth/login"]);
+      expect(onAuthFailure).not.toHaveBeenCalled();
+    } finally {
+      if (originalLocks)
+        Object.defineProperty(navigator, "locks", originalLocks);
+      else delete navigator.locks;
+    }
   });
 
   test("drains all queued requests after a single cookie-only refresh", async () => {

@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
@@ -110,6 +111,8 @@ export default function LeaderboardResultsUnified() {
   const [expandedId, setExpandedId] = useState(null);
   const [actioning, setActioning] = useState(null);
   const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [creatingLeaderboard, setCreatingLeaderboard] = useState(false);
+  const creatingLeaderboardRef = useRef(false);
   const [newLeaderboardName, setNewLeaderboardName] = useState("");
   const [newLeaderboardType, setNewLeaderboardType] = useState("global");
   const [newLeaderboardPeriod, setNewLeaderboardPeriod] = useState("all-time");
@@ -309,10 +312,13 @@ export default function LeaderboardResultsUnified() {
   };
 
   const handleCreateLeaderboard = async () => {
+    if (creatingLeaderboardRef.current) return;
     if (!newLeaderboardName.trim()) {
       toast.error("Please provide a leaderboard name");
       return;
     }
+    creatingLeaderboardRef.current = true;
+    setCreatingLeaderboard(true);
     try {
       await adminAPI.createLeaderboard({
         name: newLeaderboardName.trim(),
@@ -329,6 +335,9 @@ export default function LeaderboardResultsUnified() {
       fetchStats();
     } catch (err) {
       toast.error("Failed to create leaderboard");
+    } finally {
+      creatingLeaderboardRef.current = false;
+      setCreatingLeaderboard(false);
     }
   };
 
@@ -1013,7 +1022,21 @@ export default function LeaderboardResultsUnified() {
                         <div
                           key={entry.userId || index}
                           role="row"
-                          onClick={() => setInspectingUser(entry)}
+                          tabIndex={0}
+                          aria-label={`Inspect candidate ${entry.userName || entry.id || entry.userId || "details"}`}
+                          onClick={(event) => {
+                            event.currentTarget.focus({ preventScroll: true });
+                            setInspectingUser(entry);
+                          }}
+                          onKeyDown={(event) => {
+                            if (
+                              event.target === event.currentTarget &&
+                              ["Enter", " "].includes(event.key)
+                            ) {
+                              event.preventDefault();
+                              setInspectingUser(entry);
+                            }
+                          }}
                           className={`h-full grid grid-cols-[72px_minmax(220px,1.6fr)_96px_100px_88px_104px_104px] items-center border-b border-gray-100 dark:border-gray-800 font-medium hover:bg-indigo-50/40 dark:hover:bg-indigo-950/20 cursor-pointer transition-colors ${
                             index === 0
                               ? "bg-amber-50/20 dark:bg-amber-950/10"
@@ -1134,7 +1157,21 @@ export default function LeaderboardResultsUnified() {
                       return (
                         <tr
                           key={entry.userId || index}
-                          onClick={() => setInspectingUser(entry)}
+                          tabIndex={0}
+                          aria-label={`Inspect candidate ${entry.userName || entry.id || entry.userId || "details"}`}
+                          onClick={(event) => {
+                            event.currentTarget.focus({ preventScroll: true });
+                            setInspectingUser(entry);
+                          }}
+                          onKeyDown={(event) => {
+                            if (
+                              event.target === event.currentTarget &&
+                              ["Enter", " "].includes(event.key)
+                            ) {
+                              event.preventDefault();
+                              setInspectingUser(entry);
+                            }
+                          }}
                           className={`hover:bg-indigo-50/40 dark:hover:bg-indigo-950/20 cursor-pointer transition-colors ${
                             index === 0
                               ? "bg-amber-50/20 dark:bg-amber-950/10"
@@ -1587,10 +1624,12 @@ export default function LeaderboardResultsUnified() {
       {/* Create Leaderboard Modal */}
       {createModalOpen &&
         createPortal(
-          <div
+          <DialogSurface
+            label="Create Leaderboard"
+            onDismiss={() => setCreateModalOpen(false)}
+            dismissDisabled={creatingLeaderboard}
+            aria-busy={creatingLeaderboard}
             className="fixed inset-0 z-[99999] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-fade-in"
-            role="dialog"
-            aria-modal="true"
           >
             <div className="relative w-full max-w-md bg-white dark:bg-gray-900 rounded-3xl shadow-2xl border border-gray-100 dark:border-gray-800 overflow-hidden animate-modal-pop p-5 space-y-4">
               <div className="flex items-center justify-between border-b border-gray-100 dark:border-gray-800 pb-3">
@@ -1601,7 +1640,12 @@ export default function LeaderboardResultsUnified() {
                   </h3>
                 </div>
                 <button
-                  onClick={() => setCreateModalOpen(false)}
+                  aria-label="Close dialog"
+                  disabled={creatingLeaderboard}
+                  onClick={(event) => {
+                    if (!creatingLeaderboard)
+                      (() => setCreateModalOpen(false))(event);
+                  }}
                   className="p-1 rounded-full text-gray-400 hover:text-gray-700 dark:hover:text-white"
                 >
                   <X className="w-5 h-5" />
@@ -1671,30 +1715,35 @@ export default function LeaderboardResultsUnified() {
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100 dark:border-gray-800">
                 <button
-                  onClick={() => setCreateModalOpen(false)}
+                  disabled={creatingLeaderboard}
+                  onClick={(event) => {
+                    if (!creatingLeaderboard)
+                      (() => setCreateModalOpen(false))(event);
+                  }}
                   className="px-3 py-1.5 border border-gray-200 dark:border-gray-700 rounded-xl text-xs font-bold hover:bg-gray-50 dark:hover:bg-gray-800"
                 >
                   Cancel
                 </button>
                 <button
                   onClick={handleCreateLeaderboard}
+                  disabled={creatingLeaderboard}
                   className="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-md shadow-indigo-500/20"
                 >
                   Create Leaderboard
                 </button>
               </div>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
 
       {/* Inspect Candidate Drawer Modal */}
       {inspectingUser &&
         createPortal(
-          <div
+          <DialogSurface
+            label="Inspect candidate"
+            onDismiss={() => setInspectingUser(null)}
             className="fixed inset-0 z-[99999] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-fade-in"
-            role="dialog"
-            aria-modal="true"
           >
             <div className="relative w-full max-w-md bg-white dark:bg-gray-900 rounded-3xl shadow-2xl border border-gray-100 dark:border-gray-800 overflow-hidden animate-modal-pop p-5 space-y-4">
               <div className="flex items-center justify-between border-b border-gray-100 dark:border-gray-800 pb-3">
@@ -1713,6 +1762,7 @@ export default function LeaderboardResultsUnified() {
                   </div>
                 </div>
                 <button
+                  aria-label="Close dialog"
                   onClick={() => setInspectingUser(null)}
                   className="p-1 rounded-full text-gray-400 hover:text-gray-700 dark:hover:text-white"
                 >
@@ -1773,7 +1823,7 @@ export default function LeaderboardResultsUnified() {
                 </button>
               </div>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
     </div>

@@ -56,6 +56,37 @@ describe("ExamCountdown", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("resynchronizes from the absolute deadline immediately on visibility recovery", () => {
+    const startMs = Date.now();
+    render(<ExamCountdown endTimeMs={startMs + 45_000} formatTime={mmss} />);
+    expect(screen.getByTestId("exam-countdown-value")).toHaveTextContent(
+      "00:45",
+    );
+
+    const state = vi
+      .spyOn(document, "visibilityState", "get")
+      .mockReturnValue("visible");
+    try {
+      act(() => {
+        vi.setSystemTime(startMs + 43_500);
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      expect(screen.getByTestId("exam-countdown-value")).toHaveTextContent(
+        "00:02",
+      );
+      act(() => {
+        vi.setSystemTime(startMs + 46_000);
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      expect(screen.getByTestId("exam-countdown-value")).toHaveTextContent(
+        "00:00",
+      );
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      state.mockRestore();
+    }
+  });
+
   it("freezes on pause and resumes accurately from a new deadline", () => {
     const startMs = Date.now();
     const { rerender } = render(

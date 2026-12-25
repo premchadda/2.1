@@ -1,4 +1,10 @@
-import { emitDomainEvent, validateDomainEvent } from "../events/eventBus.js";
+import {
+  emitDomainEvent,
+  validateDomainEvent,
+  getEventQueueMap,
+} from "../events/eventBus.js";
+import { isQueueEnabled, initQueues } from "./queueManager.js";
+import { isRedisReady } from "../cache/redisClient.js";
 import { validateDomainEvent as assertDomainEventContract } from "../events/eventSchemas.js";
 import { pool } from "../database/postgres-helpers.js";
 import { sweepStaleAttempts } from "../../modules/attempts/attemptCleaner.service.js";
@@ -25,6 +31,7 @@ const getWorkerPool = () =>
 const withServiceClient = async (fn) => {
   const workerPool = getWorkerPool();
   const client = await workerPool.connect();
+  let releaseError;
   try {
     await client.query("BEGIN");
     if (typeof dbReplicas.applyServiceGucs === "function") {
@@ -36,12 +43,14 @@ const withServiceClient = async (fn) => {
   } catch (err) {
     try {
       await client.query("ROLLBACK");
-    } catch {
-      /* ignore rollback errors */
+    } catch (rollbackError) {
+      // Do not return a broken/transaction-poisoned connection to the pool.
+      releaseError = rollbackError;
     }
     throw err;
   } finally {
-    client.release();
+    if (releaseError) client.release(releaseError);
+    else client.release();
   }
 };
 
@@ -54,202 +63,188 @@ const scheduleNextPoll = (fn, delayMs) => {
   pollerTimeout.unref?.();
 };
 
+const CLAIM_LIMIT = 100;
+const DELIVERY_CONCURRENCY = 5;
+const FINALIZE_BATCH = 20;
+
+// Single fenced update per completed group, rather than one DB transaction
+// per event. A stale/reclaimed row cannot be overwritten by its former owner.
+export const FINALIZE_OUTBOX_SQL = `
+  UPDATE outbox_events o
+  SET status = result.status, retry_count = result.retry_count,
+      failed_reason = result.failed_reason,
+      processed_at = CASE WHEN result.status = 'processed' THEN NOW() ELSE NULL END
+  FROM jsonb_to_recordset($1::jsonb) AS result(
+    id uuid, claim_token text, status text, retry_count int, failed_reason text
+  )
+  WHERE o.id = result.id AND o.status = 'processing'
+    AND o.processed_at = result.claim_token::timestamptz
+  RETURNING o.status
+`;
+
+async function dispatchClaimedEvent(row, stopRequested) {
+  const result = {
+    id: row.id,
+    claim_token: row.claim_token,
+    status: "pending",
+    retry_count: Number(row.retry_count ?? 0),
+    failed_reason: null,
+  };
+  if (stopRequested()) return result;
+
+  let isPoisonPill = false;
+  try {
+    let payload;
+    try {
+      payload =
+        typeof row.payload === "string"
+          ? JSON.parse(row.payload)
+          : { ...(row.payload ?? {}) };
+      if (row.event_version) payload.eventVersion = row.event_version;
+    } catch (parseErr) {
+      isPoisonPill = true;
+      throw new Error(`unparseable payload: ${parseErr.message}`);
+    }
+    if (!validateDomainEvent(row.event_type, payload)) {
+      isPoisonPill = true;
+      throw new Error("invalid domain event shape");
+    }
+    try {
+      assertDomainEventContract(row.event_type, payload);
+    } catch (contractErr) {
+      isPoisonPill = true;
+      throw contractErr;
+    }
+    const targets = getEventQueueMap()[row.event_type] ?? [];
+    const ack = await emitDomainEvent(row.event_type, payload, {
+      jobId: `outbox-${row.id}`,
+      replay: true,
+    });
+    if (!ack?.queueEnabled || ack.queuedJobs !== targets.length) {
+      throw new Error("outbox fanout not fully acknowledged");
+    }
+    result.status = "processed";
+  } catch (error) {
+    result.retry_count += 1;
+    result.status =
+      isPoisonPill || result.retry_count >= MAX_OUTBOX_RETRIES
+        ? "dead_letter"
+        : "pending";
+    result.failed_reason = truncateReason(
+      isPoisonPill ? "invalid event contract or payload" : error.message,
+    );
+  }
+  return result;
+}
+
+export async function pollOutboxOnce({ stopRequested = () => false } = {}) {
+  // A known broker outage should not consume the retry budget or create new
+  // outbox rows. If the broker recovered after boot, initialize queues now.
+  if (!isRedisReady()) return { claimed: 0, skipped: "broker_unavailable" };
+  if (!isQueueEnabled() && !initQueues()) {
+    return { claimed: 0, skipped: "queues_unavailable" };
+  }
+  if (stopRequested()) return { claimed: 0, skipped: "stopped" };
+  const claimedRows = await withServiceClient(async (client) => {
+    await client.query(
+      `UPDATE outbox_events
+       SET status = CASE WHEN COALESCE(retry_count, 0) + 1 >= $1 THEN 'dead_letter' ELSE 'pending' END,
+           retry_count = COALESCE(retry_count, 0) + 1,
+           processed_at = NULL, failed_reason = 'stale processing claim reclaimed'
+       WHERE status = 'processing' AND processed_at IS NOT NULL
+         AND processed_at < NOW() - ($2 || ' minutes')::interval`,
+      [MAX_OUTBOX_RETRIES, String(STALE_CLAIM_MINUTES)],
+    );
+    const res = await client.query(
+      `WITH claimed AS (
+         SELECT id FROM outbox_events
+         WHERE status = 'pending' AND COALESCE(retry_count, 0) < $1
+         ORDER BY created_at, id LIMIT $2
+         FOR UPDATE SKIP LOCKED
+       )
+       UPDATE outbox_events o SET status = 'processing', processed_at = clock_timestamp()
+       FROM claimed c WHERE o.id = c.id
+       RETURNING o.id, o.event_type, o.payload, o.retry_count, o.event_version,
+                 o.processed_at::text AS claim_token`,
+      [MAX_OUTBOX_RETRIES, CLAIM_LIMIT],
+    );
+    return res.rows;
+  });
+
+  let processed = 0;
+  let pending = 0;
+  let deadLetter = 0;
+  let reclaimed = 0;
+  for (let offset = 0; offset < claimedRows.length; offset += FINALIZE_BATCH) {
+    const group = claimedRows.slice(offset, offset + FINALIZE_BATCH);
+    const results = [];
+    for (let index = 0; index < group.length; index += DELIVERY_CONCURRENCY) {
+      results.push(
+        ...(await Promise.all(
+          group
+            .slice(index, index + DELIVERY_CONCURRENCY)
+            .map((row) => dispatchClaimedEvent(row, stopRequested)),
+        )),
+      );
+    }
+    // Never hold DB locks while Redis or local subscribers perform I/O.
+    const saved = await withServiceClient((client) =>
+      client.query(FINALIZE_OUTBOX_SQL, [JSON.stringify(results)]),
+    );
+    if (saved.rowCount !== results.length) {
+      reclaimed += results.length - saved.rowCount;
+      logger.warn(
+        "[Outbox Poller] Some completed leases were reclaimed before acknowledgement",
+      );
+    }
+    for (const row of saved.rows) {
+      if (row.status === "processed") processed++;
+      else if (row.status === "dead_letter") deadLetter++;
+      else pending++;
+    }
+  }
+  return {
+    claimed: claimedRows.length,
+    processed,
+    pending,
+    deadLetter,
+    ...(reclaimed ? { reclaimed } : {}),
+  };
+}
+
 export const startOutboxPoller = (intervalMs = 5000) => {
   if (pollerTimeout) return;
   stopped = false;
-
-  logger.info(
-    `\n📬 [Outbox Poller] Initializing Transactional Outbox Poller (base interval: ${intervalMs}ms)...`,
-  );
+  logger.info(`[Outbox Poller] Starting (base interval: ${intervalMs}ms)`);
 
   const poll = async () => {
-    // Overlap guard: skip this tick if the previous poll is still running.
-    // Reschedule before returning — the chain is setTimeout-driven, so an
-    // early return without rescheduling would silently stop polling forever.
     if (stopped) return;
     if (isPolling) {
       scheduleNextPoll(poll, intervalMs);
       return;
     }
     isPolling = true;
+    let delay = intervalMs;
     try {
-      // Phase 1 (short TX): reclaim any stale 'processing' leases whose owner
-      // crashed mid-flight, then atomically claim up to 100 pending rows with
-      // FOR UPDATE SKIP LOCKED and release the DB lock BEFORE any Redis/SMTP I/O.
-      const claimedRows = await withServiceClient(async (client) => {
-        await client.query(
-          `
-          UPDATE outbox_events
-          SET status = CASE WHEN retry_count + 1 >= $1 THEN 'dead_letter' ELSE 'pending' END,
-              retry_count = retry_count + 1,
-              processed_at = NULL,
-              failed_reason = 'stale processing claim reclaimed'
-          WHERE status = 'processing'
-            AND processed_at IS NOT NULL
-            AND processed_at < NOW() - ($2 || ' minutes')::interval
-          `,
-          [MAX_OUTBOX_RETRIES, String(STALE_CLAIM_MINUTES)],
-        );
-
-        const res = await client.query(
-          `
-          WITH claimed AS (
-            SELECT id
-            FROM outbox_events
-            WHERE status = 'pending' AND retry_count < $1
-            ORDER BY created_at ASC
-            LIMIT 100
-            FOR UPDATE SKIP LOCKED
-          )
-          UPDATE outbox_events o
-          SET status = 'processing',
-              processed_at = NOW()
-          FROM claimed c
-          WHERE o.id = c.id
-          RETURNING o.id, o.event_type, o.payload, o.retry_count, o.event_version
-          `,
-          [MAX_OUTBOX_RETRIES],
-        );
-
-        return res.rows;
-      });
-
-      // Successful DB contact — reset backoff
+      await pollOutboxOnce({ stopRequested: () => stopped });
       consecutiveFailures = 0;
-
-      if (claimedRows.length === 0) {
-        return;
-      }
-
-      // Phase 2 (no DB row lock held): validate & emit each claimed row to
-      // Redis/BullMQ, then record its terminal or retry state in a short TX.
-      for (const row of claimedRows) {
-        if (stopped) {
-          // Graceful shutdown mid-batch: return unclaimed work to 'pending'
-          // without burning a retry attempt.
-          await withServiceClient((client) =>
-            client.query(
-              `UPDATE outbox_events SET status = 'pending', processed_at = NULL WHERE id = $1 AND status = 'processing'`,
-              [row.id],
-            ),
-          ).catch(() => {});
-          continue;
-        }
-
-        let isPoisonPill = false;
-        try {
-          logger.info(
-            `📬 [Outbox Poller] Dispatching event: ${row.event_type} (${row.id})`,
-          );
-
-          let payload;
-          try {
-            payload =
-              typeof row.payload === "string"
-                ? JSON.parse(row.payload)
-                : (row.payload ?? {});
-          } catch (parseErr) {
-            isPoisonPill = true;
-            throw new Error(`unparseable payload: ${parseErr.message}`);
-          }
-          if (row.event_version) {
-            payload.eventVersion = row.event_version;
-          }
-
-          // Validate before fan-out: poison rows (empty type, queue-prefixed
-          // legacy shape, non-object payload) fail fast to dead-letter
-          // instead of fanning out malformed jobs to every queue.
-          if (!validateDomainEvent(row.event_type, payload)) {
-            isPoisonPill = true;
-            throw new Error(
-              `invalid domain event shape: type=${JSON.stringify(row.event_type)}`,
-            );
-          }
-
-          // Strict contract: zod schema validation (throws on unknown event
-          // types or schema violations → dead_letter, no fan-out).
-          try {
-            assertDomainEventContract(row.event_type, payload);
-          } catch (contractErr) {
-            isPoisonPill = true;
-            throw contractErr;
-          }
-
-          // Publish event to local bus and external queues safely.
-          // Idempotent jobId lets BullMQ dedup redeliveries of this row.
-          await emitDomainEvent(row.event_type, payload, {
-            jobId: `outbox-${row.id}`,
-          });
-
-          // Mark event as processed successfully (short TX, no prior lock held).
-          await withServiceClient((client) =>
-            client.query(
-              `
-              UPDATE outbox_events
-              SET status = 'processed', processed_at = NOW(), failed_reason = NULL
-              WHERE id = $1
-              `,
-              [row.id],
-            ),
-          );
-
-          logger.info(
-            `📬 [Outbox Poller] Event ${row.id} marked as processed.`,
-          );
-        } catch (eventError) {
-          logger.error(
-            `❌ [Outbox Poller] Failed event processing for ${row.id}:`,
-            eventError.message,
-          );
-
-          const nextRetryCount = (row.retry_count || 0) + 1;
-          const status =
-            isPoisonPill || nextRetryCount >= MAX_OUTBOX_RETRIES
-              ? "dead_letter"
-              : "pending";
-          const reason = truncateReason(eventError.message);
-
-          // Record failure state in a short TX (never hold row locks across I/O).
-          await withServiceClient((client) =>
-            client.query(
-              `
-              UPDATE outbox_events
-              SET status = $1, retry_count = $2, failed_reason = $3, processed_at = NULL
-              WHERE id = $4
-              `,
-              [status, nextRetryCount, reason, row.id],
-            ),
-          ).catch((updateErr) => {
-            logger.error(
-              `❌ [Outbox Poller] Failed to update failure status for ${row.id}:`,
-              updateErr.message,
-            );
-          });
-        }
-      }
     } catch (err) {
       consecutiveFailures++;
-      // Exponential backoff: 5s, 10s, 20s, 40s, 60s (capped)
-      const backoff = Math.min(
+      delay = Math.min(
         intervalMs * Math.pow(2, consecutiveFailures - 1),
         MAX_BACKOFF_MS,
       );
       logger.error(
-        `❌ [Outbox Poller] Error polling outbox table (failure #${consecutiveFailures}, retrying in ${backoff / 1000}s):`,
+        `[Outbox Poller] Poll failed (failure #${consecutiveFailures}, retrying in ${delay / 1000}s):`,
         err.message,
       );
-      // Schedule next attempt after backoff instead of fixed interval
-      scheduleNextPoll(poll, backoff);
-      return;
     } finally {
       isPolling = false;
+      // Even an empty claim or broker outage must schedule the next poll.
+      scheduleNextPoll(poll, delay);
     }
-
-    // Schedule next normal poll (never after stop)
-    scheduleNextPoll(poll, intervalMs);
   };
 
-  // Kick off first poll
   scheduleNextPoll(poll, intervalMs);
 };
 

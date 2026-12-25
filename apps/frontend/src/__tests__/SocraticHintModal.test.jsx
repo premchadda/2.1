@@ -1,3 +1,4 @@
+import { StrictMode, useState } from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
   render,
@@ -94,6 +95,7 @@ describe("SocraticHintModal Component", () => {
     expect(api.post).toHaveBeenCalledWith(
       "/api/intelligence/questions/q-401/socratic-hint",
       expect.objectContaining({ tier: 2 }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
 
     const eliminationBtn = screen.getByText("Elimination").closest("button");
@@ -103,7 +105,66 @@ describe("SocraticHintModal Component", () => {
     expect(api.post).toHaveBeenCalledWith(
       "/api/intelligence/questions/q-401/socratic-hint",
       expect.objectContaining({ tier: 3 }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
+  });
+
+  it("starts only one penalty-bearing POST when mounted under StrictMode", async () => {
+    const onHintApplied = vi.fn();
+    render(
+      <StrictMode>
+        <SocraticHintModal
+          isOpen={true}
+          onClose={vi.fn()}
+          question={sampleQuestion}
+          onHintApplied={onHintApplied}
+        />
+      </StrictMode>,
+    );
+
+    await waitFor(() => {
+      expect(onHintApplied).toHaveBeenCalledTimes(1);
+    });
+    expect(api.post).toHaveBeenCalledTimes(1);
+    expect(api.post).toHaveBeenCalledWith(
+      "/api/intelligence/questions/q-401/socratic-hint",
+      expect.objectContaining({ tier: 1, language: "en" }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+  });
+
+  it("aborts a superseded hint and ignores its stale response", async () => {
+    let resolveFirst;
+    api.post.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFirst = resolve;
+        }),
+    );
+    const onHintApplied = vi.fn();
+    render(
+      <SocraticHintModal
+        isOpen={true}
+        onClose={vi.fn()}
+        question={sampleQuestion}
+        onHintApplied={onHintApplied}
+      />,
+    );
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+    const firstSignal = api.post.mock.calls[0][2].signal;
+    fireEvent.click(screen.getByText("Approach Clue").closest("button"));
+    await waitFor(() => expect(onHintApplied).toHaveBeenCalledTimes(1));
+    expect(firstSignal.aborted).toBe(true);
+    expect(onHintApplied).toHaveBeenLastCalledWith(
+      expect.objectContaining({ tier: 2 }),
+    );
+    await act(async () => {
+      resolveFirst({
+        data: { data: { hint: "Stale tier one", penaltyFactor: 0.05 } },
+      });
+    });
+    expect(onHintApplied).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("Stale tier one")).toBeNull();
   });
 
   it("toggles between English and Hindi languages", async () => {
@@ -159,5 +220,31 @@ describe("SocraticHintModal Component", () => {
     const gotItBtn = screen.getByText("Got It");
     fireEvent.click(gotItBtn);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+  it("restores the opener on Escape for the actual hint modal (ID 35)", async () => {
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button onClick={() => setOpen(true)}>Open hint</button>
+          <SocraticHintModal
+            isOpen={open}
+            onClose={() => setOpen(false)}
+            question={sampleQuestion}
+          />
+        </>
+      );
+    }
+    render(<Harness />);
+    const opener = screen.getByRole("button", { name: "Open hint" });
+    opener.focus();
+    fireEvent.click(opener);
+    const dialog = await screen.findByRole("dialog", {
+      name: "AI Socratic Guide",
+    });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(document.activeElement, { key: "Escape" });
+    expect(dialog).not.toBeInTheDocument();
+    expect(opener).toHaveFocus();
   });
 });

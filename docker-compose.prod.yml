@@ -9,7 +9,7 @@
 # live in docker-compose.dev.yml only). This file does NOT "productionize" a
 # dev base; it only tightens the nginx-served frontends for production:
 #   - backend-1 / backend-2: drop published ports (traffic enters via nginx),
-#     run via `pnpm start` (production entrypoint, no --watch) with
+#     run via Node (production entrypoint, no --watch) with
 #     NODE_ENV=production.
 #   - frontend / admin-panel: drop published ports, serve via nginx
 #     (`nginx -g 'daemon off;'`) from the built images.
@@ -18,27 +18,29 @@
 #
 # docker-compose.scale.yml is DEPRECATED (reference only — see its header);
 # horizontal scaling goes through scripts/scale.sh against base+prod.
+# Compose v2.24.4+ supports the !reset tag below; plain ports: [] merges
+# with rather than removes base published ports.
 # ==============================================================================
 
 services:
   backend-1:
     command: node src/app-port5001.js
-    ports: []
+    ports: !reset []
     environment:
       - NODE_ENV=production
 
   backend-2:
     command: node src/app-port5001.js
-    ports: []
+    ports: !reset []
     environment:
       - NODE_ENV=production
 
   frontend:
     volumes: []
     command: nginx -g 'daemon off;'
-    ports: []
+    ports: !reset []
 
   admin-panel:
     volumes: []
     command: nginx -g 'daemon off;'
-    ports: []
+    ports: !reset []

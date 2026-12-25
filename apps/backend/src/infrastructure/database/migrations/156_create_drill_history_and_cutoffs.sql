@@ -1,8 +1,6 @@
 -- Migration 156: Create fundamental_drill_sessions and exam_cutoffs tables
 -- F6: Adds session history for speed drills and historical cutoffs for exam catalog
 
-SET LOCAL lock_timeout = '5s';
-
 -- 1. fundamental_drill_sessions
 CREATE TABLE IF NOT EXISTS public.fundamental_drill_sessions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

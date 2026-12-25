@@ -1,13 +1,14 @@
 import {
   liveQuestionTestSql,
   proQuestionTestSql,
+  visibleQuestionPlacementSql,
 } from "../../../modules/tests/questionPlacements.js";
 import { dbHelpers } from "../../../infrastructure/database/postgres-helpers.js";
 
 const searchColumns = `qsi.id, qsi.question_id, qsi.difficulty,
   qsi.topic_id, qsi.subtopic_id, qsi.subject, qsi.question_type, qsi.language,
   qsi.is_indexed, qsi.last_indexed_at, qsi.created_at, qsi.updated_at,
-  q.question_text`;
+  q.question_text, q.question_text_hi`;
 
 // Discoverable learner content must also be available in the practice
 // catalog. Authorization follows canonical placement history.
@@ -20,6 +21,7 @@ const questionAccessSql = ({ isAdmin, canAccessPro } = {}) => `
       : `
     AND (q.is_practice IS TRUE OR q.tags @> ARRAY['practice']::text[]
          OR LOWER(COALESCE(q.category, '')) = 'practice')
+    AND ${visibleQuestionPlacementSql("q.id")}
     AND NOT ${liveQuestionTestSql("q.id")}
     ${
       canAccessPro === true
@@ -38,6 +40,44 @@ const questionAccessSql = ({ isAdmin, canAccessPro } = {}) => `
   }
 `;
 
+// Literal configurations are intentionally allowlisted (never interpolated
+// from a request) so the planner can match each expression GIN index.
+const FTS_DICTIONARIES = Object.freeze(["english", "simple", "hindi"]);
+const isMissingHindiConfiguration = (dictionary, error) =>
+  dictionary === "hindi" &&
+  ["42704", "22023"].includes(String(error?.code)) &&
+  /text search configuration/i.test(String(error?.message || ""));
+
+// The canonical schema stores options as text[], while older indexers also
+// handled JSON objects. to_jsonb accepts both shapes without using a JSON
+// operator on the array column. Only question/options text is indexed: never
+// pull in explanation, correct_option, or answer metadata.
+const optionTextSql = (column) => `CASE jsonb_typeof(to_jsonb(${column}))
+  WHEN 'array' THEN (
+    SELECT string_agg(option.value, ' ' ORDER BY option.position)
+    FROM jsonb_array_elements_text(to_jsonb(${column}))
+      WITH ORDINALITY AS option(value, position)
+  )
+  WHEN 'object' THEN (
+    SELECT string_agg(option.value, ' ' ORDER BY option.key)
+    FROM jsonb_each_text(to_jsonb(${column})) AS option(key, value)
+  )
+  ELSE NULL END`;
+
+const bilingualSearchTextSql = `CONCAT_WS(' ',
+  NULLIF(q.question_text, ''), NULLIF(q.question_text_hi, ''),
+  ${optionTextSql("q.options")}, ${optionTextSql("q.options_hi")},
+  NULLIF(t.name, ''), NULLIF(s.name, ''), NULLIF(q.difficulty, '')
+)`;
+const searchKeywordsSql = (textExpression) => `ARRAY(
+  SELECT token FROM regexp_split_to_table(
+    lower(regexp_replace(${textExpression}, '[[:punct:]]+', ' ', 'g')),
+    E'\\s+'
+  ) WITH ORDINALITY AS words(token, position)
+  WHERE length(token) > 2
+  ORDER BY position LIMIT 50
+)`;
+
 class QuestionSearchIndex {
   static collection = "question_search_index";
 
@@ -46,7 +86,10 @@ class QuestionSearchIndex {
   }
 
   static async findById(id, access = {}) {
-    if (!/^[1-9]\d{0,9}$/.test(String(id)) || Number(id) > 2147483647) {
+    if (
+      !/^[1-9]\d{0,18}$/.test(String(id)) ||
+      BigInt(id) > 9223372036854775807n
+    ) {
       return null;
     }
     const { pool } =
@@ -86,112 +129,94 @@ class QuestionSearchIndex {
     }
   }
 
-  // Full-text dictionaries to try in order. 'english' first (stemming for
-  // English queries), then 'simple' (no stemming — Hindi/Hinglish recall),
-  // then 'hindi' when the dictionary exists (guarded: missing dict errors
-  // fall through to the next instead of 500ing the search).
-  static ftsDictionaries = ["english", "simple", "hindi"];
-
+  // English stemming is preferred for English queries; the simple
+  // dictionary indexes Hindi/Hinglish and is always available in PostgreSQL.
+  // Preserve support for custom Hindi configs as an optional last fallback.
   static async searchByText(queryText, options = {}) {
     const { pool } =
       await import("../../../infrastructure/database/postgres-helpers.js");
-    let client;
-    try {
-      client = await pool.connect();
-      const {
-        difficulty,
-        topicId,
-        subject,
-        language,
-        limit = 20,
-        offset = 0,
-      } = options;
-      const filters = [];
-      const filterParams = [];
-      if (difficulty) {
-        filterParams.push(difficulty);
-        filters.push(` AND qsi.difficulty = $${filterParams.length + 1}`);
+    const {
+      difficulty,
+      topicId,
+      subject,
+      language,
+      limit = 20,
+      offset = 0,
+    } = options;
+    const filters = [];
+    const params = [queryText];
+    for (const [column, value] of [
+      ["difficulty", difficulty],
+      ["topic_id", topicId],
+      ["subject", subject],
+      ["language", language],
+    ]) {
+      if (value) {
+        params.push(value);
+        filters.push(` AND qsi.${column} = $${params.length}`);
       }
-      if (topicId) {
-        filterParams.push(topicId);
-        filters.push(` AND qsi.topic_id = $${filterParams.length + 1}`);
-      }
-      if (subject) {
-        filterParams.push(subject);
-        filters.push(` AND qsi.subject = $${filterParams.length + 1}`);
-      }
-      if (language) {
-        filterParams.push(language);
-        filters.push(` AND qsi.language = $${filterParams.length + 1}`);
-      }
-      const filterSql = filters.join("");
-
-      // Try dictionaries in order; return the first non-empty hit set.
-      // Skip 'english' stemming for Devanagari queries (guaranteed dead round-trip).
-      // Unknown-dictionary errors (e.g. no 'hindi' stemmer installed) are
-      // swallowed per-dict so search degrades instead of 500ing.
-      const dictionaries = /\p{Script=Devanagari}/u.test(
-        String(queryText || ""),
-      )
-        ? QuestionSearchIndex.ftsDictionaries.filter((d) => d !== "english")
-        : QuestionSearchIndex.ftsDictionaries;
-      let lastError = null;
-      for (const dict of dictionaries) {
-        // Project only the columns the search API needs: never ship the
-        // stored embedding or search_text (which is built from the question
-        // explanation) to authenticated callers.
-        let sql = `
-          SELECT ${searchColumns}, q.difficulty AS q_difficulty,
-                 ts_rank(to_tsvector('${dict}', COALESCE(qsi.search_text, '')), plainto_tsquery('${dict}', $1)) as rank
-          FROM question_search_index qsi
-          JOIN questions q ON q.id = qsi.question_id
-          WHERE to_tsvector('${dict}', COALESCE(qsi.search_text, '')) @@ plainto_tsquery('${dict}', $1)
-            ${questionAccessSql(options)}
-        `;
-        const params = [queryText, ...filterParams];
-        // Filter placeholders are already 2-based ($1 is the query text).
-        sql += filterSql;
-        const limitIdx = params.length + 1;
-        sql += ` ORDER BY rank DESC, qsi.id ASC LIMIT $${limitIdx} OFFSET $${limitIdx + 1}`;
-        params.push(limit, offset);
-        try {
-          const result = await client.query(sql, params);
-          if (result.rows.length > 0) return result.rows;
-        } catch (dictErr) {
-          lastError = dictErr;
-        }
-      }
-      // All dicts empty (or errored) — return empty set, not an error.
-      if (
-        lastError &&
-        lastError.code &&
-        !["42883", "22023"].includes(String(lastError.code))
-      ) {
-        throw lastError;
-      }
-      return [];
-    } finally {
-      if (client) client.release();
     }
+    const dictionaries = /\p{Script=Devanagari}/u.test(queryText)
+      ? FTS_DICTIONARIES.filter((dict) => dict !== "english")
+      : FTS_DICTIONARIES;
+    const filterSql = filters.join("");
+    for (const dict of dictionaries) {
+      const config =
+        dict === "hindi"
+          ? "'hindi'::regconfig"
+          : `'pg_catalog.${dict}'::regconfig`;
+      const vector = `to_tsvector(${config}, COALESCE(qsi.search_text, ''))`;
+      const query = `plainto_tsquery(${config}, $1)`;
+      const from = `
+        FROM question_search_index qsi
+        JOIN questions q ON q.id = qsi.question_id
+        WHERE ${vector} @@ ${query}
+          ${questionAccessSql(options)}
+          ${filterSql}
+      `;
+      const sql = `SELECT ${searchColumns}, q.difficulty AS q_difficulty,
+        ts_rank(${vector}, ${query}) AS rank
+        ${from}
+        ORDER BY rank DESC, qsi.id ASC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`;
+      try {
+        // pool.query applies the request identity via the primary-pool wrapper.
+        // Each pass is independent, so an optional missing dictionary cannot
+        // abort a multi-statement transaction and poison later queries.
+        const result = await pool.query(sql, [...params, limit, offset]);
+        if (result.rows.length > 0) return result.rows;
+        if (Number(offset) > 0) {
+          // An empty later page must not select a different dictionary from
+          // page 1. If this dictionary had any visible matches, it owns all
+          // pages even when the offset is past the end.
+          const { rows } = await pool.query(
+            `SELECT EXISTS(SELECT 1 ${from}) AS has_match`,
+            params,
+          );
+          if (rows[0]?.has_match === true) return [];
+        }
+      } catch (error) {
+        // A missing optional Hindi configuration is harmless. Operational,
+        // SQL/RLS, and all mandatory configuration errors must be surfaced.
+        if (!isMissingHindiConfiguration(dict, error)) throw error;
+      }
+    }
+    return [];
   }
 
   static async searchByEmbedding(embedding, options = {}) {
     const { pool } =
       await import("../../../infrastructure/database/postgres-helpers.js");
-    let client;
-    try {
-      client = await pool.connect();
-      const {
-        difficulty,
-        topicId,
-        subject,
-        language,
-        limit = 20,
-        threshold = 0.8,
-      } = options;
-      // Minimal projection: the embedding is only an ORDER BY operand, it
-      // must never be selected into the response.
-      let sql = `
+    const {
+      difficulty,
+      topicId,
+      subject,
+      language,
+      limit = 20,
+      threshold = 0.8,
+    } = options;
+    // Minimal projection: the embedding is only an ORDER BY operand, it
+    // must never be selected into the response.
+    let sql = `
         SELECT ${searchColumns},
                1 - (qsi.embedding <=> $1::vector) as similarity
         FROM question_search_index qsi
@@ -200,76 +225,67 @@ class QuestionSearchIndex {
           AND 1 - (qsi.embedding <=> $1::vector) >= $2
           ${questionAccessSql(options)}
       `;
-      const params = [JSON.stringify(embedding), threshold];
-      let paramIndex = 3;
+    const params = [JSON.stringify(embedding), threshold];
+    let paramIndex = 3;
 
-      if (difficulty) {
-        sql += ` AND qsi.difficulty = $${paramIndex}`;
-        params.push(difficulty);
-        paramIndex++;
-      }
-      if (topicId) {
-        sql += ` AND qsi.topic_id = $${paramIndex}`;
-        params.push(topicId);
-        paramIndex++;
-      }
-      if (subject) {
-        sql += ` AND qsi.subject = $${paramIndex}`;
-        params.push(subject);
-        paramIndex++;
-      }
-      if (language) {
-        sql += ` AND qsi.language = $${paramIndex}`;
-        params.push(language);
-        paramIndex++;
-      }
-
-      sql += ` ORDER BY similarity DESC LIMIT $${paramIndex}`;
-      params.push(limit);
-
-      const result = await client.query(sql, params);
-      return result.rows;
-    } finally {
-      if (client) client.release();
+    if (difficulty) {
+      sql += ` AND qsi.difficulty = $${paramIndex}`;
+      params.push(difficulty);
+      paramIndex++;
     }
+    if (topicId) {
+      sql += ` AND qsi.topic_id = $${paramIndex}`;
+      params.push(topicId);
+      paramIndex++;
+    }
+    if (subject) {
+      sql += ` AND qsi.subject = $${paramIndex}`;
+      params.push(subject);
+      paramIndex++;
+    }
+    if (language) {
+      sql += ` AND qsi.language = $${paramIndex}`;
+      params.push(language);
+      paramIndex++;
+    }
+
+    sql += ` ORDER BY similarity DESC LIMIT $${paramIndex}`;
+    params.push(limit);
+
+    const result = await pool.query(sql, params);
+    return result.rows;
   }
 
   static async searchByKeywords(keywords, options = {}) {
     const { pool } =
       await import("../../../infrastructure/database/postgres-helpers.js");
-    let client;
-    try {
-      client = await pool.connect();
-      const { difficulty, topicId, limit = 20 } = options;
-      let sql = `
+    const { difficulty, topicId, limit = 20 } = options;
+    let sql = `
         SELECT ${searchColumns}
         FROM question_search_index qsi
         JOIN questions q ON q.id = qsi.question_id
         WHERE qsi.keywords && $1
           ${questionAccessSql(options)}
       `;
-      const params = [keywords];
-      let paramIndex = 2;
+    const params = [keywords];
+    let paramIndex = 2;
 
-      if (difficulty) {
-        sql += ` AND qsi.difficulty = $${paramIndex}`;
-        params.push(difficulty);
-        paramIndex++;
-      }
-      if (topicId) {
-        sql += ` AND qsi.topic_id = $${paramIndex}`;
-        params.push(topicId);
-        paramIndex++;
-      }
-
-      sql += ` ORDER BY qsi.id ASC LIMIT $${paramIndex}`;
-      params.push(limit);
-
-      const result = await client.query(sql, params);
-      return result.rows;
-    } finally {
-      if (client) client.release();
+    if (difficulty) {
+      sql += ` AND qsi.difficulty = $${paramIndex}`;
+      params.push(difficulty);
+      paramIndex++;
     }
+    if (topicId) {
+      sql += ` AND qsi.topic_id = $${paramIndex}`;
+      params.push(topicId);
+      paramIndex++;
+    }
+
+    sql += ` ORDER BY qsi.id ASC LIMIT $${paramIndex}`;
+    params.push(limit);
+
+    const result = await pool.query(sql, params);
+    return result.rows;
   }
 
   static async create(data) {
@@ -329,52 +345,17 @@ class QuestionSearchIndex {
   static async buildSearchText(questionId) {
     const { pool } =
       await import("../../../infrastructure/database/postgres-helpers.js");
-    let client;
-    try {
-      client = await pool.connect();
-      const result = await client.query(
-        `
-        SELECT
-          q.id as question_id,
-          q.question_text,
-          -- options may be a JSONB object {0..3} OR a JSON array ["A","B",..];
-          -- cover both shapes so array-shaped options don't embed as empty text.
-          COALESCE(
-            NULLIF(TRIM(BOTH ' ' FROM
-              COALESCE(q.options->>'0', '') || ' ' ||
-              COALESCE(q.options->>'1', '') || ' ' ||
-              COALESCE(q.options->>'2', '') || ' ' ||
-              COALESCE(q.options->>'3', '')
-            ), ''),
-            (SELECT string_agg(value::text, ' ') FROM jsonb_array_elements_text(
-              CASE WHEN jsonb_typeof(q.options) = 'array' THEN q.options ELSE '[]'::jsonb END
-            ) AS value)
-          , '') as options_text,
-          COALESCE(t.name, '') as topic_name,
-          COALESCE(s.name, '') as subject_name,
-          COALESCE(q.difficulty, '') as difficulty
-        FROM questions q
-        LEFT JOIN subject_topics t ON t.id = q.topic_id
-        LEFT JOIN subjects s ON s.id = t.subject_id
-        WHERE q.id = $1
-      `,
-        [questionId],
-      );
-
-      if (result.rows.length === 0) return null;
-      const row = result.rows[0];
-      return [
-        row.question_text,
-        row.options_text,
-        row.topic_name,
-        row.subject_name,
-        row.difficulty,
-      ]
-        .filter(Boolean)
-        .join(" ");
-    } finally {
-      if (client) client.release();
-    }
+    const { rows } = await pool.query(
+      `
+      SELECT ${bilingualSearchTextSql} AS search_text
+      FROM questions q
+      LEFT JOIN subject_topics t ON t.id = q.topic_id
+      LEFT JOIN subjects s ON s.id = COALESCE(t.subject_id, q.subject_id, q.subject)
+      WHERE q.id = $1
+    `,
+      [questionId],
+    );
+    return rows[0]?.search_text?.trim() || null;
   }
 
   static async extractKeywords(searchText) {
@@ -475,7 +456,7 @@ class QuestionSearchIndex {
     ]);
     return searchText
       .toLowerCase()
-      .replace(/[^a-z0-9\s]/g, "")
+      .replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ")
       .split(/\s+/)
       .filter((word) => word.length > 2 && !stopWords.has(word))
       .slice(0, 50);
@@ -484,16 +465,13 @@ class QuestionSearchIndex {
   static async upsertFromQuestion(questionId) {
     const { pool } =
       await import("../../../infrastructure/database/postgres-helpers.js");
-    let client;
-    try {
-      client = await pool.connect();
-      const searchText = await this.buildSearchText(questionId);
-      if (!searchText) return null;
+    const searchText = await this.buildSearchText(questionId);
+    if (!searchText) return null;
 
-      const keywords = await this.extractKeywords(searchText);
+    const keywords = await this.extractKeywords(searchText);
 
-      const result = await client.query(
-        `
+    const result = await pool.query(
+      `
         INSERT INTO question_search_index (question_id, search_text, keywords, difficulty, topic_id, subtopic_id, subject, question_type, language, is_indexed, created_at, updated_at)
         SELECT
           q.id,
@@ -510,7 +488,7 @@ class QuestionSearchIndex {
           NOW()
         FROM questions q
         LEFT JOIN subject_topics t ON t.id = q.topic_id
-        LEFT JOIN subjects s ON s.id = t.subject_id
+        LEFT JOIN subjects s ON s.id = COALESCE(t.subject_id, q.subject_id, q.subject)
         WHERE q.id = $1
         ON CONFLICT (question_id) DO UPDATE SET
           search_text = EXCLUDED.search_text,
@@ -528,66 +506,87 @@ class QuestionSearchIndex {
           updated_at = NOW()
         RETURNING *
       `,
-        [questionId, searchText, keywords],
-      );
+      [questionId, searchText, keywords],
+    );
 
-      return result.rows[0];
-    } finally {
-      if (client) client.release();
-    }
+    return result.rows[0];
   }
 
   static async bulkIndexUnindexed(limit = 50) {
     const { pool } =
       await import("../../../infrastructure/database/postgres-helpers.js");
-    let client;
-    try {
-      client = await pool.connect();
-      const result = await client.query(
-        `
-        INSERT INTO question_search_index (question_id, search_text, keywords, difficulty, topic_id, subtopic_id, subject, question_type, language, is_indexed, created_at, updated_at)
-        SELECT
-          q.id,
-          COALESCE(q.question_text, '') || ' ' ||
-          COALESCE(q.options->>'0', '') || ' ' ||
-          COALESCE(q.options->>'1', '') || ' ' ||
-          COALESCE(q.options->>'2', '') || ' ' ||
-          COALESCE(q.options->>'3', '') || ' ' ||
-          COALESCE(t.name, '') || ' ' ||
-          COALESCE(s.name, ''),
-          ARRAY_REMOVE(ARRAY_REMOVE(ARRAY_REMOVE(ARRAY_REMOVE(
-            REGEXP_SPLIT_TO_ARRAY(LOWER(
-              COALESCE(q.question_text, '') || ' ' ||
-              COALESCE(q.options->>'0', '') || ' ' ||
-              COALESCE(q.options->>'1', '') || ' ' ||
-              COALESCE(q.options->>'2', '') || ' ' ||
-              COALESCE(q.options->>'3', '') || ' ' ||
-                  COALESCE(t.name, '') || ' ' ||
-              COALESCE(s.name, '')
-            ), E'\\s+'), '', NULL), NULL, NULL), ''),
-          q.difficulty,
-          q.topic_id,
-          q.subtopic_id,
-          COALESCE(s.name, ''),
-          q.question_type,
-          COALESCE(q.language, 'en'),
-          false,
-          NOW(),
-          NOW()
-        FROM questions q
-        LEFT JOIN subject_topics t ON t.id = q.topic_id
-        LEFT JOIN subjects s ON s.id = t.subject_id
-        WHERE q.is_active = true
-          AND NOT EXISTS (SELECT 1 FROM question_search_index qsi WHERE qsi.question_id = q.id)
-        LIMIT $1
-        ON CONFLICT (question_id) DO NOTHING
-      `,
-        [limit],
-      );
-      return result.rowCount;
-    } finally {
-      if (client) client.release();
+    const result = await pool.query(
+      `
+      INSERT INTO question_search_index
+        (question_id, search_text, keywords, difficulty, topic_id, subtopic_id, subject, question_type, language, is_indexed, created_at, updated_at)
+      SELECT q.id, indexed.search_text, ${searchKeywordsSql("indexed.search_text")},
+        q.difficulty, q.topic_id, q.subtopic_id, COALESCE(s.name, ''), q.question_type,
+        COALESCE(q.language, 'en'), false, NOW(), NOW()
+      FROM questions q
+      LEFT JOIN subject_topics t ON t.id = q.topic_id
+      LEFT JOIN subjects s ON s.id = COALESCE(t.subject_id, q.subject_id, q.subject)
+      CROSS JOIN LATERAL (SELECT ${bilingualSearchTextSql} AS search_text) indexed
+      WHERE q.is_active = true AND q.is_deleted IS NOT TRUE
+        AND NOT EXISTS (SELECT 1 FROM question_search_index qsi WHERE qsi.question_id = q.id)
+      ORDER BY q.id
+      LIMIT $1
+      ON CONFLICT (question_id) DO NOTHING
+    `,
+      [limit],
+    );
+    return result.rowCount;
+  }
+
+  // Explicit admin bulk refresh for pre-existing bilingual entries. Each call
+  // is a bounded keyset batch, so no deployment-time mass update is required.
+  // Do not discard or rewrite existing embeddings: vector refresh is separate.
+  static async refreshBilingualRows(limit = 50, afterId = "0") {
+    const batchSize = Math.min(
+      Math.max(Number.parseInt(limit, 10) || 50, 1),
+      50,
+    );
+    const cursor = String(afterId ?? "0");
+    if (
+      !/^\d{1,19}$/.test(cursor) ||
+      BigInt(cursor) > 9223372036854775807n ||
+      (typeof afterId === "number" && !Number.isSafeInteger(afterId))
+    ) {
+      throw new Error("Invalid bilingual refresh cursor");
     }
+    const { pool } =
+      await import("../../../infrastructure/database/postgres-helpers.js");
+    const { rows } = await pool.query(
+      `
+      WITH candidates AS MATERIALIZED (
+        SELECT qsi.id, indexed.search_text, ${searchKeywordsSql("indexed.search_text")} AS keywords
+        FROM question_search_index qsi
+        JOIN questions q ON q.id = qsi.question_id
+        LEFT JOIN subject_topics t ON t.id = q.topic_id
+        LEFT JOIN subjects s ON s.id = COALESCE(t.subject_id, q.subject_id, q.subject)
+        CROSS JOIN LATERAL (SELECT ${bilingualSearchTextSql} AS search_text) indexed
+        WHERE qsi.id > $1::bigint AND q.is_active IS TRUE AND q.is_deleted IS NOT TRUE
+          AND (NULLIF(q.question_text_hi, '') IS NOT NULL OR q.options_hi IS NOT NULL)
+        ORDER BY qsi.id LIMIT $2
+      ), updated AS (
+        UPDATE question_search_index qsi
+        SET search_text = c.search_text, keywords = c.keywords, updated_at = NOW()
+        FROM candidates c WHERE qsi.id = c.id
+          AND (qsi.search_text IS DISTINCT FROM c.search_text OR qsi.keywords IS DISTINCT FROM c.keywords)
+        RETURNING qsi.id
+      )
+      SELECT (SELECT COUNT(*)::int FROM candidates) AS scanned,
+        (SELECT COUNT(*)::int FROM updated) AS updated,
+        (SELECT MAX(id)::text FROM candidates) AS next_cursor
+    `,
+      [cursor, batchSize],
+    );
+    const scanned = Number(rows[0]?.scanned ?? 0);
+    return {
+      scanned,
+      updated: Number(rows[0]?.updated ?? 0),
+      nextCursor: rows[0]?.next_cursor ?? null,
+      done: scanned < batchSize,
+    };
   }
 
   static async deleteByQuestionId(questionId) {

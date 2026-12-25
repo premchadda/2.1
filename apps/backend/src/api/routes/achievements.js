@@ -559,7 +559,7 @@ router.get("/xp-summary", async (req, res) => {
 
     const totalXp = (req.user.xp || 0) + badgeXp + attemptXp;
     const levelInfo = calculateUserLevel(totalXp);
-    const freezeInfo = getStreakFreezeStatus(userId, isPro);
+    const freezeInfo = await getStreakFreezeStatus(userId, isPro);
 
     res.json({
       success: true,
@@ -586,7 +586,7 @@ router.post("/streak-freeze", async (req, res) => {
     const isPro = !!(req.user.is_pro_user || req.user.isPro);
     const { currentStreak = 1 } = req.body;
 
-    const result = applyStreakFreeze(userId, currentStreak, isPro);
+    const result = await applyStreakFreeze(userId, currentStreak, isPro);
 
     if (!result.frozen) {
       return res.status(400).json({

@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef } from "react";
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
+import { useState, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { X, History } from "lucide-react";
 import { toast } from "react-hot-toast";
@@ -18,23 +19,6 @@ export const BulkImportModal = ({
   const [uploading, setUploading] = useState(false);
   const [skipDetails, setSkipDetails] = useState(null);
   const [showHistory, setShowHistory] = useState(false);
-  const modalRef = useRef(null);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKey = (e) => {
-      if (e.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", handleKey);
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    setTimeout(() => modalRef.current?.focus(), 50);
-    return () => {
-      document.removeEventListener("keydown", handleKey);
-      document.body.style.overflow = prev;
-    };
-  }, [isOpen, onClose]);
-
   useEffect(() => {
     if (!isOpen) {
       setFile(null);
@@ -75,6 +59,7 @@ export const BulkImportModal = ({
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (uploading) return;
     if (!file) {
       toast.error("Please select a file");
       return;
@@ -106,16 +91,15 @@ export const BulkImportModal = ({
   };
 
   const modalContent = (
-    <div
+    <DialogSurface
+      label={title}
+      onDismiss={onClose}
+      dismissDisabled={uploading}
+      aria-busy={uploading}
+      closeOnBackdrop
       className="fixed inset-0 z-[9970] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fade-in"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="bulk-import-title"
-      onClick={onClose}
     >
       <div
-        ref={modalRef}
-        tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
         className="bg-white dark:bg-gray-800 rounded-t-2xl sm:rounded-2xl w-full max-w-lg max-h-[94vh] sm:max-h-[90vh] overflow-hidden flex flex-col shadow-2xl border border-gray-200 dark:border-gray-700 outline-none"
       >
@@ -127,7 +111,10 @@ export const BulkImportModal = ({
             {title}
           </h2>
           <button
-            onClick={onClose}
+            disabled={uploading}
+            onClick={(event) => {
+              if (!uploading) onClose(event);
+            }}
             className="p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg min-w-[40px] min-h-[40px] flex items-center justify-center text-gray-500"
             aria-label="Close dialog"
           >
@@ -248,7 +235,9 @@ export const BulkImportModal = ({
             <div className="flex items-center justify-end gap-2 sm:gap-3">
               <button
                 type="button"
-                onClick={onClose}
+                onClick={(event) => {
+                  if (!uploading) onClose(event);
+                }}
                 disabled={uploading}
                 className="w-full sm:w-auto px-4 py-2.5 sm:py-2 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50 text-xs sm:text-sm font-semibold text-center text-gray-700 dark:text-gray-300"
               >
@@ -266,7 +255,7 @@ export const BulkImportModal = ({
         isOpen={showHistory}
         onClose={() => setShowHistory(false)}
       />
-    </div>
+    </DialogSurface>
   );
 
   return typeof document !== "undefined"

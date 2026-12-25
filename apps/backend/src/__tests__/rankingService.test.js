@@ -89,6 +89,19 @@ describe("rankingService privacy", () => {
     expect(rows[0].name).toBe("Real P.");
   });
 
+  it("ranks completed attempts using submitted_at, never a nonexistent completion column", async () => {
+    mockQuery.mockResolvedValue({ rows: [] });
+    await rankingService.getRankHistory(7, { days: 30 });
+    await rankingService.calculatePercentile(7, 10);
+    await rankingService.getTopPerformers({ period: "week" });
+    await rankingService.getTopPerformers({ period: "month" });
+    expect(mockQuery).toHaveBeenCalledTimes(4);
+    for (const [sql] of mockQuery.mock.calls) {
+      expect(sql).toContain("submitted_at");
+      expect(sql).not.toContain("completed_at");
+    }
+  });
+
   it("clamps caller-supplied paging", async () => {
     mockQuery.mockResolvedValue({ rows: [] });
 

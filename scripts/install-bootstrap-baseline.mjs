@@ -4,6 +4,7 @@
 import { createHash } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import pg from "pg";
+import { requireDisposableDatabaseUrl } from "./disposable-database.mjs";
 
 const dir = new URL(
   "../apps/backend/src/infrastructure/database/",
@@ -14,21 +15,7 @@ const manifestPath = new URL("bootstrap/182.manifest.json", dir);
 const checksum = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
 async function main() {
-  if (process.env.TRSTPREP_DISPOSABLE_BOOTSTRAP !== "1") {
-    throw new Error(
-      "Set TRSTPREP_DISPOSABLE_BOOTSTRAP=1 only for a disposable local database.",
-    );
-  }
-  const url = new URL(process.env.DATABASE_URL);
-  if (
-    !["postgres:", "postgresql:"].includes(url.protocol) ||
-    !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) ||
-    [...url.searchParams].length
-  ) {
-    throw new Error(
-      "Bootstrap only accepts a loopback PostgreSQL URL without query options.",
-    );
-  }
+  const url = requireDisposableDatabaseUrl();
 
   const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
   const sqlFiles = Object.keys(manifest.sections ?? {}).sort();

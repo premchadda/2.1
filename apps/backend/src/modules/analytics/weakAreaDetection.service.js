@@ -183,17 +183,19 @@ const weakAreaDetectionService = {
       const result = await client.query(
         `
         SELECT
-          DATE(a.completed_at) as date,
+          DATE(a.submitted_at) as date,
           COUNT(*) as tests_attempted,
           AVG(a.score / NULLIF(a.total_marks, 0) * 100) as avg_percentage,
-          SUM(a.correct_count) as total_correct,
-          SUM(a.wrong_count) as total_wrong,
+          SUM(a.correct) as total_correct,
+          SUM(a.wrong) as total_wrong,
           AVG(a.time_spent) as avg_time_spent
         FROM attempts a
         WHERE a.user_id = $1
           AND a.is_completed = true
-          AND a.completed_at >= NOW() - ($2 * INTERVAL '1 day')
-        GROUP BY DATE(a.completed_at)
+          AND a.is_deleted IS NOT TRUE
+          AND LOWER(COALESCE(a.status, '')) NOT IN ('abandoned', 'expired', 'revoked')
+          AND a.submitted_at >= NOW() - ($2 * INTERVAL '1 day')
+        GROUP BY DATE(a.submitted_at)
         ORDER BY date
       `,
         [userId, days],

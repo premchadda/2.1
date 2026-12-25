@@ -33,8 +33,8 @@ export class AttemptRepository extends BaseRepository {
 
   async getLatestByUserAndTest(userId, testId) {
     const rows = await this.queryRaw(
-      `SELECT id, user_id, test_id, series_id, status, score, total_marks, time_taken, is_completed, is_reattempt, is_active, started_at, submitted_at, completed_at, last_activity, last_question_id, marked_for_review, question_results, solutions, section_scores, section_times, section_timers, percentile, rank, attempted, incorrect, skipped, created_at, updated_at FROM attempts WHERE user_id = $1 AND test_id = $2 AND is_completed = true
-       ORDER BY submitted_at DESC LIMIT 1`,
+      `SELECT id, user_id, test_id, series_id, status, score, total_marks, COALESCE(time_spent, total_time_spent) AS time_taken, is_completed, is_reattempt, is_active, started_at, submitted_at, submitted_at AS completed_at, last_activity, last_question_id, marked_for_review, question_results, solutions, section_scores, section_times, section_timers, percentile, rank, attempted, incorrect, skipped, created_at, updated_at FROM attempts WHERE user_id = $1 AND test_id = $2 AND is_completed = true
+       ORDER BY submitted_at DESC NULLS LAST, id DESC LIMIT 1`,
       [userId, testId],
     );
     return rows[0] || null;
@@ -156,13 +156,13 @@ export class AttemptRepository extends BaseRepository {
 
   async getCompletedAttempts(testId = null) {
     let sql =
-      "SELECT id, user_id, test_id, series_id, status, score, total_marks, time_taken, is_completed, is_reattempt, is_active, started_at, submitted_at, completed_at, last_activity, last_question_id, marked_for_review, question_results, solutions, section_scores, section_times, section_timers, percentile, rank, attempted, incorrect, skipped, created_at, updated_at FROM attempts WHERE is_completed = true";
+      "SELECT id, user_id, test_id, series_id, status, score, total_marks, COALESCE(time_spent, total_time_spent) AS time_taken, is_completed, is_reattempt, is_active, started_at, submitted_at, submitted_at AS completed_at, last_activity, last_question_id, marked_for_review, question_results, solutions, section_scores, section_times, section_timers, percentile, rank, attempted, incorrect, skipped, created_at, updated_at FROM attempts WHERE is_completed = true";
     const params = [];
     if (testId) {
       sql += " AND test_id = $1";
       params.push(testId);
     }
-    sql += " ORDER BY submitted_at DESC";
+    sql += " ORDER BY submitted_at DESC NULLS LAST, id DESC";
     return this.queryRaw(sql, params);
   }
 

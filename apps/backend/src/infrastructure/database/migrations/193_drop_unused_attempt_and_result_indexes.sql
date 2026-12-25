@@ -5,8 +5,6 @@
 -- results_public_id_unique, results_public_id_uuid_unique) and operational
 -- indexes (idx_attempts_inprogress_heartbeat, idx_attempts_test_revision_id).
 
-SET LOCAL lock_timeout = '5s';
-
 DROP INDEX IF EXISTS public.idx_results_answers_gin;
 DROP INDEX IF EXISTS public.idx_results_user_id;
 DROP INDEX IF EXISTS public.idx_results_is_deleted;

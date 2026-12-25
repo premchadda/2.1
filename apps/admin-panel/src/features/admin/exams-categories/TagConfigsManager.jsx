@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useEffect, useMemo } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
@@ -1141,22 +1142,27 @@ export default function TagConfigsManager() {
       {/* ═══════════════════════════════════════════════════════════ */}
       {showForm &&
         createPortal(
-          <div
+          <DialogSurface
+            labelledBy="admin-dialog-93-title"
+            onDismiss={resetForm}
             className="fixed inset-0 z-[99999] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-fade-in"
-            role="dialog"
-            aria-modal="true"
           >
             <div className="relative w-full max-w-lg bg-white dark:bg-gray-900 rounded-3xl shadow-2xl border border-gray-100 dark:border-gray-800 overflow-hidden animate-modal-pop p-5 space-y-4 max-h-[90vh] overflow-y-auto">
               <div className="flex items-center justify-between border-b border-gray-100 dark:border-gray-800 pb-3">
                 <div className="flex items-center gap-2">
                   <Tag className="w-5 h-5 text-indigo-500" />
-                  <h3 className="text-base font-bold text-gray-900 dark:text-white">
+                  <h3
+                    id="admin-dialog-93-title"
+                    className="text-base font-bold text-gray-900 dark:text-white"
+                  >
                     {editingId
                       ? "Edit Tag Configuration"
                       : "Add Tag Configuration"}
                   </h3>
                 </div>
                 <button
+                  aria-label="Close dialog"
+                  type="button"
                   onClick={resetForm}
                   className="p-1 rounded-full text-gray-400 hover:text-gray-700 dark:hover:text-white"
                 >
@@ -1451,7 +1457,7 @@ export default function TagConfigsManager() {
                 </div>
               </form>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
     </div>

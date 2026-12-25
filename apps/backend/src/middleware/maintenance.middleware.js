@@ -2,6 +2,9 @@ import { getPublicSettings } from "../services/SettingsService.js";
 import jwt from "jsonwebtoken";
 import { pool } from "../infrastructure/database/postgres-helpers.js";
 import logger from "../infrastructure/logger/logger.js";
+import { runWithRequestIdentity } from "../../config/database-replicas.js";
+import { readMaintenanceState } from "../services/maintenanceStateCache.js";
+export { invalidateMaintenanceCache } from "../services/maintenanceStateCache.js";
 
 // Whitelisted paths that must ALWAYS be reachable during maintenance
 const WHITELIST_PATH_PATTERNS = [
@@ -17,15 +20,6 @@ const WHITELIST_PATH_PATTERNS = [
   /^\/api\/auth\/csrf$/,
   /^\/favicon\.ico$/,
 ];
-
-const MAINTENANCE_CACHE_TTL_MS = 5000;
-let cachedMaintenance = null;
-let cachedMaintenanceAt = 0;
-
-export const invalidateMaintenanceCache = () => {
-  cachedMaintenance = null;
-  cachedMaintenanceAt = 0;
-};
 
 /**
  * Maintenance mode middleware for the backend API.
@@ -43,14 +37,7 @@ export const maintenanceMiddleware = async (req, res, next) => {
   }
 
   try {
-    const now = Date.now();
-    let maintenance = cachedMaintenance;
-    if (!maintenance || now - cachedMaintenanceAt > MAINTENANCE_CACHE_TTL_MS) {
-      const publicSettings = await getPublicSettings({ strict: true });
-      maintenance = publicSettings.maintenance || {};
-      cachedMaintenance = maintenance;
-      cachedMaintenanceAt = now;
-    }
+    const maintenance = await readMaintenanceState(getPublicSettings);
 
     if (!maintenance.enabled) {
       return next();
@@ -70,37 +57,27 @@ export const maintenanceMiddleware = async (req, res, next) => {
           const decoded = jwt.verify(token, process.env.JWT_SECRET, {
             algorithms: ["HS256"],
           });
-          if (decoded && decoded.id) {
-            const userRes = await pool.query(
-              "SELECT role FROM users WHERE id = $1 AND (is_deleted = false OR is_deleted IS NULL) AND is_active = true",
-              [decoded.id],
+          const userId = Number(decoded?.id);
+          if (Number.isSafeInteger(userId) && userId > 0 && decoded.sessionId) {
+            // The gate runs before protect(), so establish the verified
+            // user's non-admin RLS identity only for their own role/session
+            // checks. Never authorize from the JWT role claim alone.
+            const activeAdmin = await runWithRequestIdentity(
+              { userId, isAdmin: false },
+              async () => {
+                const userRes = await pool.query(
+                  "SELECT role FROM users WHERE id = $1 AND (is_deleted = false OR is_deleted IS NULL) AND is_active = true",
+                  [userId],
+                );
+                if (userRes.rows[0]?.role !== "admin") return false;
+                const sessRes = await pool.query(
+                  "SELECT is_active FROM user_sessions WHERE (session_id = $1 OR id::text = $1) AND user_id = $2",
+                  [String(decoded.sessionId), userId],
+                );
+                return sessRes.rows[0]?.is_active === true;
+              },
             );
-            const liveRole = userRes.rows[0]?.role;
-            if (liveRole === "admin") {
-              // M4 FIX: admin bypass requires a sessionId bound to the token
-              // PLUS a live active session row. The legacy branch that let a
-              // session-less token through is removed (fail closed) — a bare
-              // JWT with no server-side session record must not bypass
-              // maintenance mode.
-              if (decoded.sessionId) {
-                try {
-                  const sessRes = await pool.query(
-                    "SELECT is_active FROM user_sessions WHERE session_id = $1 OR id::text = $1",
-                    [String(decoded.sessionId)],
-                  );
-                  if (
-                    sessRes.rows.length > 0 &&
-                    sessRes.rows[0].is_active === true
-                  ) {
-                    return next();
-                  }
-                  // Missing/inactive session row — fall through to block.
-                } catch {
-                  // DB lookup failure — fail closed (fall through to block).
-                }
-              }
-              // No sessionId or no active row — fall through to block.
-            }
+            if (activeAdmin) return next();
           }
         } catch {
           // Token invalid or expired — proceed to maintenance block

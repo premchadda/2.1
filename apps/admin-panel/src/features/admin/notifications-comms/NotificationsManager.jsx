@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
@@ -692,14 +693,25 @@ export default function NotificationsManager() {
       {showForm &&
         typeof document !== "undefined" &&
         createPortal(
-          <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[9999] p-4 animate-fade-in">
+          <DialogSurface
+            labelledBy="admin-dialog-100-title"
+            onDismiss={resetForm}
+            dismissDisabled={sending}
+            aria-busy={sending}
+            className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[9999] p-4 animate-fade-in"
+          >
             <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl max-w-3xl w-full max-h-[90vh] overflow-y-auto border border-gray-200 dark:border-gray-700">
               <div className="p-5 sm:p-6">
                 <div className="flex justify-between items-center mb-6 border-b border-gray-100 dark:border-gray-700 pb-4">
-                  <h2 className="text-xl font-bold text-gray-900 dark:text-white">
+                  <h2
+                    id="admin-dialog-100-title"
+                    className="text-xl font-bold text-gray-900 dark:text-white"
+                  >
                     Send Notification
                   </h2>
                   <button
+                    type="button"
+                    disabled={sending}
                     onClick={resetForm}
                     className="p-1.5 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition"
                     aria-label="Close"
@@ -1028,6 +1040,7 @@ export default function NotificationsManager() {
 
                   <div className="flex justify-end gap-3 pt-4 border-t border-gray-100 dark:border-gray-700">
                     <button
+                      disabled={sending}
                       type="button"
                       onClick={resetForm}
                       className="px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700 text-sm font-semibold text-gray-700 dark:text-gray-300 transition"
@@ -1051,7 +1064,7 @@ export default function NotificationsManager() {
                 </form>
               </div>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
     </div>

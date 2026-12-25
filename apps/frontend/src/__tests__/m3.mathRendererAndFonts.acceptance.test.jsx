@@ -98,14 +98,27 @@ describe("M3 Acceptance (Frontend): MathRenderer escaped dollar, .exp-* CSS, and
     ).toBeNull();
   });
 
-  it("defines .exp-steps ul and .exp-fig-box styles in frontend components.css", () => {
-    const css = fs.readFileSync(
+  it("loads the shared stylesheet containing .exp-steps and .exp-fig-box rules", () => {
+    const appCss = fs.readFileSync(
       path.join(FRONTEND_ROOT, "src/styles/components.css"),
       "utf8",
     );
-    expect(css).toMatch(/\.exp-steps\s+ul/);
-    expect(css).toMatch(/list-style-type\s*:\s*disc/);
-    expect(css).toMatch(/\.exp-fig-box\b/);
+    expect(appCss).toMatch(
+      /@import\s+["']@trstprep\/shared-config\/src\/shared\.css["']/,
+    );
+    const main = fs.readFileSync(
+      path.join(FRONTEND_ROOT, "src/main.jsx"),
+      "utf8",
+    );
+    expect(main).toContain('import "./styles/components.css";');
+    const css = fs.readFileSync(
+      path.join(FRONTEND_ROOT, "../../packages/shared-config/src/shared.css"),
+      "utf8",
+    );
+    expect(css).toMatch(
+      /\.exp-steps\s+ul[^{]*\{[^}]*list-style-type\s*:\s*disc/,
+    );
+    expect(css).toMatch(/\.exp-fig-box\b[^{]*\{[^}]*text-align\s*:\s*center/);
   });
 
   it("installs and wires @fontsource-variable/noto-sans-devanagari", () => {

@@ -44,13 +44,6 @@ vi.mock("../shared/providers/AuthContext", () => ({
   }),
 }));
 
-vi.mock("../shared/components/common/ConfirmModal", () => ({
-  useConfirm: () => ({
-    confirm: vi.fn().mockResolvedValue(true),
-    ConfirmDialog: null,
-  }),
-}));
-
 vi.mock("react-hot-toast", () => ({
   toast: {
     error: (...args) => mocks.toastError(...args),
@@ -224,12 +217,108 @@ describe("LiveTestInterface timing, reconnect & canonical question rendering", (
     expect(saves[1][1].sequence).toBeGreaterThan(saves[0][1].sequence);
 
     fireEvent.click(screen.getByRole("button", { name: /submit test/i }));
+    await screen.findByRole("dialog", { name: "Submit Test?" });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Submit", exact: true }),
+    );
     await screen.findByTestId("live-results-page");
     expect(mocks.apiPost).toHaveBeenCalledWith("/api/live-tests/42/attempt", {
       attemptId: 550,
       answers: { "live:550:0": "uuid-b" },
       answerVersions: { "live:550:0": saves[1][1].sequence },
     });
+  });
+
+  it("blocks live exam shortcuts during submit confirmation and restores them on cancel", async () => {
+    const now = Date.now();
+    mocks.apiGet.mockResolvedValue({
+      data: { data: { title: "Keyboard fixture", duration: 60 } },
+    });
+    mocks.apiPost.mockImplementation(async (url) => {
+      if (url.endsWith("/start"))
+        return {
+          data: {
+            data: {
+              attemptId: 551,
+              serverTime: new Date(now).toISOString(),
+              deadlineAt: new Date(now + 120_000).toISOString(),
+              questions: [
+                {
+                  id: 1,
+                  text: "First keyboard question",
+                  type: "mcq",
+                  options: ["Alpha", "Beta"],
+                  optionIds: ["a", "b"],
+                  attemptQuestionId: "live:551:0",
+                },
+                {
+                  id: 2,
+                  text: "Second keyboard question",
+                  type: "mcq",
+                  options: ["Gamma", "Delta"],
+                  optionIds: ["c", "d"],
+                  attemptQuestionId: "live:551:1",
+                },
+              ],
+            },
+          },
+        };
+      return { data: { success: true, data: {} } };
+    });
+    renderLiveInterface();
+    await screen.findByText("First keyboard question");
+    const opener = screen.getByRole("button", { name: /submit test/i });
+    opener.focus();
+    fireEvent.click(opener);
+    const dialog = await screen.findByRole("dialog", { name: "Submit Test?" });
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    const submit = screen.getByRole("button", { name: "Submit", exact: true });
+    expect(cancel).toHaveFocus();
+    for (const key of [
+      "1",
+      "2",
+      "n",
+      "ArrowRight",
+      "p",
+      "ArrowLeft",
+      "m",
+      "c",
+      "s",
+    ]) {
+      fireEvent.keyDown(cancel, { key });
+    }
+    expect(screen.getByText("First keyboard question")).toBeInTheDocument();
+    expect(screen.getAllByRole("radio").every((input) => !input.checked)).toBe(
+      true,
+    );
+    expect(
+      mocks.apiPost.mock.calls.filter(
+        ([url]) => url.endsWith("/save-answer") || url.endsWith("/attempt"),
+      ),
+    ).toHaveLength(0);
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    fireEvent.keyDown(cancel, { key: "Tab", shiftKey: true });
+    expect(submit).toHaveFocus();
+    fireEvent.keyDown(submit, { key: "Escape" });
+    expect(dialog).not.toBeInTheDocument();
+    expect(opener).toHaveFocus();
+    fireEvent.keyDown(opener, { key: "2" });
+    expect(screen.getAllByRole("radio")[1]).toBeChecked();
+    expect(
+      mocks.apiPost.mock.calls.find(([url]) =>
+        url.endsWith("/save-answer"),
+      )?.[1],
+    ).toMatchObject({
+      attemptId: 551,
+      attemptQuestionId: "live:551:0",
+      answer: "b",
+    });
+    fireEvent.keyDown(opener, { key: "ArrowRight" });
+    expect(screen.getByText("Second keyboard question")).toBeInTheDocument();
+    fireEvent.keyDown(opener, { key: "s" });
+    expect(
+      await screen.findByRole("dialog", { name: "Submit Test?" }),
+    ).toBeInTheDocument();
   });
 
   it("shows View Results link cleanly when start returns ATTEMPT_ALREADY_COMPLETED", async () => {

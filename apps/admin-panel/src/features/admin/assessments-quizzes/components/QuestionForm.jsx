@@ -1,5 +1,6 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import SubtopicSelect from "./SubtopicSelect";
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { toast } from "react-hot-toast";
 import {
@@ -68,35 +69,14 @@ export default function QuestionForm({
   practice = false,
 }) {
   const [activeTab, setActiveTab] = useState("content");
-  const modalRef = useRef(null);
   const [imageError, setImageError] = useState("");
 
   useEffect(() => {
     if (isOpen) {
       setActiveTab("content");
       setImageError("");
-      // focus trap: focus modal
-      setTimeout(() => modalRef.current?.focus(), 50);
     }
   }, [isOpen]);
-
-  const handleKeyDown = useCallback(
-    (e) => {
-      if (e.key === "Escape" && !saving) onClose();
-    },
-    [onClose, saving],
-  );
-
-  useEffect(() => {
-    if (!isOpen) return;
-    document.addEventListener("keydown", handleKeyDown);
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.removeEventListener("keydown", handleKeyDown);
-      document.body.style.overflow = prevOverflow;
-    };
-  }, [isOpen, handleKeyDown]);
 
   if (!isOpen) return null;
 
@@ -209,16 +189,15 @@ export default function QuestionForm({
     );
 
   const modalContent = (
-    <div
+    <DialogSurface
+      labelledBy="question-form-title"
+      onDismiss={onClose}
+      dismissDisabled={saving}
+      aria-busy={saving}
+      closeOnBackdrop
       className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-[9970] p-2 sm:p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="question-form-title"
-      onClick={saving ? undefined : onClose}
     >
       <div
-        ref={modalRef}
-        tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
         className="bg-white dark:bg-gray-900 rounded-xl w-full max-w-4xl max-h-[min(96vh,96dvh)] h-[96dvh] overflow-hidden flex flex-col outline-none"
       >
@@ -241,7 +220,10 @@ export default function QuestionForm({
             </div>
           </div>
           <button
-            onClick={onClose}
+            disabled={saving}
+            onClick={(event) => {
+              if (!saving) onClose(event);
+            }}
             className="p-2 hover:bg-gray-100 rounded-lg transition-colors"
             aria-label="Close"
           >
@@ -1022,7 +1004,9 @@ export default function QuestionForm({
         <div className="px-3 sm:px-6 py-2.5 sm:py-4 border-t border-gray-200 dark:border-gray-700 flex shrink-0 flex-wrap justify-end gap-2 sm:gap-3 [&>button]:min-h-10">
           <button
             type="button"
-            onClick={onClose}
+            onClick={(event) => {
+              if (!saving) onClose(event);
+            }}
             disabled={saving}
             className="px-4 py-2 border border-gray-300 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg hover:bg-gray-50 transition-colors disabled:opacity-50"
           >
@@ -1059,7 +1043,7 @@ export default function QuestionForm({
           </button>
         </div>
       </div>
-    </div>
+    </DialogSurface>
   );
 
   return typeof document !== "undefined"

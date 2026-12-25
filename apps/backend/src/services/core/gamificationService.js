@@ -4,6 +4,8 @@
  * and automated milestone badge unlock triggers.
  */
 
+import { pool } from "../../infrastructure/database/postgres-helpers.js";
+
 export const BADGE_DEFINITIONS = [
   {
     id: "first-steps",
@@ -207,57 +209,55 @@ export function calculateUserLevel(totalXp = 0) {
   };
 }
 
-// In-memory freeze state tracking per user (userId -> { month, usedCount })
-// Bounded LRU map to prevent unbounded RAM growth across restarts/long uptime.
-const MAX_FREEZE_ENTRIES = 10_000;
-const freezeStateStore = new Map();
+// Use the primary database, not per-process memory or an evictable cache.
+// A row per user/month preserves the quota across replicas and restarts.
+const getFreezeMonth = () => new Date().toISOString().slice(0, 7);
 
-function setFreezeRecord(key, record) {
-  if (freezeStateStore.has(key)) freezeStateStore.delete(key);
-  freezeStateStore.set(key, record);
-  if (freezeStateStore.size > MAX_FREEZE_ENTRIES) {
-    const oldest = freezeStateStore.keys().next().value;
-    if (oldest !== undefined) freezeStateStore.delete(oldest);
-  }
-}
-
-/**
- * Gets streak freeze availability for the current month
- */
-export function getStreakFreezeStatus(userId, isProUser = false) {
-  const currentMonthKey = new Date().toISOString().slice(0, 7); // YYYY-MM
-  const key = String(userId);
-  let record = freezeStateStore.get(key);
-
-  // Initialize or reset if new month
-  if (!record || record.month !== currentMonthKey) {
-    record = { month: currentMonthKey, usedCount: 0 };
-    setFreezeRecord(key, record);
-  }
-
-  const maxFreezes = isProUser ? 2 : 1;
-  const availableFreezes = Math.max(0, maxFreezes - record.usedCount);
-
+function makeFreezeStatus(month, maxFreezes, usedCount) {
+  const availableFreezes = Math.max(0, maxFreezes - usedCount);
   return {
-    month: currentMonthKey,
+    month,
     maxFreezes,
-    usedCount: record.usedCount,
+    usedCount,
     availableFreezes,
     canFreeze: availableFreezes > 0,
   };
 }
 
+export async function getStreakFreezeStatus(userId, isProUser = false) {
+  const month = getFreezeMonth();
+  const maxFreezes = isProUser ? 2 : 1;
+  const { rows } = await pool.query(
+    `SELECT used_count FROM public.user_streak_freeze_usage
+     WHERE user_id = $1 AND month_start = $2::date`,
+    [userId, `${month}-01`],
+  );
+  return makeFreezeStatus(month, maxFreezes, Number(rows[0]?.used_count ?? 0));
+}
+
 /**
- * Applies a streak freeze when a candidate misses a study day
+ * Consume one monthly streak freeze atomically. The conflict branch rechecks
+ * the limit while holding the row lock, so concurrent requests cannot spend
+ * the same last token. If PostgreSQL fails, propagate the error; falling back
+ * to in-memory quotas would silently grant additional tokens.
  */
-export function applyStreakFreeze(
+export async function applyStreakFreeze(
   userId,
   currentStreak = 0,
   isProUser = false,
 ) {
-  const status = getStreakFreezeStatus(userId, isProUser);
-
-  if (!status.canFreeze) {
+  const month = getFreezeMonth();
+  const maxFreezes = isProUser ? 2 : 1;
+  const { rows } = await pool.query(
+    `INSERT INTO public.user_streak_freeze_usage (user_id, month_start, used_count)
+     VALUES ($1, $2::date, 1)
+     ON CONFLICT (user_id, month_start) DO UPDATE
+     SET used_count = user_streak_freeze_usage.used_count + 1
+     WHERE user_streak_freeze_usage.used_count < $3
+     RETURNING used_count`,
+    [userId, `${month}-01`, maxFreezes],
+  );
+  if (rows.length === 0) {
     return {
       frozen: false,
       preservedStreak: 0,
@@ -265,19 +265,10 @@ export function applyStreakFreeze(
       reason: "NO_FREEZES_AVAILABLE",
     };
   }
-
-  // Consume freeze token
-  const record = freezeStateStore.get(String(userId)) || {
-    month: status.month,
-    usedCount: 0,
-  };
-  record.usedCount += 1;
-  freezeStateStore.set(String(userId), record);
-
   return {
     frozen: true,
     preservedStreak: currentStreak,
-    availableFreezes: status.availableFreezes - 1,
+    availableFreezes: Math.max(0, maxFreezes - Number(rows[0].used_count)),
     reason: "STREAK_PRESERVED_VIA_FREEZE",
   };
 }

@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useEffect } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
@@ -332,10 +333,17 @@ export default function ExamCategoriesManager() {
       {showCategoryForm &&
         typeof document !== "undefined" &&
         createPortal(
-          <div className="fixed inset-0 bg-black/60 backdrop-blur-xs z-[9999] flex items-center justify-center p-4 animate-fade-in">
+          <DialogSurface
+            labelledBy="admin-dialog-89-title"
+            onDismiss={resetCategoryForm}
+            className="fixed inset-0 bg-black/60 backdrop-blur-xs z-[9999] flex items-center justify-center p-4 animate-fade-in"
+          >
             <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto border border-gray-200 dark:border-gray-700">
               <div className="flex items-center justify-between p-5 border-b border-gray-100 dark:border-gray-700 bg-gray-50/75 dark:bg-gray-800/75">
-                <h2 className="text-lg font-bold text-gray-900 dark:text-white">
+                <h2
+                  id="admin-dialog-89-title"
+                  className="text-lg font-bold text-gray-900 dark:text-white"
+                >
                   {editingCategoryId ? "Edit Category" : "Add New Category"}
                 </h2>
                 <button
@@ -526,7 +534,7 @@ export default function ExamCategoriesManager() {
                 </div>
               </form>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
 

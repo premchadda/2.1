@@ -52,6 +52,50 @@ const {
 } = await import("../modules/tests/test.helpers.js");
 
 describe("test question history", () => {
+  it.each([{ gradingOnly: true }, { deliveryOnly: true }])(
+    "reads ordinary attempt snapshots when staging-only columns are not installed (%o)",
+    async (options) => {
+      const db = {
+        query: jest.fn(async (sql) => {
+          if (sql.includes("aqs.content_ordinal")) {
+            throw Object.assign(
+              new Error("column aqs.content_ordinal does not exist"),
+              { code: "42703" },
+            );
+          }
+          return { rows: [] };
+        }),
+      };
+      await expect(
+        fetchAttemptSnapshotQuestions(21, db, {
+          ...options,
+          ownerId: 42,
+          testId: 10,
+        }),
+      ).rejects.toMatchObject({ code: "REVISION_UNAVAILABLE" });
+      // No snapshot rows is not a schema error; lookup uses JSON projection
+      // of optional artifact_hash and fails closed if owner is unavailable.
+      expect(db.query.mock.calls[0][0]).toContain(
+        "(to_jsonb(aqs)->>'content_ordinal')::int",
+      );
+      expect(db.query.mock.calls[1][0]).toContain(
+        "to_jsonb(a)->>'artifact_hash'",
+      );
+      expect(db.query.mock.calls[1][1]).toEqual([21, 42, 10]);
+    },
+  );
+
+  it("retains the direct compact ordinal projection when the staging schema is known", async () => {
+    const db = { query: jest.fn().mockResolvedValue({ rows: [] }) };
+    await expect(
+      fetchAttemptSnapshotQuestions(21, db, {
+        gradingOnly: true,
+        artifactPinKnown: true,
+      }),
+    ).resolves.toEqual([]);
+    expect(db.query.mock.calls[0][0]).toContain("aqs.content_ordinal");
+  });
+
   it("reads the current published revision and its snapshot in one query", async () => {
     const existing = {
       id: "rev-id",
