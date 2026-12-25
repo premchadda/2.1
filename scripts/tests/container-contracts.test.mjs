@@ -65,6 +65,18 @@ test("official app base image references are pinned, not rolling upgrades", () =
       assert.match(from[1], /@sha256:[a-f0-9]{64}$/);
     }
     assert.doesNotMatch(dockerfile, /apk upgrade/);
+    if (app === "backend") {
+      for (const pkg of ["busybox", "busybox-binsh", "ssl_client"]) {
+        assert.ok(dockerfile.includes(`${pkg}>=1.38.0-r12`));
+      }
+    } else {
+      for (const pkg of ["busybox", "busybox-binsh", "ssl_client"]) {
+        assert.ok(dockerfile.includes(`${pkg}>=1.37.0-r35`));
+      }
+      for (const pkg of ["libcrypto3", "libssl3"]) {
+        assert.ok(dockerfile.includes(`${pkg}>=3.5.10-r0`));
+      }
+    }
   }
   assert.match(
     service(compose, "nginx"),

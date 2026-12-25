@@ -468,6 +468,15 @@ export const fetchAttemptSnapshotQuestions = async (
     };
     if (!gradingOnly && (artifactHash || artifactExpected))
       return await readArtifact();
+    // Migration 195 is staging-only. On the production-compatible schema
+    // the ordinal column does not exist; an unknown schema/pin must read it
+    // through a row-to-JSON projection (missing keys return NULL), not
+    // directly reference an optional column. Once the attempt row proves
+    // the staging schema, retain the inexpensive indexed/direct projection.
+    const ordinalProjection =
+      artifactHash || artifactPinKnown
+        ? "aqs.content_ordinal"
+        : "(to_jsonb(aqs)->>'content_ordinal')::int AS content_ordinal";
     const querySql = gradingOnly
       ? `SELECT aqs.id,
                 aqs.attempt_id,
@@ -475,7 +484,7 @@ export const fetchAttemptSnapshotQuestions = async (
                 aqs.question_version_id,
                 aqs.question_number,
                 aqs.order_index,
-                aqs.content_ordinal,
+                ${ordinalProjection},
                 ${artifactHash ? "ar.question_count AS artifact_question_count," : ""}
                 CASE
                   WHEN aqs.metadata->>'snapshotFormat' = '2'
@@ -517,7 +526,7 @@ export const fetchAttemptSnapshotQuestions = async (
          ORDER BY aqs.order_index ASC, aqs.question_number ASC, aqs.id ASC`
       : deliveryOnly
         ? `SELECT aqs.id, aqs.attempt_id, aqs.question_id, aqs.question_version_id,
-                  aqs.question_number, aqs.order_index, aqs.content_ordinal, aqs.text, aqs.options,
+                  aqs.question_number, aqs.order_index, ${ordinalProjection}, aqs.text, aqs.options,
                   aqs.marks, aqs.negative_marks, aqs.difficulty, aqs.question_type,
                   aqs.section, aqs.section_id, aqs.created_at,
                   (COALESCE(aqs.metadata, '{}'::jsonb) - ARRAY[
@@ -567,7 +576,7 @@ export const fetchAttemptSnapshotQuestions = async (
       validArtifactIdentity(testId)
     ) {
       const pin = await db.query(
-        "SELECT artifact_hash FROM attempts WHERE id=$1 AND user_id=$2 AND test_id=$3 AND is_deleted IS NOT TRUE",
+        "SELECT to_jsonb(a)->>'artifact_hash' AS artifact_hash FROM attempts a WHERE id=$1 AND user_id=$2 AND test_id=$3 AND is_deleted IS NOT TRUE",
         [attemptId, Number(ownerId), Number(testId)],
       );
       if (!pin.rows[0] || pin.rows[0].artifact_hash != null)

@@ -14,7 +14,9 @@ RUN pnpm --filter=trstprep-backend deploy --prod --ignore-scripts \
 
 # Ship the Node executable, not npm, Yarn, or the builder tooling.
 FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
-RUN apk add --no-cache ca-certificates libstdc++
+# Explicit patched package floors; no broad rolling upgrade of the pinned base.
+RUN apk add --no-cache ca-certificates libstdc++ 'busybox>=1.38.0-r12' \
+    'busybox-binsh>=1.38.0-r12' 'ssl_client>=1.38.0-r12'
 COPY --from=builder /usr/local/bin/node /usr/local/bin/node
 WORKDIR /app
 

@@ -28,9 +28,19 @@ const denied = async (sql,values) => {
   if (error) assert.equal(error.code,"42501",error.message);
   else assert.equal(result.rowCount,0,"Forbidden mutation changed a row");
 };
+let initialSetPrivilege;
 try {
   await client.connect();
+  initialSetPrivilege = (await one("SELECT pg_has_role(session_user,'trstprep_app','SET') AS allowed")).allowed;
   await query("BEGIN");
+  if (!initialSetPrivilege) {
+    // PostgreSQL 16+ gives the non-superuser creator ADMIN OPTION but
+    // not SET by default. The disposable Supabase postgres owns the
+    // freshly bootstrapped role. Grant SET only to this session owner
+    // inside the existing transaction, and verify rollback below.
+    await query("GRANT trstprep_app TO CURRENT_USER WITH SET TRUE");
+  }
+  assert.equal((await one("SELECT pg_has_role(session_user,'trstprep_app','SET') AS allowed")).allowed,true);
   const idx = await one(`SELECT i.indisvalid, i.indisready, am.amname, pg_get_indexdef(i.indexrelid) AS def
     FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid JOIN pg_am am ON am.oid=c.relam
     WHERE i.indexrelid='public.idx_search_text_fts_simple'::regclass`);
@@ -125,6 +135,13 @@ try {
   assert.equal(service.can_trigger,true);
   console.log("Migration 205 direct adaptive reads and nonowner TRUNCATE/TRIGGER protection passed.");
 } finally {
-  await query("ROLLBACK").catch(()=>{});
-  await client.end().catch(()=>{});
+  try {
+    await query("ROLLBACK");
+    if(initialSetPrivilege!==undefined) {
+      const restored=(await one("SELECT pg_has_role(session_user,'trstprep_app','SET') AS allowed")).allowed;
+      assert.equal(restored,initialSetPrivilege,"Disposable SET role grant must roll back");
+    }
+  } finally {
+    await client.end().catch(()=>{});
+  }
 }

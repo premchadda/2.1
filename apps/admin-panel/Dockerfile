@@ -38,6 +38,11 @@ RUN pnpm --filter trstprep-admin run build
 
 # FIX 2.17: Run as non-root user in production
 FROM nginx:1.30.8-alpine-slim@sha256:e9eaa7298465eab06d618c51556fdcf3fb5061f9ff40bd28ee898fbd7ee7f900
+
+# Keep the pinned base, but require patched runtime package floors from
+# Alpine 3.24. Fail closed if a mirror cannot supply the security fixes.
+RUN apk add --no-cache 'busybox>=1.37.0-r35' 'busybox-binsh>=1.37.0-r35' \
+    'ssl_client>=1.37.0-r35' 'libcrypto3>=3.5.10-r0' 'libssl3>=3.5.10-r0'
 COPY --from=builder /app/apps/admin-panel/dist /usr/share/nginx/html
 COPY apps/admin-panel/nginx.conf /etc/nginx/nginx.conf
 # Static files/config remain root-owned and read-only. The only mutable nginx

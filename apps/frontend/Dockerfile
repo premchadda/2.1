@@ -40,6 +40,11 @@ RUN pnpm --filter trstprep-frontend run build
 # Pin nginx to a specific minor + digest for reproducible builds
 FROM nginx:1.30.8-alpine-slim@sha256:e9eaa7298465eab06d618c51556fdcf3fb5061f9ff40bd28ee898fbd7ee7f900
 
+# Keep the pinned base, but require patched runtime package floors from
+# Alpine 3.24. Fail closed if a mirror cannot supply the security fixes.
+RUN apk add --no-cache 'busybox>=1.37.0-r35' 'busybox-binsh>=1.37.0-r35' \
+    'ssl_client>=1.37.0-r35' 'libcrypto3>=3.5.10-r0' 'libssl3>=3.5.10-r0'
+
 # nginx.conf is a full nginx.conf (with http{} wrapper), mount as /etc/nginx/nginx.conf
 COPY apps/frontend/nginx.conf /etc/nginx/nginx.conf
 COPY --from=builder /app/apps/frontend/dist /usr/share/nginx/html
