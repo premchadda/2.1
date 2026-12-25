@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useMemo, useState, useEffect, useCallback } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
@@ -1731,15 +1732,18 @@ export default function StagesManager() {
       {showForm &&
         typeof document !== "undefined" &&
         createPortal(
-          <div
+          <DialogSurface
+            labelledBy="admin-dialog-92-title"
+            onDismiss={resetForm}
             className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[99999] p-4"
-            role="dialog"
-            aria-modal="true"
           >
             <div className="bg-white dark:bg-gray-900 rounded-3xl w-full max-w-xl md:max-w-4xl shadow-2xl flex flex-col md:h-auto max-h-[92vh] overflow-hidden border border-gray-100 dark:border-gray-800 animate-modal-pop">
               <div className="bg-gradient-to-r from-indigo-600 to-purple-600 px-6 py-4 shrink-0">
                 <div className="flex items-center justify-between">
-                  <h2 className="text-lg sm:text-xl font-bold text-white">
+                  <h2
+                    id="admin-dialog-92-title"
+                    className="text-lg sm:text-xl font-bold text-white"
+                  >
                     {editingId ? "Edit Stage" : "Create Stage"}
                   </h2>
                   <button
@@ -2123,7 +2127,7 @@ export default function StagesManager() {
                 </div>
               </form>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
     </div>

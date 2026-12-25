@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useMemo, useCallback, useEffect } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { Helmet } from "react-helmet-async";
@@ -1010,7 +1011,11 @@ function Exams() {
 
       {/* ── CATEGORY DETAIL MODAL (Pop-out) ── */}
       {activeCategoryModal && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
+        <DialogSurface
+          label={`${activeCategoryModal.label} Exams`}
+          onDismiss={() => setActiveCategoryModal(null)}
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4"
+        >
           <div
             className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm animate-fade-in"
             onClick={() => setActiveCategoryModal(null)}
@@ -1031,6 +1036,7 @@ function Exams() {
                     e.stopPropagation();
                     setActiveCategoryModal(null);
                   }}
+                  aria-label="Close category"
                   className="w-10 h-10 rounded-full bg-black/20 backdrop-blur-md flex items-center justify-center text-white hover:bg-black/40 transition-all duration-200"
                 >
                   <XCircle className="w-6 h-6" />
@@ -1093,7 +1099,7 @@ function Exams() {
               </button>
             </div>
           </div>
-        </div>
+        </DialogSurface>
       )}
     </div>
   );

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useId } from "react";
+import { useId } from "react";
+import { useAccessibleDialog } from "@trstprep/shared-hooks/useAccessibleDialog.js";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { twMerge } from "tailwind-merge";
@@ -12,19 +13,6 @@ const sizes = {
   full: "max-w-full mx-4",
 };
 
-const FOCUSABLE =
-  'a[href], button:not([disabled]), input, select, textarea, [tabindex]:not([tabindex="-1"])';
-
-function getFocusable(container) {
-  return Array.from(container.querySelectorAll(FOCUSABLE)).filter(
-    (el) =>
-      !el.hasAttribute("disabled") &&
-      (el.offsetWidth > 0 ||
-        el.offsetHeight > 0 ||
-        el === document.activeElement),
-  );
-}
-
 function Modal({
   isOpen,
   onClose,
@@ -35,78 +23,15 @@ function Modal({
   closeOnOverlay = true,
   className = "",
 }) {
-  const overlayRef = useRef(null);
-  const dialogRef = useRef(null);
   const titleId = useId();
   const bodyId = useId();
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleEsc = (e) => {
-      if (e.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", handleEsc);
-    // Remember the *previous* inline value so a nested scroll-lock holder
-    // (another modal that mounted first) is not clobbered when this one closes.
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-
-    const prevFocused = document.activeElement;
-    const node = dialogRef.current;
-    if (node) {
-      const focusable = node.querySelector(FOCUSABLE);
-      (focusable || node).focus();
-    }
-
-    return () => {
-      document.removeEventListener("keydown", handleEsc);
-      // Only release our own lock — if something else took over in the
-      // meantime, leave its value alone.
-      if (document.body.style.overflow === "hidden") {
-        document.body.style.overflow = previousOverflow;
-      }
-      if (
-        prevFocused &&
-        typeof prevFocused.focus === "function" &&
-        document.contains(prevFocused)
-      ) {
-        prevFocused.focus();
-      }
-    };
-  }, [isOpen, onClose]);
-
-  const handleKeyDown = (e) => {
-    if (e.key !== "Tab") return;
-    const node = dialogRef.current;
-    if (!node) return;
-    const focusable = getFocusable(node);
-    if (focusable.length === 0) {
-      e.preventDefault();
-      node.focus();
-      return;
-    }
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    const active = document.activeElement;
-    if (e.shiftKey) {
-      if (active === first || !node.contains(active)) {
-        e.preventDefault();
-        last.focus();
-      }
-    } else {
-      if (active === last || !node.contains(active)) {
-        e.preventDefault();
-        first.focus();
-      }
-    }
-  };
+  const dialogRef = useAccessibleDialog({ open: isOpen, onDismiss: onClose });
 
   if (!isOpen) return null;
 
   const modalContent = (
     <div className="fixed inset-0 z-[99990] overflow-y-auto overscroll-contain">
       <div
-        ref={overlayRef}
         className="fixed inset-0 bg-black/50 backdrop-blur-sm animate-fade-in"
         onClick={closeOnOverlay ? onClose : undefined}
       />
@@ -116,9 +41,9 @@ function Modal({
           role="dialog"
           aria-modal="true"
           aria-labelledby={title ? titleId : undefined}
+          aria-label={title ? undefined : "Dialog"}
           aria-describedby={bodyId}
           tabIndex={-1}
-          onKeyDown={handleKeyDown}
           className={twMerge(
             "relative w-full my-2 max-h-[calc(100vh-1.5rem)] max-h-[calc(100dvh-1.5rem)] flex flex-col bg-white dark:bg-gray-800 rounded-2xl shadow-elevated border border-gray-200 dark:border-gray-700 animate-scale-in",
             sizes[size] || sizes.md,

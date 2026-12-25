@@ -3,7 +3,9 @@ import {
   decryptSettingsSecrets,
 } from "./settingsSecrets.js";
 import { pool } from "../infrastructure/database/postgres-helpers.js";
+import * as dbReplicas from "../../config/database-replicas.js";
 import logger from "../infrastructure/logger/logger.js";
+import { invalidateMaintenanceCache } from "./maintenanceStateCache.js";
 
 const DEFAULT_SETTINGS = {
   features: {
@@ -267,6 +269,7 @@ let cachedPublicSettingsExpiresAt = 0;
 const PUBLIC_SETTINGS_CACHE_TTL_MS = 15_000;
 
 const invalidateSettingsCache = () => {
+  invalidateMaintenanceCache();
   cachedSiteConfig = null;
   cachedSiteConfigExpiresAt = 0;
   cachedPublicSettings = null;
@@ -486,7 +489,18 @@ async function getComingSoonConfig() {
 // does not serve a stale site_config cache, and rejects on any SQL failure.
 // The public non-strict reader retains its existing best-effort/cache policy.
 async function readStrictPublicSettingsSources() {
-  const { rows } = await pool.query(`
+  // The gate runs before authentication and reads global settings, not a
+  // user's data. Under the least-privilege app role, RLS can hide app_settings
+  // rows and silently produce the default (maintenance disabled). Use the
+  // dedicated trusted service pool for this fixed internal SELECT only.
+  if (
+    process.env.DATABASE_APP_URL &&
+    (!process.env.DATABASE_URL ||
+      process.env.DATABASE_URL === process.env.DATABASE_APP_URL)
+  ) {
+    throw new Error("A distinct service database connection is required for strict settings");
+  }
+  const { rows } = await dbReplicas.getServicePool().query(`
     SELECT site.site_config, site.updated_at AS site_config_updated_at,
            coming.value AS coming_value, coming.updated_at AS coming_updated_at
       FROM (VALUES (1)) AS base(n)
@@ -500,6 +514,13 @@ async function readStrictPublicSettingsSources() {
       ) coming ON TRUE
   `);
   const row = rows[0] || {};
+  if (
+    process.env.DATABASE_APP_URL &&
+    row.site_config == null &&
+    row.coming_value == null
+  ) {
+    throw new Error("Strict settings are unavailable to the service connection");
+  }
   const stored = decryptSettingsSecrets(row.site_config);
   return [
     normalizeFullSettings(stored && typeof stored === "object" ? stored : null),
@@ -996,6 +1017,8 @@ async function saveSettings(newSettings) {
       "[SettingsService] sync site_config → coming_soon_config failed:",
       e.message,
     );
+  } finally {
+    invalidateSettingsCache();
   }
 
   return getFullSettings();
@@ -1008,6 +1031,9 @@ async function saveSettings(newSettings) {
  * the ComingSoonManager's values and getPublicSettings sees a consistent view.
  */
 async function syncComingSoonConfigToSiteConfig() {
+  // The direct coming_soon_config write already committed before this helper.
+  // Invalidate even when the mirror write cannot be performed.
+  invalidateSettingsCache();
   try {
     const coming = await getComingSoonConfig();
     const site = (await getSiteConfig()) || {};
@@ -1067,6 +1093,8 @@ async function syncComingSoonConfigToSiteConfig() {
       "[SettingsService] sync coming_soon_config → site_config failed:",
       e.message,
     );
+  } finally {
+    invalidateSettingsCache();
   }
 }
 

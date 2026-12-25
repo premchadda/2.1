@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { profileMediaFrom } from "../../shared/utils/profileMedia.js";
 import { savedReservationCategory } from "../../shared/utils/reservationCategory.js";
 import { useState, useEffect, useRef, lazy, Suspense } from "react";
@@ -900,7 +901,11 @@ function ProfileView({ initialTab = "personal" }) {
 
       {showPhotoOptionsModal &&
         createPortal(
-          <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4 backdrop-blur-sm">
+          <DialogSurface
+            label="Profile Picture"
+            onDismiss={() => setShowPhotoOptionsModal(false)}
+            className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4 backdrop-blur-sm"
+          >
             <div className="bg-white dark:bg-gray-800 rounded-3xl w-full max-w-xs overflow-hidden shadow-2xl">
               <div className="p-6">
                 <div className="w-20 h-20 mx-auto mb-4 rounded-full border-2 border-gray-100 dark:border-gray-700 p-1 flex items-center justify-center overflow-hidden">
@@ -940,6 +945,7 @@ function ProfileView({ initialTab = "personal" }) {
                     <Trash2 className="w-4 h-4" /> Remove Photo
                   </button>
                   <button
+                    data-dialog-initial-focus
                     onClick={() => setShowPhotoOptionsModal(false)}
                     className="w-full py-3 px-4 bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-xl font-bold transition-all"
                   >
@@ -948,13 +954,21 @@ function ProfileView({ initialTab = "personal" }) {
                 </div>
               </div>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
 
       {showUnenrollConfirm &&
         createPortal(
-          <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[100] p-4">
+          <DialogSurface
+            label={`Unenroll from ${showUnenrollConfirm.type}?`}
+            onDismiss={() => setShowUnenrollConfirm(null)}
+            dismissDisabled={
+              unenrollingId ===
+              (showUnenrollConfirm.item.id || showUnenrollConfirm.item._id)
+            }
+            className="fixed inset-0 bg-black/50 flex items-center justify-center z-[100] p-4"
+          >
             <div className="bg-white dark:bg-gray-800 rounded-2xl w-full max-w-sm p-6">
               <div className="text-center mb-4">
                 <div className="w-14 h-14 mx-auto mb-3 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center">
@@ -997,6 +1011,7 @@ function ProfileView({ initialTab = "personal" }) {
                   )}
                 </button>
                 <button
+                  data-dialog-initial-focus
                   onClick={() => setShowUnenrollConfirm(null)}
                   disabled={
                     unenrollingId ===
@@ -1009,13 +1024,15 @@ function ProfileView({ initialTab = "personal" }) {
                 </button>
               </div>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
 
       {showLocationModal &&
         createPortal(
-          <div
+          <DialogSurface
+            label="Select Location"
+            onDismiss={() => setShowLocationModal(false)}
             className="fixed inset-0 bg-black/50 flex items-center justify-center z-[100] p-4"
             onClick={() => setShowLocationModal(false)}
           >
@@ -1028,6 +1045,7 @@ function ProfileView({ initialTab = "personal" }) {
                   Select Location
                 </h3>
                 <button
+                  aria-label="Close location selector"
                   onClick={() => setShowLocationModal(false)}
                   className="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
                 >
@@ -1115,7 +1133,7 @@ function ProfileView({ initialTab = "personal" }) {
                 </div>
               )}
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
 

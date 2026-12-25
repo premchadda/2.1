@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
@@ -1447,12 +1448,18 @@ export default function UsersManager({ activeTab = "users", setActiveTab }) {
                         {initial}
                       </div>
                       <div className="min-w-0">
-                        <p
-                          className="text-sm font-bold text-gray-900 dark:text-white truncate group-hover:text-indigo-600 dark:group-hover:text-indigo-400"
+                        <button
+                          type="button"
+                          className="text-sm font-bold text-gray-900 dark:text-white truncate group-hover:text-indigo-600 dark:group-hover:text-indigo-400 text-left"
                           title={userName}
+                          aria-label={`Inspect user ${userName}`}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            viewUserDetails(user, "overview");
+                          }}
                         >
                           {userName}
-                        </p>
+                        </button>
                         <p
                           className="text-[11px] text-gray-400 truncate"
                           title={user.email}
@@ -1618,9 +1625,17 @@ export default function UsersManager({ activeTab = "users", setActiveTab }) {
                             {initial}
                           </div>
                           <div>
-                            <p className="text-xs font-bold text-gray-900 dark:text-white">
+                            <button
+                              type="button"
+                              className="text-xs font-bold text-gray-900 dark:text-white text-left"
+                              aria-label={`Inspect user ${userName}`}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                viewUserDetails(user, "overview");
+                              }}
+                            >
                               {userName}
-                            </p>
+                            </button>
                             <p className="text-[10px] text-gray-400">
                               {user.email}
                             </p>
@@ -1811,10 +1826,10 @@ export default function UsersManager({ activeTab = "users", setActiveTab }) {
       {/* 5. User Detail Drawer Modal — Portalled directly to body for true viewport window centering */}
       {viewingUser &&
         createPortal(
-          <div
+          <DialogSurface
             className="fixed inset-0 z-[99999] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-fade-in"
-            role="dialog"
-            aria-modal="true"
+            label={`User details for ${getUserName(viewingUser)}`}
+            onDismiss={() => setViewingUser(null)}
           >
             <div className="relative w-full max-w-xl bg-white dark:bg-gray-900 rounded-3xl shadow-2xl border border-gray-100 dark:border-gray-800 overflow-hidden animate-modal-pop max-h-[90vh] flex flex-col">
               {/* Header */}
@@ -1848,6 +1863,8 @@ export default function UsersManager({ activeTab = "users", setActiveTab }) {
                 </div>
                 <button
                   onClick={() => setViewingUser(null)}
+                  aria-label="Close user details"
+                  data-dialog-initial-focus
                   className="p-1.5 rounded-full hover:bg-gray-200 dark:hover:bg-gray-800 text-gray-400 hover:text-gray-700 dark:hover:text-white transition-colors"
                 >
                   <X className="w-5 h-5" />
@@ -2195,7 +2212,7 @@ export default function UsersManager({ activeTab = "users", setActiveTab }) {
                 </button>
               </div>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
 
@@ -2203,10 +2220,16 @@ export default function UsersManager({ activeTab = "users", setActiveTab }) {
       {proPassModal.open &&
         proPassModal.user &&
         createPortal(
-          <div
+          <DialogSurface
             className="fixed inset-0 z-[99999] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-fade-in"
-            role="dialog"
-            aria-modal="true"
+            label={
+              proPassModal.action === "grant"
+                ? "Grant Pro Membership"
+                : "Revoke Pro Membership"
+            }
+            onDismiss={() =>
+              setProPassModal({ open: false, user: null, action: "grant" })
+            }
           >
             <div className="relative w-full max-w-md bg-white dark:bg-gray-900 rounded-3xl shadow-2xl border border-gray-100 dark:border-gray-800 overflow-hidden animate-modal-pop p-5 space-y-4">
               <div className="flex items-center justify-between border-b border-gray-100 dark:border-gray-800 pb-3">
@@ -2217,6 +2240,7 @@ export default function UsersManager({ activeTab = "users", setActiveTab }) {
                     : "Revoke Pro Membership"}
                 </h3>
                 <button
+                  aria-label="Close membership dialog"
                   onClick={() =>
                     setProPassModal({
                       open: false,
@@ -2264,6 +2288,7 @@ export default function UsersManager({ activeTab = "users", setActiveTab }) {
 
               <div className="flex items-center justify-end gap-2 pt-2">
                 <button
+                  data-dialog-initial-focus
                   onClick={() =>
                     setProPassModal({
                       open: false,
@@ -2289,7 +2314,7 @@ export default function UsersManager({ activeTab = "users", setActiveTab }) {
                 </button>
               </div>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
     </div>

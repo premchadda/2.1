@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
@@ -808,12 +809,19 @@ export default function ExamInfoManager() {
       {showForm &&
         typeof document !== "undefined" &&
         createPortal(
-          <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[9999] p-4 animate-fade-in">
+          <DialogSurface
+            labelledBy="admin-dialog-90-title"
+            onDismiss={resetForm}
+            className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[9999] p-4 animate-fade-in"
+          >
             <div className="bg-white dark:bg-gray-800 rounded-2xl w-full max-w-4xl max-h-[85vh] overflow-hidden shadow-2xl flex flex-col md:flex-row border border-gray-200 dark:border-gray-700">
               {/* Side Navigation */}
               <div className="w-full md:w-48 bg-gradient-to-b from-indigo-600 to-purple-700 p-4 flex flex-col shrink-0">
                 <div className="mb-6">
-                  <h2 className="text-lg font-bold text-white truncate">
+                  <h2
+                    id="admin-dialog-90-title"
+                    className="text-lg font-bold text-white truncate"
+                  >
                     {editingId ? "Edit Exam" : "Create Exam"}
                   </h2>
                   {(formData.title || formData.examId) && (
@@ -1215,7 +1223,7 @@ export default function ExamInfoManager() {
                 </div>
               </form>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
     </div>

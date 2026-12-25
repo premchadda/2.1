@@ -22,6 +22,7 @@ import {
   POLICY_ERROR_CODES,
 } from "../../services/core/TestPolicyEngine.js";
 import { resolveAttemptEventQuestions } from "../attempts/attemptEventBatch.js";
+import { isAdaptiveAttempt } from "../attempts/attemptMode.js";
 import {
   canonicalAssessmentLookup,
   answersNormalizeLocally,
@@ -629,7 +630,7 @@ const getInstructionAttemptContext = async (user, test) => {
     { userId: user.id, ...(testId != null ? { testId } : {}) },
     null,
     null,
-    ["id", "test_id", "status", "is_completed"],
+    ["id", "test_id", "status", "is_completed", "metadata"],
   );
   const matched = attempts.filter((a) =>
     idsMatch(a.testId || a.test_id, testId),
@@ -637,7 +638,10 @@ const getInstructionAttemptContext = async (user, test) => {
   return {
     activeAttempt:
       matched.find(
-        (a) => !(a.isCompleted ?? a.is_completed) && a.status === "in_progress",
+        (a) =>
+          !isAdaptiveAttempt(a) &&
+          !(a.isCompleted ?? a.is_completed) &&
+          a.status === "in_progress",
       ) || null,
     completedAttemptsCount: matched.filter(
       (a) =>
@@ -1083,6 +1087,12 @@ const validateOwnedTestAttempt = (attempt, user, test) => {
   if (!idsMatch(attempt.testId ?? attempt.test_id, getInternalId(test))) {
     return { status: 400, message: "Attempt does not belong to this test" };
   }
+  if (isAdaptiveAttempt(attempt)) {
+    return {
+      status: 409,
+      message: "Use the adaptive assessment session for this attempt",
+    };
+  }
   return { attempt };
 };
 const resolveOwnedTestAttempt = async (identifier, user, test) =>
@@ -1288,17 +1298,20 @@ router.get("/:testId/questions", protect, async (req, res) => {
 });
 
 const isCommittedStandardAttempt = (row) =>
+  !isAdaptiveAttempt(row) &&
   ["completed", "submitted"].includes(
     String(row?.status ?? "")
       .trim()
       .toLowerCase(),
-  ) && Boolean(row?.submittedAt ?? row?.submitted_at);
+  ) &&
+  Boolean(row?.submittedAt ?? row?.submitted_at);
 
 const isResumableStandardAttempt = (row) => {
   const status = String(row?.status ?? "")
     .trim()
     .toLowerCase();
   return (
+    !isAdaptiveAttempt(row) &&
     !row?.isCompleted &&
     !row?.is_completed &&
     ["", "in_progress", "paused"].includes(status)
@@ -1556,6 +1569,28 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
           code: "ATTEMPT_RESUME_UNAVAILABLE",
           message:
             "This attempt is no longer active. Open its result or start a new test from instructions.",
+        });
+      }
+      if (
+        !attempt &&
+        existingAttempts.some(
+          (a) =>
+            isAdaptiveAttempt(a) &&
+            !a.isCompleted &&
+            !a.is_completed &&
+            ["", "in_progress", "paused"].includes(
+              String(a.status ?? "")
+                .trim()
+                .toLowerCase(),
+            ),
+        )
+      ) {
+        await finalizeStartTxn(false);
+        return res.status(409).json({
+          success: false,
+          code: "ADAPTIVE_ATTEMPT_ACTIVE",
+          message:
+            "Finish your active adaptive session before starting this standard test.",
         });
       }
 
@@ -2617,11 +2652,12 @@ router.get(
           .status(404)
           .json({ success: false, message: "Attempt not found" });
       }
-      if (!idsMatch(attempt.userId, req.user.id) && req.user.role !== "admin") {
-        return res
-          .status(403)
-          .json({ success: false, message: "Not authorized" });
-      }
+      const resolved = validateOwnedTestAttempt(attempt, req.user, test);
+      if (!resolved.attempt)
+        return res.status(resolved.status).json({
+          success: false,
+          message: resolved.message,
+        });
 
       const ctx = await loadAttemptTimingContext(test, attempt);
       const policy = ctx.policy;
@@ -2940,6 +2976,14 @@ router.put("/:testId/autosave", traceAutosave, protect, async (req, res) => {
       return res
         .status(404)
         .json({ success: false, message: "Attempt not found" });
+    }
+    if (isAdaptiveAttempt(attempt)) {
+      await settle(false);
+      return res.status(409).json({
+        success: false,
+        code: "ADAPTIVE_ATTEMPT",
+        message: "Use the adaptive assessment session for this attempt",
+      });
     }
     if (
       attempt.is_completed ||
@@ -4353,7 +4397,9 @@ router.get(
   "/:testId/result/:attemptId",
   assessmentTrace("result"),
   protect,
-  responseCache("test-result-attempt", 300),
+  // Nested namespace invalidates with the existing test-result-attempt prefix,
+  // but never reuses older payloads produced before adaptive result isolation.
+  responseCache("test-result-attempt:standard-v2", 300),
   async (req, res) => {
     try {
       req.assessmentTrace?.mark("authAndMiddlewareMs");
@@ -4379,6 +4425,16 @@ router.get(
         return res.status(403).json({
           success: false,
           message: "Not authorized to view this attempt",
+        });
+      }
+
+      // Adaptive sessions can finish without a full standard assessment.
+      // Never fall back to today's complete question bank for such an attempt.
+      if (isAdaptiveAttempt(attempt)) {
+        return res.status(409).json({
+          success: false,
+          code: "ADAPTIVE_ATTEMPT",
+          message: "Use adaptive assessment history for this attempt",
         });
       }
 
@@ -4541,7 +4597,7 @@ router.get(
 router.get(
   "/:testId/result",
   protect,
-  responseCache("test-result", 300),
+  responseCache("test-result:standard-v2", 300),
   async (req, res) => {
     try {
       // Resolve the test from URL param (could be numeric ID, _id, or slug)
@@ -4566,11 +4622,30 @@ router.get(
         .map(Number)
         .filter((id, index, ids) => ids.indexOf(id) === index);
       let attempt = null;
-      let latest = null;
-      let linkedAttemptId = null;
+      const isOwnedCompletedStandardResult = (candidate) => {
+        const status = String(candidate?.status ?? "").toLowerCase();
+        return (
+          Boolean(candidate) &&
+          !isAdaptiveAttempt(candidate) &&
+          idsMatch(candidate.userId ?? candidate.user_id, req.user.id) &&
+          idsMatch(candidate.testId ?? candidate.test_id, numericTestId) &&
+          candidate.isDeleted !== true &&
+          candidate.is_deleted !== true &&
+          ![
+            "abandoned",
+            "expired",
+            "revoked",
+            "in_progress",
+            "paused",
+          ].includes(status) &&
+          (["completed", "submitted"].includes(status) ||
+            (candidate.isCompleted ?? candidate.is_completed) === true)
+        );
+      };
 
-      // Fast path: fetch only the single latest completed attempt directly instead of
-      // pulling up to 1000 historical rows from both `results` view and `attempts` table.
+      // Fast path: exclude adaptive rows before LIMIT 1 so a newer adaptive
+      // completion does not hide an older completed standard assessment.
+      // COALESCE preserves historical standard rows with absent/null metadata.
       if (
         canonicalTestIds.length > 0 &&
         typeof dbHelpers.pool?.query === "function"
@@ -4583,16 +4658,21 @@ router.get(
                AND test_id = $2
                AND is_deleted IS NOT TRUE
                AND (is_completed = true OR status IN ('completed', 'submitted', 'Completed', 'Submitted'))
-               AND COALESCE(lower(status), '') NOT IN ('abandoned', 'expired', 'revoked')
+               AND COALESCE(lower(status), '') NOT IN ('abandoned', 'expired', 'revoked', 'in_progress', 'paused')
+               AND NOT COALESCE((
+                 metadata->>'adaptiveSession' = 'true' OR (
+                   metadata ? 'startingDifficulty' AND
+                   jsonb_typeof(metadata->'questionHistory') = 'array' AND
+                   jsonb_typeof(metadata->'difficultyHistory') = 'array'
+                 )
+               ), false)
              ORDER BY COALESCE(submitted_at, created_at) DESC NULLS LAST, id DESC
              LIMIT 1`,
             [req.user.id, canonicalTestIds[0]],
           );
           if (rows && rows.length > 0) {
-            attempt = dbHelpers.toCamel(rows[0]);
-            latest = attempt;
-            linkedAttemptId =
-              attempt?.attemptId ?? attempt?.attempt_id ?? attempt?.id;
+            const candidate = dbHelpers.toCamel(rows[0]);
+            if (isOwnedCompletedStandardResult(candidate)) attempt = candidate;
           }
         } catch {
           // Fall through to legacy dbHelpers path below
@@ -4623,40 +4703,47 @@ router.get(
             idsMatch(row.testId, numericTestId),
         );
 
+        const rowDate = (row) =>
+          new Date(
+            row.submittedAt ??
+              row.submitted_at ??
+              row.createdAt ??
+              row.created_at ??
+              0,
+          ).getTime();
         const combined = [...matchingResults, ...matchingAttempts].sort(
-          (a, b) =>
-            new Date(b.submittedAt || b.createdAt || 0) -
-            new Date(a.submittedAt || a.createdAt || 0),
+          (a, b) => rowDate(b) - rowDate(a),
         );
-        latest = combined[0];
-        linkedAttemptId = latest?.attemptId ?? latest?.attempt_id;
-        const actual = matchingAttempts.find(
-          (row) =>
-            row === latest ||
-            (linkedAttemptId != null && idsMatch(row.id, linkedAttemptId)),
-        );
-        attempt =
-          actual ??
-          (linkedAttemptId != null
-            ? await findAttemptByIdentifier(linkedAttemptId)
-            : null);
+        // Resolve legacy result links back to their actual attempt. A results
+        // row may not carry metadata; filtering just that row is insufficient.
+        // Continue past invalid/adaptive links instead of hiding older standard
+        // attempts. Cache link lookups inside this bounded candidate set.
+        const resolvedLinks = new Map();
+        for (const candidate of combined) {
+          const linkedAttemptId = candidate.attemptId ?? candidate.attempt_id;
+          let actual = matchingAttempts.find(
+            (row) =>
+              row === candidate ||
+              (linkedAttemptId != null && idsMatch(row.id, linkedAttemptId)),
+          );
+          if (!actual && linkedAttemptId != null) {
+            const key = String(linkedAttemptId);
+            if (!resolvedLinks.has(key)) {
+              resolvedLinks.set(
+                key,
+                await findAttemptByIdentifier(linkedAttemptId),
+              );
+            }
+            actual = resolvedLinks.get(key);
+          }
+          if (isOwnedCompletedStandardResult(actual)) {
+            attempt = actual;
+            break;
+          }
+        }
       }
 
-      const latestStatus = String(attempt?.status ?? "").toLowerCase();
-      if (
-        !attempt ||
-        !idsMatch(attempt.userId ?? attempt.user_id, req.user.id) ||
-        !idsMatch(attempt.testId ?? attempt.test_id, numericTestId) ||
-        attempt.isDeleted === true ||
-        attempt.is_deleted === true ||
-        ["abandoned", "expired", "revoked", "in_progress", "paused"].includes(
-          latestStatus,
-        ) ||
-        !(
-          ["completed", "submitted"].includes(latestStatus) ||
-          (attempt.isCompleted ?? attempt.is_completed) === true
-        )
-      ) {
+      if (!isOwnedCompletedStandardResult(attempt)) {
         return res.status(404).json({
           success: false,
           message: "No completed attempt found for this test",

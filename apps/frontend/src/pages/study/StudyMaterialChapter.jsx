@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import {
   useEffect,
   useMemo,
@@ -3010,11 +3011,12 @@ export default function StudyMaterialChapter() {
       />
 
       {proLockModal.isOpen && (
-        <div
+        <DialogSurface
+          labelledBy="chapter-pro-lock-title"
+          onDismiss={() =>
+            setProLockModal({ isOpen: false, title: "", kind: "video" })
+          }
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="chapter-pro-lock-title"
         >
           <div className="w-full max-w-md rounded-2xl bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 p-6 shadow-2xl">
             <div className="flex items-start justify-between gap-3 mb-4">
@@ -3067,7 +3069,7 @@ export default function StudyMaterialChapter() {
               </Link>
             </div>
           </div>
-        </div>
+        </DialogSurface>
       )}
 
       {showResumeBar && (

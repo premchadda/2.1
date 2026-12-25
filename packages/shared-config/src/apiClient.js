@@ -31,6 +31,7 @@ import {
   clearMultipartContentType,
   createRefreshQueue,
   hasUnsafeApiUrlPrefix,
+  isAuthEndpoint,
   readResponseCsrfToken,
 } from "./apiTransport.js";
 export { isValidApiEndpoint } from "./apiTransport.js";
@@ -197,7 +198,6 @@ export function createApiClient(options = {}) {
     withCredentials = true,
     authEndpoints = ["/auth/login", "/auth/register", "/auth/refresh"],
     refreshUrl = "/auth/refresh",
-    authUrlMatch = "includes",
     // Optional predicate: when it returns false there is no session evidence,
     // so a 401 must not trigger a pointless refresh round-trip (guest visits).
     shouldAttemptRefresh = null,
@@ -235,6 +235,12 @@ export function createApiClient(options = {}) {
         );
       }
 
+      // A retry carries the generation captured by its original request.
+      // Never overwrite it: a reset between scheduling and dispatch must
+      // cancel the old request instead of sending it as the new account.
+      if (isStaleGeneration(config)) return Promise.reject(staleSessionError());
+      config._csrfAuthGeneration ??= authGeneration;
+
       clearMultipartContentType(config);
       if (!config.headers["X-Client-App"] && !config.headers["x-client-app"]) {
         config.headers["X-Client-App"] =
@@ -257,7 +263,6 @@ export function createApiClient(options = {}) {
           safeStorageGet(getLocalStore(), "trstprep_auth_token");
         if (token) config.headers["Authorization"] = `Bearer ${token}`;
       }
-      config._csrfAuthGeneration = authGeneration;
       attachCsrfToken(config);
       return config;
     },
@@ -275,6 +280,14 @@ export function createApiClient(options = {}) {
   // a logout / account switch discards its rotated token instead of replaying
   // the previous session's bearer.
   let authGeneration = 0;
+  const isStaleGeneration = (config) =>
+    config?._csrfAuthGeneration != null &&
+    config._csrfAuthGeneration !== authGeneration;
+  // Session replacement is cancellation, not an authentication failure.
+  // Callers must not interpret an obsolete request as a 401 on the new
+  // session (e.g. the provider's explicit refresh tears down on 401/419).
+  const staleSessionError = () =>
+    new axios.CanceledError("Session changed — request canceled");
 
   /**
    * Clears every piece of per-instance auth state held by this client:
@@ -298,9 +311,7 @@ export function createApiClient(options = {}) {
     lastRefreshedToken = null;
     isRefreshing = false;
     setLastRefreshTimestamp(0);
-    refreshQueue.finish(
-      new AuthenticationError("Session changed — please sign in again", null),
-    );
+    refreshQueue.finish(staleSessionError());
   };
 
   const applyReplayAuth = (requestConfig) => {
@@ -327,6 +338,8 @@ export function createApiClient(options = {}) {
 
   instance.interceptors.response.use(
     (response) => {
+      if (isStaleGeneration(response.config))
+        return Promise.reject(staleSessionError());
       captureRotatedCsrf(response);
       return response;
     },
@@ -336,14 +349,11 @@ export function createApiClient(options = {}) {
         return Promise.reject(error);
       }
       const originalRequest = error.config;
+      if (isStaleGeneration(originalRequest ?? error.response?.config))
+        return Promise.reject(staleSessionError());
       if (captureCsrfOnError) captureRotatedCsrf(error.response);
       const status = error.response?.status;
       const url = originalRequest?.url;
-      const matchFn =
-        authUrlMatch === "startsWith"
-          ? (path) => url?.startsWith(path)
-          : (path) => url?.includes(path);
-      const isAuthEndpoint = authEndpoints.some(matchFn);
 
       // The server rejected this mutation BEFORE running its handler. Retry
       // exactly once with the recovery header, never an arbitrary 403 or a
@@ -386,8 +396,13 @@ export function createApiClient(options = {}) {
       };
 
       if (status === 401 || status === 419) {
+        const authRequest = isAuthEndpoint(
+          originalRequest,
+          authEndpoints,
+          baseURL,
+        );
         if (
-          !isAuthEndpoint &&
+          !authRequest &&
           typeof shouldAttemptRefresh === "function" &&
           !shouldAttemptRefresh()
         ) {
@@ -395,7 +410,7 @@ export function createApiClient(options = {}) {
           onAuthFailure?.(typed, { isRefreshFailure: false });
           return Promise.reject(typed);
         }
-        if (isAuthEndpoint) {
+        if (authRequest) {
           const typed = toAuthError(error);
           onAuthFailure?.(typed, { isRefreshFailure: false });
           return Promise.reject(typed);
@@ -412,20 +427,15 @@ export function createApiClient(options = {}) {
           const refreshGeneration = authGeneration;
 
           const executeRefresh = async () => {
+            // A previously queued Web Lock can be acquired after logout.
+            // The new generation owns the queue/flag; the obsolete task
+            // may neither initiate refresh nor change them.
+            if (authGeneration !== refreshGeneration)
+              return Promise.reject(staleSessionError());
             // SEC-API-01: Check if sibling tab already completed refresh while this tab
             // was queued or waiting to acquire the Web Lock.
             const lastRefresh = getLastRefreshTimestamp();
             if (lastRefresh && lastRefresh >= requestTimestamp) {
-              if (authGeneration !== refreshGeneration) {
-                isRefreshing = false;
-                const staleSessionError = new AuthenticationError(
-                  "Session changed — please sign in again",
-                  null,
-                );
-                refreshQueue.finish(staleSessionError);
-                onAuthFailure?.(staleSessionError, { isRefreshFailure: true });
-                return Promise.reject(staleSessionError);
-              }
               isRefreshing = false;
               refreshQueue.finish(null);
               applyReplayAuth(originalRequest);
@@ -438,22 +448,15 @@ export function createApiClient(options = {}) {
                 {},
                 {
                   _authRefreshAttempted: true,
+                  _csrfAuthGeneration: refreshGeneration,
                 },
               );
               // resetAuthState() ran while this refresh was in flight (logout /
               // account switch). The rotated token belongs to the previous
               // session — discard it rather than replaying a stale bearer, and
               // let the caller establish the new session instead.
-              if (authGeneration !== refreshGeneration) {
-                isRefreshing = false;
-                const staleSessionError = new AuthenticationError(
-                  "Session changed — please sign in again",
-                  null,
-                );
-                refreshQueue.finish(staleSessionError);
-                onAuthFailure?.(staleSessionError, { isRefreshFailure: true });
-                return Promise.reject(staleSessionError);
-              }
+              if (authGeneration !== refreshGeneration)
+                return Promise.reject(staleSessionError());
               // Mark successful refresh time for sibling tabs
               setLastRefreshTimestamp(Date.now());
 
@@ -476,15 +479,8 @@ export function createApiClient(options = {}) {
             } catch (refreshError) {
               // A reset during the in-flight refresh already cleared the auth
               // state; do not clobber the *new* session's refresh flag or queue.
-              if (authGeneration !== refreshGeneration) {
-                refreshQueue.finish(
-                  new AuthenticationError(
-                    "Session changed — please sign in again",
-                    null,
-                  ),
-                );
-                return Promise.reject(refreshError);
-              }
+              if (authGeneration !== refreshGeneration)
+                return Promise.reject(staleSessionError());
               isRefreshing = false;
               // The rotated token (if any) failed — drop it so later auth
               // state reads fall back to the cookie session / re-login.
@@ -516,12 +512,20 @@ export function createApiClient(options = {}) {
             navigator?.locks &&
             typeof navigator.locks.request === "function"
           ) {
+            let lockEntered = false;
             return navigator.locks
-              .request(REFRESH_LOCK_NAME, { mode: "exclusive" }, () =>
-                executeRefresh(),
-              )
+              .request(REFRESH_LOCK_NAME, { mode: "exclusive" }, () => {
+                lockEntered = true;
+                return executeRefresh();
+              })
               .catch((lockError) => {
-                if (isRefreshing) {
+                // Only acquisition failures belong to this catch; the
+                // callback handles its own refresh and replay lifecycle.
+                if (
+                  !lockEntered &&
+                  authGeneration === refreshGeneration &&
+                  isRefreshing
+                ) {
                   isRefreshing = false;
                   refreshQueue.finish(lockError);
                 }
@@ -532,6 +536,8 @@ export function createApiClient(options = {}) {
           return executeRefresh();
         }
         return refreshQueue.wait().then(() => {
+          if (isStaleGeneration(originalRequest))
+            return Promise.reject(staleSessionError());
           applyReplayAuth(originalRequest);
           return instance(originalRequest);
         });

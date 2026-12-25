@@ -1,3 +1,4 @@
+import { useAccessibleDialog } from "@trstprep/shared-hooks/useAccessibleDialog.js";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -135,31 +136,7 @@ function QuestionNotes({
     user?.email,
   ]);
 
-  useEffect(() => {
-    if (isOpen && textareaRef.current) {
-      textareaRef.current.focus();
-    }
-  }, [isOpen]);
-
-  // Escape closes the panel; restore focus to whatever opened it on close.
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleEsc = (e) => {
-      if (e.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", handleEsc);
-    const prevFocused = document.activeElement;
-    return () => {
-      document.removeEventListener("keydown", handleEsc);
-      if (
-        prevFocused &&
-        typeof prevFocused.focus === "function" &&
-        document.contains(prevFocused)
-      ) {
-        prevFocused.focus();
-      }
-    };
-  }, [isOpen, onClose]);
+  const dialogRef = useAccessibleDialog({ open: isOpen, onDismiss: onClose });
 
   const handleSave = useCallback(async () => {
     const trimmed = draft.trim();
@@ -278,6 +255,8 @@ function QuestionNotes({
   const handleEditKeyDown = useCallback(
     (e, id) => {
       if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
         setEditingId(null);
         setEditDraft("");
       } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
@@ -300,6 +279,8 @@ function QuestionNotes({
 
       {/* Side Panel */}
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-label="Question Notes"
         aria-modal="true"
@@ -352,6 +333,7 @@ function QuestionNotes({
             <textarea
               aria-label="Draft"
               ref={textareaRef}
+              data-dialog-initial-focus
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={handleKeyDown}

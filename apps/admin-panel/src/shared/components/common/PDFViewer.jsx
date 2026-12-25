@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useAccessibleDialog } from "@trstprep/shared-hooks/useAccessibleDialog.js";
 import { createPortal } from "react-dom";
 import { X, Download, ExternalLink } from "lucide-react";
 
@@ -55,23 +55,7 @@ function getEmbedUrl(url) {
 }
 
 export default function PDFViewer({ isOpen, onClose, pdfData }) {
-  const closeRef = useRef(null);
-  const prevFocusRef = useRef(null);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    prevFocusRef.current =
-      typeof document !== "undefined" ? document.activeElement : null;
-    closeRef.current?.focus?.();
-    const onKey = (e) => {
-      if (e.key === "Escape") onClose?.();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("keydown", onKey);
-      prevFocusRef.current?.focus?.();
-    };
-  }, [isOpen, onClose]);
+  const dialogRef = useAccessibleDialog({ open: isOpen, onDismiss: onClose });
 
   if (!isOpen || typeof document === "undefined") return null;
 
@@ -92,15 +76,17 @@ export default function PDFViewer({ isOpen, onClose, pdfData }) {
   return createPortal(
     <div
       className="fixed inset-0 bg-black/90 backdrop-blur-xs z-[9999] flex flex-col animate-fade-in"
+      ref={dialogRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
-      aria-label={pdfData?.title || "PDF Document viewer"}
+      aria-label={String(pdfData?.title || "").trim() || "PDF Document viewer"}
     >
       {/* Header */}
       <div className="bg-gray-900/95 backdrop-blur border-b border-gray-700 px-4 py-3 flex items-center justify-between shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <button
-            ref={closeRef}
+            data-dialog-initial-focus
             onClick={onClose}
             className="p-1.5 hover:bg-gray-800 rounded-lg transition-colors shrink-0"
             aria-label="Close PDF viewer"
@@ -120,7 +106,9 @@ export default function PDFViewer({ isOpen, onClose, pdfData }) {
         </div>
         <div className="flex items-center gap-2 shrink-0">
           <a
-            href={src || rawUrl}
+            href={src || undefined}
+            aria-disabled={!src}
+            tabIndex={src ? undefined : -1}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium rounded-lg transition-colors"
@@ -130,6 +118,7 @@ export default function PDFViewer({ isOpen, onClose, pdfData }) {
           </a>
           <button
             onClick={handleDownload}
+            disabled={!src}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-gray-700 hover:bg-gray-600 text-white text-xs font-medium rounded-lg transition-colors"
             aria-label="Download PDF"
           >
@@ -146,6 +135,7 @@ export default function PDFViewer({ isOpen, onClose, pdfData }) {
             src={src}
             className="w-full h-full border-0"
             title={pdfData?.title || "PDF"}
+            tabIndex={-1}
             allow="fullscreen"
             sandbox="allow-same-origin allow-popups"
           />

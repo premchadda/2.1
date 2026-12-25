@@ -1,4 +1,5 @@
 import { AttemptRepository } from "./attempt.repository.js";
+import { isAdaptiveAttempt } from "./attemptMode.js";
 import { assertMutableAttempt as assertAttemptOpen } from "./attemptGuards.js";
 import { TestRepository } from "../tests/test.repository.js";
 import { emitDomainEvent } from "../../infrastructure/events/eventBus.js";
@@ -13,9 +14,23 @@ import {
   normalizeScorerOption,
 } from "../../shared/utils/scoreAttempt.js";
 import { getQuestionCorrectOptionIds } from "../questions/questionOptionIdentity.js";
+import {
+  MAX_CUMULATIVE_PAUSE_SECONDS,
+  computeAttemptResumeTiming,
+  computeServerRemainingTime,
+} from "./attemptResumeTiming.js";
 
 const repo = new AttemptRepository();
 const testRepo = new TestRepository();
+
+// PostgreSQL attempts stores whole seconds in time_spent, not time_taken.
+const normalizeTimeSpent = (value) => {
+  const seconds = Number(value);
+  if (!Number.isFinite(seconds) || seconds < 0 || seconds > 2147483647) {
+    throw Object.assign(new Error("Invalid elapsed time"), { statusCode: 400 });
+  }
+  return Math.floor(seconds);
+};
 
 const ATTEMPT_LIMITS = {
   FREE_MAX: 3,
@@ -53,7 +68,20 @@ const resolveTestNegativeMarking = (test) => {
   return undefined;
 };
 
+function assertStandardAttempt(attempt) {
+  if (isAdaptiveAttempt(attempt)) {
+    throw Object.assign(
+      new Error("Adaptive sessions must use the adaptive assessment endpoints"),
+      {
+        statusCode: 409,
+        code: "ADAPTIVE_ATTEMPT",
+      },
+    );
+  }
+}
+
 async function assertMutableAttempt(attempt, { checkLivePause = false } = {}) {
+  assertStandardAttempt(attempt);
   // Canonical closed/expired guard shared with sync replay and the managed
   // sub-router (attemptGuards.js).
   assertAttemptOpen(attempt);
@@ -78,6 +106,53 @@ async function assertMutableAttempt(attempt, { checkLivePause = false } = {}) {
   }
 }
 
+const parseAttemptMetadata = (value) => {
+  if (typeof value === "string") {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return {};
+    }
+  }
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value
+    : {};
+};
+
+// Serializes the legacy managed routes against canonical submit/close writes.
+// The ownership and closed-state checks are performed on the locked row.
+async function withOwnedMutableAttempt(
+  userId,
+  attemptId,
+  mutate,
+  options = {},
+) {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const { rows } = await client.query(
+      `SELECT id, user_id, test_id, status, is_completed, expires_at,
+              answers, marked_for_review, section_times, metadata, paused_at,
+              duration, started_at, start_time, remaining_time_seconds
+         FROM attempts WHERE id = $1 FOR UPDATE`,
+      [attemptId],
+    );
+    const attempt = rows[0];
+    if (!attempt || String(attempt.user_id) !== String(userId)) {
+      throw new Error("Attempt not found");
+    }
+    await assertMutableAttempt(attempt, options);
+    const result = await mutate(attempt, client);
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 export const attemptService = {
   async start(userId, testId) {
     const test = await testRepo.findByIdentifier(testId);
@@ -85,6 +160,7 @@ export const attemptService = {
 
     const existing = await repo.findActiveByUserAndTest(userId, test.id);
     if (existing) {
+      assertStandardAttempt(existing);
       return { attempt: existing, resumed: true };
     }
 
@@ -127,43 +203,95 @@ export const attemptService = {
   },
 
   async saveProgress(userId, attemptId, data) {
-    const attempt = await repo.findById(attemptId);
-    if (!attempt || attempt.userId !== userId)
-      throw new Error("Attempt not found");
-    await assertMutableAttempt(attempt);
+    return withOwnedMutableAttempt(
+      userId,
+      attemptId,
+      async (attempt, client) => {
+        const patch = {
+          answers: data.answers ?? attempt.answers,
+          markedForReview: data.markedForReview ?? attempt.marked_for_review,
+          sectionTimes: data.sectionTimers ?? attempt.section_times,
+        };
+        if (data.timeSpent != null) {
+          patch.timeSpent = normalizeTimeSpent(data.timeSpent);
+        }
+        await repo.update(attemptId, patch, client);
 
-    await repo.update(attemptId, {
-      answers: data.answers || attempt.answers,
-      timeTaken: data.timeSpent ?? attempt.timeTaken,
-      markedForReview: data.markedForReview || attempt.markedForReview,
-      sectionTimes: data.sectionTimers || attempt.sectionTimes,
-    });
-
-    if (data.answers) {
-      await repo.saveAnswers(attemptId, data.answers);
-    }
+        if (data.answers) {
+          // Keep the answer replacement and attempt update atomic. A failed
+          // insert must never leave the saved attempt without its prior answers.
+          await repo.saveAnswers(attemptId, data.answers, client);
+        }
+      },
+    );
   },
 
   async pause(userId, attemptId) {
-    const attempt = await repo.findById(attemptId);
-    if (!attempt || attempt.userId !== userId)
-      throw new Error("Attempt not found");
-    await assertMutableAttempt(attempt, { checkLivePause: true });
-    return repo.update(attemptId, { status: "paused" });
+    return withOwnedMutableAttempt(
+      userId,
+      attemptId,
+      (attempt, client) => {
+        const meta = parseAttemptMetadata(attempt.metadata);
+        const priorPause =
+          Number(meta.cumulativePauseDuration ?? meta.pausedSeconds ?? 0) || 0;
+        if (priorPause >= MAX_CUMULATIVE_PAUSE_SECONDS) {
+          throw Object.assign(
+            new Error("Maximum cumulative pause duration reached"),
+            {
+              statusCode: 400,
+              code: "MAX_PAUSE_LIMIT_EXCEEDED",
+            },
+          );
+        }
+        const now = Date.now();
+        const previousPauseMs =
+          attempt.status === "paused" && attempt.paused_at
+            ? new Date(attempt.paused_at).getTime()
+            : NaN;
+        const pausedAtMs = Number.isFinite(previousPauseMs)
+          ? previousPauseMs
+          : now;
+        const remaining = computeServerRemainingTime(attempt, meta, pausedAtMs);
+        return repo.update(
+          attemptId,
+          {
+            status: "paused",
+            pausedAt: new Date(pausedAtMs).toISOString(),
+            ...(remaining !== null ? { remainingTimeSeconds: remaining } : {}),
+          },
+          client,
+        );
+      },
+      { checkLivePause: true },
+    );
   },
 
   async resume(userId, attemptId) {
-    const attempt = await repo.findById(attemptId);
-    if (!attempt || attempt.userId !== userId)
-      throw new Error("Attempt not found");
-    await assertMutableAttempt(attempt);
-    return repo.update(attemptId, { status: "in_progress" });
+    return withOwnedMutableAttempt(userId, attemptId, (attempt, client) => {
+      const { nextMeta, remainingTime, serverNow } = computeAttemptResumeTiming(
+        attempt,
+        parseAttemptMetadata(attempt.metadata),
+      );
+      return repo.update(
+        attemptId,
+        {
+          status: "in_progress",
+          pausedAt: null,
+          ...(attempt.status === "paused" ? { resumedAt: serverNow } : {}),
+          metadata: nextMeta,
+          ...(remainingTime !== null
+            ? { remainingTimeSeconds: remainingTime }
+            : {}),
+        },
+        client,
+      );
+    });
   },
 
   async submit(userId, testId, data) {
     const {
       answers = [],
-      timeSpent = 0,
+      timeSpent,
       attemptId,
       markedForReview,
       sectionTimers,
@@ -343,7 +471,9 @@ export const attemptService = {
       wrong,
       unattempted,
       accuracy: Number(accuracy.toFixed(1)),
-      timeTaken: Number(timeSpent),
+      ...(timeSpent != null
+        ? { timeSpent: normalizeTimeSpent(timeSpent) }
+        : {}),
       markedForReview,
       sectionTimers,
       status: "completed",
@@ -359,7 +489,8 @@ export const attemptService = {
 
       if (attemptId) {
         const locked = await client.query(
-          `SELECT id, user_id, status, is_completed, expires_at
+          `SELECT id, user_id, test_id, status, is_completed, expires_at,
+                  time_spent, total_time_spent, metadata
            FROM attempts
            WHERE id = $1
            FOR UPDATE`,
@@ -379,9 +510,23 @@ export const attemptService = {
               { statusCode: 403 },
             );
           }
+          if (String(existing.test_id) !== String(test.id)) {
+            throw Object.assign(new Error("Attempt belongs to another test"), {
+              statusCode: 409,
+              code: "ATTEMPT_TEST_MISMATCH",
+            });
+          }
+          assertStandardAttempt(existing);
           assertAttemptOpen(existing, {
             message: "Attempt is already closed or submitted",
           });
+          if (timeSpent == null) {
+            // The completion request can omit a clock value; keep the already
+            // recorded duration rather than overwriting it with a new zero.
+            const storedTime = existing.time_spent ?? existing.total_time_spent;
+            if (storedTime != null)
+              attemptData.timeSpent = normalizeTimeSpent(storedTime);
+          }
         }
         attempt = await repo.update(attemptId, attemptData, client);
       } else {
@@ -451,7 +596,10 @@ export const attemptService = {
         await repo.saveSectionScores(attempt.id, sectionScores, client);
       }
 
-      // Persist to results table for analytics, leaderboards, and certificates
+      // Persist to results table for analytics, leaderboards, and certificates.
+      // A caught PostgreSQL error would otherwise abort the outer transaction;
+      // isolate this optional legacy projection with a savepoint.
+      await client.query("SAVEPOINT attempt_result_projection");
       try {
         const percentage =
           totalMarks > 0 ? Number(((score / totalMarks) * 100).toFixed(2)) : 0;
@@ -469,15 +617,17 @@ export const attemptService = {
             score,
             totalMarks,
             percentage,
-            Number(timeSpent) || 0,
+            attemptData.timeSpent ?? 0,
           ],
         );
       } catch (resultsErr) {
+        await client.query("ROLLBACK TO SAVEPOINT attempt_result_projection");
         logger.warn(
           "[attempt.service] Failed to persist to results table:",
           resultsErr.message,
         );
       }
+      await client.query("RELEASE SAVEPOINT attempt_result_projection");
 
       await client.query("COMMIT");
     } catch (err) {
@@ -559,6 +709,7 @@ export const attemptService = {
     if (!attempt) throw new Error("Attempt not found");
     if (attempt.userId !== requestingUserId) throw new Error("Unauthorized");
 
+    assertStandardAttempt(attempt);
     const questions = await testRepo.getQuestions(attempt.testId);
     const answers = await repo.getAnswers(attemptId);
     const sectionScores = await repo.getSectionScores(attemptId);
@@ -578,6 +729,7 @@ export const attemptService = {
     const attempt = await repo.findById(attemptId);
     if (!attempt) throw new Error("Attempt not found");
 
+    assertStandardAttempt(attempt);
     const { isValidAttemptTransition } =
       await import("../../constants/lifecycle.constants.js");
     const currentState = attempt.status || "created";
@@ -629,6 +781,7 @@ export const attemptService = {
         throw new Error("Not authorized to reattempt this attempt");
       }
 
+      assertStandardAttempt(parent);
       if (parent.is_completed !== true && parent.status !== "completed") {
         throw new Error(
           "Cannot reattempt an in-progress attempt. Please complete the attempt first.",

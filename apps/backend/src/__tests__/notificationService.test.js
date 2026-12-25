@@ -3,6 +3,10 @@ import { jest, describe, it, expect, beforeEach } from "@jest/globals";
 const mockInsertOne = jest.fn();
 const mockFindById = jest.fn();
 const mockPoolQuery = jest.fn();
+const mockServiceQuery = jest.fn();
+jest.unstable_mockModule("../../config/database-replicas.js", () => ({
+  getServicePool: () => ({ query: (...args) => mockServiceQuery(...args) }),
+}));
 
 jest.unstable_mockModule(
   "../infrastructure/database/postgres-helpers.js",
@@ -233,38 +237,261 @@ describe("NotificationService", () => {
   });
 
   describe("sendScheduledReminders", () => {
-    it("returns 0 reminders when no users are inactive", async () => {
-      mockPoolQuery.mockResolvedValueOnce({ rows: [] });
-      const res = await notificationService.sendScheduledReminders({
-        inactivityHours: 48,
-      });
-      expect(res.remindersSent).toBe(0);
-    });
-
-    it("dispatches reminder for inactive users past cutoff interval", async () => {
-      mockPoolQuery.mockResolvedValueOnce({
+    it("returns zero when no users qualify", async () => {
+      mockServiceQuery.mockResolvedValueOnce({ rows: [{ policy: {} }] });
+      mockServiceQuery.mockResolvedValueOnce({
         rows: [
           {
-            id: 201,
-            email: "inactive@test.com",
-            name: "Sleepy",
-            is_active: true,
+            scanned: 0,
+            next_cursor: null,
+            reminders_sent: 0,
+            emails_queued: 0,
           },
         ],
       });
-      mockInsertOne.mockResolvedValueOnce({ id: 401 });
-
       const res = await notificationService.sendScheduledReminders({
-        inactivityHours: 24,
+        inactivityHours: 48,
       });
-      expect(res.remindersSent).toBe(1);
-      expect(mockInsertOne).toHaveBeenCalledWith(
-        "notifications",
-        expect.objectContaining({
-          userId: 201,
-          type: "reminder",
-        }),
+      expect(res).toEqual({ remindersSent: 0, emailsQueued: 0 });
+      expect(mockServiceQuery.mock.calls[1][1][2]).toBe(48);
+    });
+
+    it("atomically pages 451 eligible recipients, with durable markers and no direct email fanout", async () => {
+      const claimed = new Set();
+      const notified = [];
+      const pending = [];
+      const allUsers = Array.from({ length: 455 }, (_, index) => ({
+        id: index + 1,
+        active: index !== 2,
+        deleted: index === 3,
+        optedOut: index === 4,
+        hasRecentActivity: index === 5,
+        emailOptedOut: index % 4 === 0,
+        recentNotification: index % 5 === 0,
+      }));
+      let failedSecondPage = false;
+      let injectFailure = true;
+      mockServiceQuery.mockImplementation(async (sql, params) => {
+        if (sql.includes("SELECT COALESCE(site_config")) {
+          return { rows: [{ policy: { notificationFrequency: "daily" } }] };
+        }
+        expect(sql).toContain("u.is_active = true");
+        expect(sql).toContain("COALESCE(u.is_deleted, false) = false");
+        expect(sql).toContain("p.test_reminders");
+        expect(sql).toContain("p.email_notifications");
+        expect(sql).toContain("NOT EXISTS");
+        expect(sql).toContain("INSERT INTO outbox_events");
+        expect(sql).toContain("ON CONFLICT (id) DO NOTHING");
+        expect(sql).toContain("FROM marked");
+        expect(sql).toContain("INSERT INTO notifications");
+        const [cursor, pageSize, hours, slot, sendEmail, days] = params;
+        expect(pageSize).toBe(200);
+        expect(hours).toBe(24);
+        expect(days).toBe(1);
+        if (cursor > 0 && !failedSecondPage && injectFailure) {
+          failedSecondPage = true;
+          throw new Error("transient DB error");
+        }
+        const page = allUsers
+          .filter(
+            (user) =>
+              user.id > cursor &&
+              user.active &&
+              !user.deleted &&
+              !user.optedOut &&
+              !user.hasRecentActivity,
+          )
+          .slice(0, pageSize);
+        let added = 0;
+        let emails = 0;
+        for (const user of page) {
+          const key = `${slot}:${user.id}`;
+          if (claimed.has(key)) continue;
+          claimed.add(key);
+          added++;
+          notified.push(user.id);
+          if (sendEmail && !user.emailOptedOut && !user.recentNotification) {
+            emails++;
+            pending.push(user.id);
+          }
+        }
+        return {
+          rows: [
+            {
+              scanned: page.length,
+              next_cursor: page.at(-1)?.id ?? null,
+              reminders_sent: added,
+              emails_queued: emails,
+            },
+          ],
+        };
+      });
+      const scheduledAt = Date.now();
+      await expect(
+        notificationService.sendScheduledReminders({ scheduledAt }),
+      ).rejects.toThrow("transient DB error");
+      expect(notified).toHaveLength(200);
+
+      injectFailure = false;
+      const result = await notificationService.sendScheduledReminders({
+        scheduledAt,
+      });
+      const eligible = allUsers.filter(
+        (user) =>
+          user.active &&
+          !user.deleted &&
+          !user.optedOut &&
+          !user.hasRecentActivity,
       );
+      expect(notified).toEqual(eligible.map((user) => user.id));
+      expect(pending).toEqual(
+        eligible
+          .filter((user) => !user.emailOptedOut && !user.recentNotification)
+          .map((user) => user.id),
+      );
+      expect(result.remindersSent).toBe(251);
+      expect(mockInsertOne).not.toHaveBeenCalled();
+      expect(mockFindById).not.toHaveBeenCalled();
+      expect(mockSendNotificationEmail).not.toHaveBeenCalled();
+      // First run 3 calls (policy + 2 pages), retry 4 calls (policy + 3 pages).
+      expect(mockServiceQuery).toHaveBeenCalledTimes(7);
+      expect(
+        await notificationService.sendScheduledReminders({ scheduledAt }),
+      ).toEqual({ remindersSent: 0, emailsQueued: 0 });
+      expect(notified).toHaveLength(451);
+    });
+
+    it("queues no email when policy is disabled and skips an old repeat window", async () => {
+      mockServiceQuery.mockResolvedValueOnce({
+        rows: [
+          { policy: { emailOnRegistration: false, emailOnPayment: false } },
+        ],
+      });
+      mockServiceQuery.mockResolvedValueOnce({
+        rows: [
+          { scanned: 1, next_cursor: 201, reminders_sent: 1, emails_queued: 0 },
+        ],
+      });
+      expect(await notificationService.sendScheduledReminders()).toEqual({
+        remindersSent: 1,
+        emailsQueued: 0,
+      });
+      expect(mockServiceQuery.mock.calls[1][1][4]).toBe(false);
+      expect(
+        await notificationService.sendScheduledReminders({
+          scheduledAt: Date.now() - 7 * 3600000,
+        }),
+      ).toMatchObject({ skipped: "stale_window" });
+      expect(mockServiceQuery).toHaveBeenCalledTimes(2);
+    });
+
+    it("delivers only the claimed current recipient and acknowledges sent state", async () => {
+      const payload = {
+        userId: 42,
+        notificationUuid: "432e1b2d-a03c-4d9f-a1f7-b5ace2e4e771",
+      };
+      mockServiceQuery
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              id: 502,
+              email: "receiver@example.invalid",
+              title: "T",
+              message: "M",
+            },
+          ],
+        })
+        .mockResolvedValueOnce({ rowCount: 1 });
+      await expect(
+        notificationService.handleNotificationJob(
+          "notifications.scheduled-reminder-email",
+          payload,
+        ),
+      ).resolves.toEqual({ success: true });
+      expect(mockSendNotificationEmail).toHaveBeenCalledWith(
+        "receiver@example.invalid",
+        "T",
+        "M",
+        null,
+        { direct: true },
+      );
+      const [claimSql, claimParams] = mockServiceQuery.mock.calls[0];
+      expect(claimSql).toContain(
+        "n.public_id_uuid = $1::uuid AND n.user_id = $2::int",
+      );
+      expect(claimSql).toContain("p.email_notifications");
+      expect(claimParams.slice(0, 2)).toEqual([
+        payload.notificationUuid,
+        payload.userId,
+      ]);
+      expect(mockServiceQuery.mock.calls[1][0]).toContain("array_append");
+      expect(mockServiceQuery.mock.calls[1][1]).toEqual([
+        502,
+        42,
+        claimParams[3],
+      ]);
+
+      mockServiceQuery
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [] });
+      expect(
+        await notificationService.handleNotificationJob(
+          "notifications.scheduled-reminder-email",
+          payload,
+        ),
+      ).toEqual({ skipped: true });
+      expect(mockSendNotificationEmail).toHaveBeenCalledTimes(1);
+    });
+
+    it("releases only its own claim and retries an acknowledged email failure", async () => {
+      const payload = {
+        userId: 42,
+        notificationUuid: "432e1b2d-a03c-4d9f-a1f7-b5ace2e4e771",
+      };
+      mockServiceQuery
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              id: 502,
+              email: "receiver@example.invalid",
+              title: "T",
+              message: "M",
+            },
+          ],
+        })
+        .mockResolvedValueOnce({ rowCount: 1 });
+      mockSendNotificationEmail.mockResolvedValueOnce({ success: false });
+      await expect(
+        notificationService.handleNotificationJob(
+          "notifications.scheduled-reminder-email",
+          payload,
+        ),
+      ).rejects.toThrow("Scheduled reminder email delivery failed");
+      expect(mockServiceQuery.mock.calls[1][0]).toContain(
+        "metadata->>'scheduledEmailClaim' = $3",
+      );
+      expect(mockServiceQuery.mock.calls[1][1]).toEqual([
+        502,
+        42,
+        mockServiceQuery.mock.calls[0][1][3],
+      ]);
+    });
+
+    it("does not send when another lease is active", async () => {
+      const payload = {
+        userId: 42,
+        notificationUuid: "432e1b2d-a03c-4d9f-a1f7-b5ace2e4e771",
+      };
+      mockServiceQuery
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [{ "?column?": 1 }] });
+      await expect(
+        notificationService.handleNotificationJob(
+          "notifications.scheduled-reminder-email",
+          payload,
+        ),
+      ).rejects.toThrow("already in progress");
+      expect(mockSendNotificationEmail).not.toHaveBeenCalled();
     });
   });
 });

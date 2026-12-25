@@ -71,7 +71,27 @@ describe("attemptService", () => {
   beforeEach(() => {
     jest.resetAllMocks();
     mockPool.connect.mockResolvedValue(mockPoolClient);
-    mockPoolClient.query.mockResolvedValue({ rows: [] });
+    mockPoolClient.query.mockImplementation(async (sql, values) => {
+      if (/FROM attempts WHERE id = \$1 FOR UPDATE/.test(sql)) {
+        const row = await mockAttemptRepo.findById(values[0]);
+        return {
+          rows: row
+            ? [
+                {
+                  ...row,
+                  user_id: row.userId,
+                  test_id: row.testId,
+                  is_completed: row.isCompleted,
+                  expires_at: row.expiresAt,
+                  marked_for_review: row.markedForReview,
+                  section_times: row.sectionTimes,
+                },
+              ]
+            : [],
+        };
+      }
+      return { rows: [] };
+    });
     mockPool.query.mockResolvedValue({ rows: [] });
   });
 
@@ -164,12 +184,37 @@ describe("attemptService", () => {
       expect(mockAttemptRepo.update).toHaveBeenCalledWith(
         50,
         expect.objectContaining({
-          timeTaken: 120,
+          timeSpent: 120,
         }),
+        mockPoolClient,
       );
-      expect(mockAttemptRepo.saveAnswers).toHaveBeenCalledWith(50, [
-        { questionId: 101, selectedOption: 1 },
-      ]);
+      expect(mockAttemptRepo.saveAnswers).toHaveBeenCalledWith(
+        50,
+        [{ questionId: 101, selectedOption: 1 }],
+        mockPoolClient,
+      );
+      expect(mockPoolClient.query).toHaveBeenCalledWith("BEGIN");
+      expect(mockPoolClient.query).toHaveBeenCalledWith("COMMIT");
+    });
+
+    it("does not overwrite elapsed time when omitted, and rolls back failed answer writes", async () => {
+      mockAttemptRepo.findById.mockResolvedValue({
+        id: 50,
+        userId: 1,
+        status: "in_progress",
+        answers: [],
+      });
+      mockAttemptRepo.saveAnswers.mockRejectedValueOnce(
+        new Error("insert failed"),
+      );
+      await expect(
+        attemptService.saveProgress(1, 50, { answers: [] }),
+      ).rejects.toThrow("insert failed");
+      const patch = mockAttemptRepo.update.mock.calls[0][1];
+      expect(patch).not.toHaveProperty("timeSpent");
+      expect(patch).not.toHaveProperty("timeTaken");
+      expect(mockPoolClient.query).toHaveBeenCalledWith("ROLLBACK");
+      expect(mockPoolClient.query).not.toHaveBeenCalledWith("COMMIT");
     });
 
     it("saveProgress throws if unauthorized user", async () => {
@@ -182,17 +227,28 @@ describe("attemptService", () => {
     it("pause updates status to paused", async () => {
       mockAttemptRepo.findById.mockResolvedValue({ id: 50, userId: 1 });
       await attemptService.pause(1, 50);
-      expect(mockAttemptRepo.update).toHaveBeenCalledWith(50, {
-        status: "paused",
-      });
+      expect(mockAttemptRepo.update).toHaveBeenCalledWith(
+        50,
+        expect.objectContaining({
+          status: "paused",
+          pausedAt: expect.any(String),
+        }),
+        mockPoolClient,
+      );
     });
 
     it("resume updates status to in_progress", async () => {
       mockAttemptRepo.findById.mockResolvedValue({ id: 50, userId: 1 });
       await attemptService.resume(1, 50);
-      expect(mockAttemptRepo.update).toHaveBeenCalledWith(50, {
-        status: "in_progress",
-      });
+      expect(mockAttemptRepo.update).toHaveBeenCalledWith(
+        50,
+        expect.objectContaining({
+          status: "in_progress",
+          pausedAt: null,
+          metadata: expect.objectContaining({ pausedSeconds: 0 }),
+        }),
+        mockPoolClient,
+      );
     });
 
     describe("closed-attempt guard (managed sub-router contract)", () => {
@@ -308,7 +364,7 @@ describe("attemptService", () => {
           wrong: 1,
           unattempted: 0,
           accuracy: 50.0,
-          timeTaken: 180,
+          timeSpent: 180,
           status: "completed",
           isCompleted: true,
         }),
@@ -467,6 +523,21 @@ describe("attemptService", () => {
       expect(res.questions).toHaveLength(1);
       expect(res.answers).toHaveLength(1);
       expect(res.sectionScores.Quantitative.score).toBe(2);
+    });
+
+    it("rejects adaptive results before fetching the standard bank or answers", async () => {
+      mockAttemptRepo.findById.mockResolvedValue({
+        id: 777,
+        userId: 1,
+        testId: 10,
+        metadata: { adaptiveSession: true },
+      });
+      await expect(attemptService.getResult(777, 1)).rejects.toMatchObject({
+        statusCode: 409,
+        code: "ADAPTIVE_ATTEMPT",
+      });
+      expect(mockTestRepo.getQuestions).not.toHaveBeenCalled();
+      expect(mockAttemptRepo.getAnswers).not.toHaveBeenCalled();
     });
 
     it("throws unauthorized if attempting to view another user's result", async () => {

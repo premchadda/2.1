@@ -547,20 +547,29 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
     "rejects an incomplete test in %s before updating the batch",
     async (path, body) => {
       const base = await startTestApp();
-      mockPoolQuery
-        .mockResolvedValueOnce({
-          rows: [51, 52].map((id) => ({
-            id,
-            duration: 30,
-            total_marks: 2,
-            total_questions: 1,
-          })),
-        })
-        .mockResolvedValueOnce({ rows: [{ c: 1 }] })
-        .mockResolvedValueOnce({
-          rows: [{ id: 1, options: ["A", "B"], correct_option: 0 }],
-        })
-        .mockResolvedValueOnce({ rows: [{ c: 0 }] });
+      // Match the actual query rather than a shared one-shot mock queue:
+      // background schema checks must not consume publication fixtures.
+      mockPoolQuery.mockImplementation(async (sql, params) => {
+        if (String(sql).includes("SELECT * FROM tests WHERE id = ANY")) {
+          return {
+            rows: [51, 52].map((id) => ({
+              id,
+              duration: 30,
+              total_marks: 2,
+              total_questions: 1,
+            })),
+          };
+        }
+        if (String(sql).includes("SELECT COUNT(*)::int as c FROM questions")) {
+          return { rows: [{ c: params[0] === 51 ? 1 : 0 }] };
+        }
+        if (String(sql).includes("q.correct_option")) {
+          return {
+            rows: [{ id: 1, options: ["A", "B"], correct_option: 0 }],
+          };
+        }
+        return { rows: [], rowCount: 0 };
+      });
 
       const response = await fetch(`${base}/api/admin/tests${path}`, {
         method: "POST",
@@ -577,6 +586,63 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
       ).toBe(false);
     },
   );
+
+  it.each([
+    ["/bulk-publish", { testIds: [51, 52], active: true }],
+    ["/bulk-status", { ids: [51, 52], status: "published" }],
+  ])(
+    "rejects an absent or deleted requested test in %s without a partial update",
+    async (path, body) => {
+      const base = await startTestApp();
+      mockPoolQuery.mockImplementation(async (sql) => {
+        if (String(sql).includes("SELECT * FROM tests WHERE id = ANY")) {
+          expect(sql).toContain("is_deleted IS NOT TRUE");
+          return {
+            rows: [
+              { id: 51, duration: 30, total_marks: 2, total_questions: 1 },
+            ],
+          };
+        }
+        if (String(sql).includes("SELECT COUNT(*)::int as c FROM questions"))
+          return { rows: [{ c: 1 }] };
+        if (String(sql).includes("q.correct_option"))
+          return { rows: [{ id: 1, options: ["A", "B"], correct_option: 0 }] };
+        return { rows: [], rowCount: 0 };
+      });
+      const response = await fetch(`${base}/api/admin/tests${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({
+        code: "VALIDATION_FAILED",
+        errors: [{ testId: 52, errors: [{ field: "testId" }] }],
+      });
+      expect(
+        mockPoolQuery.mock.calls.some(([sql]) => /UPDATE tests SET/.test(sql)),
+      ).toBe(false);
+    },
+  );
+
+  it("rejects malformed bulk IDs and unknown status without updating tests", async () => {
+    const base = await startTestApp();
+    for (const body of [
+      { ids: [51, true], status: "published" },
+      { ids: [51, "1e3"], status: "published" },
+      { ids: [51], status: "typo" },
+    ]) {
+      const response = await fetch(`${base}/api/admin/tests/bulk-status`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      expect(response.status).toBe(400);
+    }
+    expect(
+      mockPoolQuery.mock.calls.some(([sql]) => /UPDATE tests SET/.test(sql)),
+    ).toBe(false);
+  });
 
   it("publishes a ready test using the validated placement count", async () => {
     const base = await startTestApp();

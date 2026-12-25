@@ -1,3 +1,4 @@
+import { getActiveManagedDialog } from "@trstprep/shared-hooks/useAccessibleDialog.js";
 import { useState, useEffect, useRef } from "react";
 import { Link, useLocation } from "react-router-dom";
 import {
@@ -42,7 +43,18 @@ function Navbar({ onMenuClick, isLeftNavMode, onNavModeToggle }) {
   // Global hotkey: Cmd/Ctrl+K opens search
   useEffect(() => {
     const handleKeyDown = (e) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "k") {
+      if (
+        e.defaultPrevented ||
+        e.isComposing ||
+        e.repeat ||
+        getActiveManagedDialog(document)
+      )
+        return;
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        !e.altKey &&
+        e.key.toLowerCase() === "k"
+      ) {
         e.preventDefault();
         setIsSearchOpen(true);
       }
@@ -70,6 +82,7 @@ function Navbar({ onMenuClick, isLeftNavMode, onNavModeToggle }) {
     };
 
     const handleKeyDown = (e) => {
+      if (e.defaultPrevented || getActiveManagedDialog(document)) return;
       if (e.key === "Escape") {
         setIsMoreOpen(false);
       }

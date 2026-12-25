@@ -44,6 +44,21 @@ describe("queue outbox fallback (#93)", () => {
     expect(mockPoolQuery).not.toHaveBeenCalled();
   });
 
+  it("does not create a second spool row for a claimed outbox replay", async () => {
+    expect(
+      await addJob(
+        "analytics",
+        "analytics.test-started",
+        {
+          name: "test_started",
+          payload: { userId: 1, testId: 2, attemptId: 3 },
+        },
+        { jobId: "outbox-1", outboxReplay: true },
+      ),
+    ).toBeNull();
+    expect(mockPoolQuery).not.toHaveBeenCalled();
+  });
+
   it("spools a domain-event envelope as a replayable outbox row", async () => {
     mockPoolQuery.mockResolvedValue({ rows: [] });
 

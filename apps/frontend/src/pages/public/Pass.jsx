@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useEffect } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
@@ -1181,7 +1182,11 @@ function Pass() {
       {planModalOpen &&
         typeof document !== "undefined" &&
         createPortal(
-          <div className="fixed inset-0 z-[99999] flex items-center justify-center p-2.5 sm:p-4 md:p-6 bg-black/75 backdrop-blur-md animate-fade-in">
+          <DialogSurface
+            label="Choose Your Plan"
+            onDismiss={() => setPlanModalOpen(false)}
+            className="fixed inset-0 z-[99999] flex items-center justify-center p-2.5 sm:p-4 md:p-6 bg-black/75 backdrop-blur-md animate-fade-in"
+          >
             <div className="bg-white dark:bg-gray-900 w-full max-w-4xl rounded-2xl sm:rounded-3xl shadow-2xl border border-gray-200 dark:border-gray-800 overflow-hidden flex flex-col max-h-[94vh] max-h-[94dvh] animate-scale-up">
               {/* Modal Top Header */}
               <div className="px-4 py-3 sm:px-6 sm:py-4 bg-gradient-to-r from-purple-600 via-indigo-600 to-purple-700 text-white flex items-center justify-between">
@@ -1209,6 +1214,7 @@ function Pass() {
                 <button
                   onClick={() => setPlanModalOpen(false)}
                   className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center transition-colors text-white flex-shrink-0"
+                  aria-label="Close plan selector"
                   title="Close"
                 >
                   <X className="w-4 h-4 sm:w-5 sm:h-5" />
@@ -1560,7 +1566,7 @@ function Pass() {
                 </div>
               </div>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
     </div>

@@ -70,6 +70,36 @@ describe("Attempt analytics eligibility (#76)", () => {
     expect(mockPoolConnect).not.toHaveBeenCalled();
   });
 
+  it.each([
+    null,
+    { id: 7, userId: 99, testId: 2, status: "completed" },
+    { id: 7, userId: 1, testId: 99, status: "completed" },
+    { id: 8, userId: 1, testId: 2, status: "completed" },
+  ])(
+    "refuses missing or mismatched explicit historical attempt IDs",
+    async (record) => {
+      mockFindById.mockResolvedValueOnce(record);
+      const result = await processTestSubmissionAnalytics({
+        userId: 1,
+        testId: 2,
+        attemptId: 7,
+      });
+      expect(result).toEqual({ processed: false, reason: "attempt_not_found" });
+      expect(mockFind).not.toHaveBeenCalled();
+      expect(mockPoolConnect).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not choose an arbitrary historical attempt when event identity is missing", async () => {
+    mockFind.mockResolvedValueOnce(
+      [7, 8].map((id) => ({ id, userId: 1, testId: 2, status: "completed" })),
+    );
+    expect(
+      await processTestSubmissionAnalytics({ userId: 1, testId: 2 }),
+    ).toEqual({ processed: false, reason: "attempt_not_found" });
+    expect(mockPoolConnect).not.toHaveBeenCalled();
+  });
+
   it("refuses a revoked attempt that still carries is_completed", async () => {
     mockFindById.mockResolvedValueOnce({
       id: 6,

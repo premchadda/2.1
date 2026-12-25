@@ -274,3 +274,23 @@ node apps/backend/src/infrastructure/database/seeders/index.js
 - Data-mutating scripts (`fix-*`, `backfill-*`, `reconcile-*`,
   `clean-stale-paused-attempts.js`) are one-shot tools — review before
   running, prefer dry-run variants where available.
+
+## Phase-14 generated-content release audit
+
+The ordinary backend test suite uses a deterministic synthetic corpus built
+through the actual extractor and combiner. This proves the pipeline shape,
+counts, recruitment-year/taxonomy mapping, delimiter handling and shared
+explanation styles without including privately held or generated exam data.
+It does **not** certify the actual exam content.
+
+Before publishing Phase-14 material, run the same acceptance audit on all
+eight real JSON bundles and their README (no database access is needed):
+
+```bash
+TRSTPREP_PHASE14_CONTENT_DIR="$PWD/content-pipeline/output-json/phase-14-tests" \
+  pnpm --filter trstprep-backend run test --runInBand m3.phase14Content.acceptance
+```
+
+An explicitly selected missing/incomplete directory fails the audit. Keep the
+real corpus out of the repository and do not publish it from a synthetic-only
+pass. Use the same directory override with `scripts/phase14-combine.cjs`.

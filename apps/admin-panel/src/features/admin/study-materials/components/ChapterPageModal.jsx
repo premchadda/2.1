@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import React, { useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -57,9 +58,11 @@ export default function ChapterPageModal({
 
   return createPortal(
     <>
-      <div
+      <DialogSurface
+        labelledBy="admin-dialog-108-title"
+        onDismiss={closeChapterView}
+        closeOnBackdrop
         className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[9999] p-4 animate-fade-in"
-        onClick={closeChapterView}
       >
         <div
           className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl w-full max-w-6xl max-h-[92vh] overflow-hidden flex flex-col"
@@ -70,7 +73,10 @@ export default function ChapterPageModal({
               <p className="text-xs uppercase tracking-wider text-gray-500 dark:text-gray-400 font-semibold">
                 {chapterView.subject?.name || "Subject"}
               </p>
-              <h3 className="text-xl font-bold text-gray-900 dark:text-white mt-1 flex items-center gap-2">
+              <h3
+                id="admin-dialog-108-title"
+                className="text-xl font-bold text-gray-900 dark:text-white mt-1 flex items-center gap-2"
+              >
                 <span>{getLevelEmoji("chapters")}</span>
                 <span>
                   {chapterView.chapter?.title ||
@@ -88,6 +94,7 @@ export default function ChapterPageModal({
               </p>
             </div>
             <button
+              type="button"
               onClick={closeChapterView}
               className="p-2 rounded-lg text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300 dark:text-gray-300 hover:bg-white dark:bg-gray-800 border border-transparent hover:border-gray-200 dark:border-gray-700 transition"
               aria-label="Close chapter page"
@@ -513,7 +520,7 @@ export default function ChapterPageModal({
             </section>
           </div>
         </div>
-      </div>
+      </DialogSurface>
 
       <VideoPlayer
         isOpen={Boolean(previewVideo)}

@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import path from "path";
+import jwt from "jsonwebtoken";
 import { secretsEqual } from "./origin.middleware.js";
 import { dbHelpers } from "../infrastructure/database/postgres-helpers.js";
 import {
@@ -465,15 +466,57 @@ async function getOrCreateCsrfToken(authToken) {
   }
 }
 
+// Match protect(): an explicit Bearer credential wins; otherwise use the
+// session cookie. If protect already ran, use its verified credential.
+const extractAccessToken = (req) => {
+  if (req.authVerified === true && req.user && req.authToken) {
+    return req.authToken;
+  }
+  const header = req.headers?.authorization;
+  const bearer =
+    typeof header === "string" && header.startsWith("Bearer")
+      ? header.split(" ")[1]
+      : null;
+  return bearer || req.cookies?.token;
+};
+
+const isIdentityClaim = (value) =>
+  (typeof value === "string" && value.trim().length > 0) ||
+  (typeof value === "number" && Number.isSafeInteger(value));
+
+// This is an allocation gate, not authentication. Many public routers run
+// CSRF before protect(); arbitrary input must never trigger storage reads or
+// writes. Verify the credential locally, without another session/user DB
+// lookup or marking the request authenticated. protect/optionalAuth still
+// enforce revocation, ownership, expiry and account state downstream.
+const hasSignedAccessIdentity = (req, token) => {
+  if (typeof token !== "string" || !token) return false;
+  if (req.authVerified === true && req.user && req.authToken === token) {
+    return true;
+  }
+  try {
+    const decoded = jwt.verify(token, process.env.JWT_SECRET, {
+      algorithms: ["HS256"],
+    });
+    return (
+      (decoded.type == null ||
+        ["session", "web", "phone"].includes(decoded.type)) &&
+      isIdentityClaim(decoded.id) &&
+      isIdentityClaim(decoded.sessionId)
+    );
+  } catch {
+    return false;
+  }
+};
+
 export const validateCsrfToken = async (req, res, next) => {
-  const authToken =
-    req.headers.authorization?.replace("Bearer ", "") || req.cookies?.token;
+  const authToken = extractAccessToken(req);
 
   // For GET/HEAD/OPTIONS: ensure a CSRF token exists so the client can
   // include it on subsequent mutation requests. This solves the "first
   // mutation fails because no token was ever set" bootstrapping problem.
   if (["GET", "HEAD", "OPTIONS"].includes(req.method)) {
-    if (authToken) {
+    if (hasSignedAccessIdentity(req, authToken)) {
       const existingToken = await getOrCreateCsrfToken(authToken);
       if (existingToken) {
         res.set("X-CSRF-Token", existingToken);
@@ -519,9 +562,19 @@ export const validateCsrfToken = async (req, res, next) => {
 
   const csrfToken = extractCsrfToken(req);
 
-  if (!authToken) {
-    // No auth token, skip CSRF (unauthenticated request)
+  if (!authToken && !req.headers?.authorization && !req.cookies?.token) {
+    // No credentials, let the downstream route decide if anonymous is allowed.
     return next();
+  }
+
+  // Invalid credentials must not turn into a CSRF recovery token (or reach
+  // a mutation as an anonymous request). A genuine session with missing or
+  // mismatched CSRF still gets the existing 403 recovery handshake below.
+  if (!hasSignedAccessIdentity(req, authToken)) {
+    return res.status(401).json({
+      success: false,
+      message: "Not authorized, invalid access token",
+    });
   }
 
   const storedToken = await getCsrfToken(authToken);

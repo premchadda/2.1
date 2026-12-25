@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import PropTypes from "prop-types";
@@ -88,15 +89,6 @@ export default function PassagesModal({
     return () => clearTimeout(timer);
   }, [isOpen, loadPassages]);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKey = (e) => {
-      if (e.key === "Escape") onClose?.();
-    };
-    document.addEventListener("keydown", handleKey);
-    return () => document.removeEventListener("keydown", handleKey);
-  }, [isOpen, onClose]);
-
   if (!isOpen) return null;
 
   const openCreate = () => {
@@ -129,6 +121,7 @@ export default function PassagesModal({
 
   const handleSave = async (e) => {
     e.preventDefault();
+    if (saving) return;
     if (!formData.content.trim()) {
       toast.error("Passage content is required");
       return;
@@ -232,18 +225,16 @@ export default function PassagesModal({
     : 0;
 
   return createPortal(
-    <div
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose?.();
-      }}
+    <DialogSurface
+      labelledBy="passages-modal-title"
+      onDismiss={onClose}
+      dismissDisabled={saving}
+      aria-busy={saving}
+      closeOnBackdrop
+
       className="fixed inset-0 z-[9995] bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-fade-in"
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="passages-modal-title"
-        className="bg-white dark:bg-gray-900 rounded-2xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl border border-gray-200 dark:border-gray-700"
-      >
+      <div className="bg-white dark:bg-gray-900 rounded-2xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl border border-gray-200 dark:border-gray-700">
         <div className="px-5 py-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between bg-gray-50 dark:bg-gray-800/80 shrink-0">
           <div className="flex items-center gap-2.5">
             <BookOpen className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
@@ -272,8 +263,11 @@ export default function PassagesModal({
               </button>
             )}
             <button
+              disabled={saving}
               type="button"
-              onClick={onClose}
+              onClick={(event) => {
+                if (!saving) onClose(event);
+              }}
               aria-label="Close passages modal"
               className="p-2 rounded-xl hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-500 dark:text-gray-400 cursor-pointer"
             >
@@ -617,10 +611,14 @@ export default function PassagesModal({
                         <div className="flex items-center gap-1.5 shrink-0">
                           {onSelectPassage && (
                             <button
+                              disabled={saving}
                               type="button"
-                              onClick={() => {
-                                onSelectPassage(pid);
-                                onClose?.();
+                              onClick={(event) => {
+                                if (!saving)
+                                  (() => {
+                                    onSelectPassage(pid);
+                                    onClose?.();
+                                  })(event);
                               }}
                               className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
                             >
@@ -653,7 +651,7 @@ export default function PassagesModal({
           )}
         </div>
       </div>
-    </div>,
+    </DialogSurface>,
     document.body,
   );
 }

@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
@@ -2374,13 +2375,20 @@ export default function CategoriesManager() {
       {showForm &&
         typeof document !== "undefined" &&
         createPortal(
-          <div className="fixed inset-0 z-[9999] overflow-y-auto bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fade-in">
+          <DialogSurface
+            labelledBy="admin-dialog-88-title"
+            onDismiss={resetForm}
+            className="fixed inset-0 z-[9999] overflow-y-auto bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fade-in"
+          >
             <div className="bg-white dark:bg-gray-800 rounded-t-2xl sm:rounded-2xl w-full max-w-lg max-h-[92vh] sm:max-h-[88vh] flex flex-col shadow-2xl border border-gray-200 dark:border-gray-700 overflow-hidden">
               {/* Modal Header */}
               <div className="p-4 sm:p-5 border-b border-gray-100 dark:border-gray-700 flex items-center justify-between shrink-0 bg-gray-50/50 dark:bg-gray-900/40">
                 <div>
                   <div className="flex items-center gap-2">
-                    <h2 className="text-base sm:text-lg font-bold text-gray-900 dark:text-white">
+                    <h2
+                      id="admin-dialog-88-title"
+                      className="text-base sm:text-lg font-bold text-gray-900 dark:text-white"
+                    >
                       {editingId
                         ? "Edit Category"
                         : parentCategory
@@ -2406,6 +2414,7 @@ export default function CategoriesManager() {
                   )}
                 </div>
                 <button
+                  aria-label="Close dialog"
                   type="button"
                   onClick={resetForm}
                   className="p-2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg transition-colors"
@@ -2456,7 +2465,7 @@ export default function CategoriesManager() {
                     }}
                     placeholder="e.g., Live Tests"
                     className="w-full px-3 py-2 text-xs sm:text-sm border border-gray-300 dark:border-gray-600 rounded-xl focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-750 text-gray-900 dark:text-white"
-                    autoFocus
+                    data-dialog-initial-focus
                   />
                 </div>
 
@@ -2828,7 +2837,7 @@ export default function CategoriesManager() {
                 </div>
               </form>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
 

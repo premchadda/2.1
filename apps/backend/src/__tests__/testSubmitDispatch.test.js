@@ -1,9 +1,17 @@
-import { jest, it, expect } from "@jest/globals";
+import { jest, it, expect, beforeEach } from "@jest/globals";
 
 const addJob = jest.fn();
+const isQueueEnabled = jest.fn(() => true);
+const spoolQuery = jest.fn();
+jest.unstable_mockModule(
+  "../infrastructure/database/postgres-helpers.js",
+  () => ({
+    pool: { query: spoolQuery },
+  }),
+);
 jest.unstable_mockModule("../infrastructure/queue/queueManager.js", () => ({
   addJob,
-  isQueueEnabled: () => true,
+  isQueueEnabled,
   QUEUE_NAMES: {
     ANALYTICS: "analytics",
     LEADERBOARD: "leaderboard",
@@ -14,8 +22,65 @@ jest.unstable_mockModule("../infrastructure/queue/queueManager.js", () => ({
 jest.unstable_mockModule("../infrastructure/events/messageBroker.js", () => ({
   messageBroker: { publishRemote: jest.fn().mockResolvedValue(null) },
 }));
-const { emitDomainEvent } =
+const { emitDomainEvent, onDomainEvent } =
   await import("../infrastructure/events/eventBus.js");
+
+beforeEach(() => {
+  jest.resetAllMocks();
+  isQueueEnabled.mockReturnValue(true);
+});
+
+it("replay during broker outage neither re-spools nor re-emits", async () => {
+  isQueueEnabled.mockReturnValue(false);
+  const local = jest.fn();
+  const unsubscribe = onDomainEvent("test_submitted", local);
+  try {
+    expect(
+      await emitDomainEvent(
+        "test_submitted",
+        { userId: 42 },
+        { jobId: "outbox-10", replay: true },
+      ),
+    ).toEqual({ queuedJobs: 0, queueEnabled: false });
+    expect(addJob).not.toHaveBeenCalled();
+    expect(spoolQuery).not.toHaveBeenCalled();
+    expect(local).not.toHaveBeenCalled();
+  } finally {
+    unsubscribe();
+  }
+});
+
+it("partial replay does not emit before all targets acknowledge", async () => {
+  const local = jest.fn();
+  const unsubscribe = onDomainEvent("test_submitted", local);
+  try {
+    addJob.mockImplementation(async (queue) =>
+      queue === "leaderboard" ? null : { id: queue },
+    );
+    expect(
+      await emitDomainEvent(
+        "test_submitted",
+        { userId: 42 },
+        { jobId: "outbox-10", replay: true },
+      ),
+    ).toEqual({ queuedJobs: 3, queueEnabled: true });
+    expect(local).not.toHaveBeenCalled();
+    expect(
+      addJob.mock.calls.every((call) => call[3].outboxReplay === true),
+    ).toBe(true);
+    addJob.mockImplementation(async (queue) => ({ id: queue }));
+    expect(
+      await emitDomainEvent(
+        "test_submitted",
+        { userId: 42 },
+        { jobId: "outbox-10", replay: true },
+      ),
+    ).toEqual({ queuedJobs: 4, queueEnabled: true });
+    expect(local).toHaveBeenCalledTimes(1);
+  } finally {
+    unsubscribe();
+  }
+});
 
 it("starts independent submit queue writes together and waits for their receipts", async () => {
   const finish = [];

@@ -10,8 +10,6 @@
 -- load-test pass; this file records it so fresh environments converge.
 -- Idempotent — safe to re-run.
 
-SET LOCAL lock_timeout = '5s';
-
 CREATE INDEX IF NOT EXISTS idx_tests_active_status_created
   ON public.tests (is_active, status, created_at DESC NULLS LAST);
 

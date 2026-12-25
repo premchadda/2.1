@@ -281,7 +281,11 @@ export default function QuestionViewer({
               <Clock className="w-3 h-3 text-indigo-500 shrink-0" />
               <span>
                 {reviewMode
-                  ? formatTime(totalReviewTime)
+                  ? totalReviewTime !== null &&
+                    totalReviewTime !== undefined &&
+                    totalReviewTime >= 0
+                    ? formatTime(totalReviewTime)
+                    : "Not recorded"
                   : (() => {
                       const spent =
                         (questionTimers[currentQuestion] || 0) +

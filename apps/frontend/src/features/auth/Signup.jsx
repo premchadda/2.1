@@ -1,3 +1,4 @@
+import { useAccessibleDialog } from "@trstprep/shared-hooks/useAccessibleDialog.js";
 import { useState, useEffect, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
@@ -71,60 +72,17 @@ function Signup() {
     }
   };
 
-  useEffect(() => {
-    const onKey = (e) => {
-      if (e.key === "Escape" && !isSubmitting && !loading) handleClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [isSubmitting, loading]);
+  const dialogRef = useAccessibleDialog({
+    open: registrationEnabled,
+    onDismiss: handleClose,
+    dismissDisabled: isSubmitting || loading,
+  });
 
-  // Move focus into the modal on open and restore it to the trigger on close.
-  const dialogRef = useRef(null);
-  useEffect(() => {
-    const prevFocused = document.activeElement;
-    const node = dialogRef.current;
-    if (node) {
-      const focusable = node.querySelector(
-        'input:not([type="hidden"]), button, [href], select, textarea, [tabindex]:not([tabindex="-1"])',
-      );
-      (focusable || node).focus();
-    }
-    return () => {
-      if (prevFocused && typeof prevFocused.focus === "function")
-        prevFocused.focus();
-    };
-  }, []);
-
-  // Keep Tab inside the modal. Without this, Tab walks straight out into the
-  // background <Home /> page that sits underneath the overlay.
-  const handleDialogKeyDown = (e) => {
-    if (e.key !== "Tab") return;
-    const node = dialogRef.current;
-    if (!node) return;
-    const focusable = Array.from(
-      node.querySelectorAll(
-        'input:not([type="hidden"]):not([disabled]), button:not([disabled]), a[href], select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-      ),
-    ).filter((el) => el.offsetWidth > 0 || el.offsetHeight > 0);
-    if (focusable.length === 0) {
-      e.preventDefault();
-      node.focus();
-      return;
-    }
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    const active = document.activeElement;
-    if (e.shiftKey) {
-      if (active === first || !node.contains(active)) {
-        e.preventDefault();
-        last.focus();
-      }
-    } else if (active === last || !node.contains(active)) {
-      e.preventDefault();
-      first.focus();
-    }
-  };
+  const registrationNoticeRef = useAccessibleDialog({
+    open: !registrationEnabled,
+    onDismiss: handleClose,
+    dismissDisabled: isSubmitting || loading,
+  });
 
   // AC1 + AC3: If the user is already authenticated — validated, cached, or
   // merely hinted by a persisted session marker — send them to the dashboard on
@@ -238,12 +196,11 @@ function Signup() {
         onClick={handleClose}
       >
         <div
-          ref={dialogRef}
+          ref={registrationNoticeRef}
           role="dialog"
           aria-modal="true"
           aria-label="Registration Unavailable"
           tabIndex={-1}
-          onKeyDown={handleDialogKeyDown}
           className="relative w-full max-w-md bg-white dark:bg-gray-800 rounded-2xl shadow-2xl p-8 text-center animate-scale-in"
           onClick={(e) => e.stopPropagation()}
         >
@@ -280,7 +237,6 @@ function Signup() {
         aria-modal="true"
         aria-label="Sign up"
         tabIndex={-1}
-        onKeyDown={handleDialogKeyDown}
         className="relative w-[min(100%,28rem)] lg:w-[min(100%,60rem)] max-h-[92vh] max-h-[92dvh] overflow-hidden bg-white dark:bg-gray-800 rounded-3xl shadow-2xl animate-scale-in flex flex-col lg:flex-row"
         onClick={(e) => e.stopPropagation()}
       >

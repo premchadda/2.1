@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import QuestionForm from "./components/QuestionForm";
 import MathRenderer from "../../../shared/components/MathRenderer";
 import {
@@ -986,6 +987,7 @@ export default function PracticeQuestionsManager() {
 
   // AI Question Generator Handler
   const handleAiGenerate = async () => {
+    if (aiGenerating) return;
     if (!aiPromptTopic.trim()) {
       toast.error("Please specify a topic or concept for AI generation");
       return;
@@ -2030,7 +2032,11 @@ export default function PracticeQuestionsManager() {
 
       {/* 8. Slide-over Preview Drawer */}
       {previewQuestion && (
-        <div className="fixed inset-0 z-50 overflow-hidden bg-black/50 backdrop-blur-xs flex justify-end">
+        <DialogSurface
+          label="Practice Question Preview"
+          onDismiss={() => setPreviewQuestion(null)}
+          className="fixed inset-0 z-50 overflow-hidden bg-black/50 backdrop-blur-xs flex justify-end"
+        >
           <div className="w-full max-w-xl bg-white dark:bg-gray-900 h-full shadow-2xl flex flex-col animate-slide-in-right">
             <div className="p-4 bg-gray-50 dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between">
               <div>
@@ -2042,6 +2048,7 @@ export default function PracticeQuestionsManager() {
                 </p>
               </div>
               <button
+                aria-label="Close dialog"
                 onClick={() => setPreviewQuestion(null)}
                 className="p-1.5 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
               >
@@ -2208,7 +2215,7 @@ export default function PracticeQuestionsManager() {
               </button>
             </div>
           </div>
-        </div>
+        </DialogSurface>
       )}
 
       {/* 9. Bulk Import Modal */}
@@ -2222,7 +2229,13 @@ export default function PracticeQuestionsManager() {
 
       {/* 10. AI Question Generator Modal */}
       {showAiModal && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <DialogSurface
+          label="AI Practice Question Generator"
+          onDismiss={() => setShowAiModal(false)}
+          dismissDisabled={aiGenerating}
+          aria-busy={aiGenerating}
+          className="fixed inset-0 z-50 overflow-y-auto bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+        >
           <div className="bg-white dark:bg-gray-900 rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl border border-gray-200 dark:border-gray-800 p-6 space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
@@ -2232,7 +2245,11 @@ export default function PracticeQuestionsManager() {
                 </h3>
               </div>
               <button
-                onClick={() => setShowAiModal(false)}
+                aria-label="Close dialog"
+                disabled={aiGenerating}
+                onClick={(event) => {
+                  if (!aiGenerating) (() => setShowAiModal(false))(event);
+                }}
                 className="text-gray-400 hover:text-gray-600"
               >
                 ✕
@@ -2268,7 +2285,10 @@ export default function PracticeQuestionsManager() {
 
             <div className="flex items-center justify-end gap-2 pt-2">
               <button
-                onClick={() => setShowAiModal(false)}
+                disabled={aiGenerating}
+                onClick={(event) => {
+                  if (!aiGenerating) (() => setShowAiModal(false))(event);
+                }}
                 className="px-4 py-2 bg-gray-100 text-gray-700 text-xs font-semibold rounded-xl"
               >
                 Cancel
@@ -2287,7 +2307,7 @@ export default function PracticeQuestionsManager() {
               </button>
             </div>
           </div>
-        </div>
+        </DialogSurface>
       )}
     </div>
   );

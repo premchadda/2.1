@@ -1,6 +1,19 @@
 import { jest, describe, it, expect, beforeEach } from "@jest/globals";
 
 const mockPoolQuery = jest.fn();
+const mockReadQuery = jest.fn((...args) => mockPoolQuery(...args));
+
+// Public catalog reads now use the replica abstraction. Keep these tests
+// isolated and exercise the same SQL and error propagation as before.
+jest.unstable_mockModule("../../config/database-replicas.js", () => ({
+  readQuery: (...args) => mockReadQuery(...args),
+  runWithRequestIdentity: (_identity, callback) => callback(),
+  getReadPool: () => ({ query: (...args) => mockReadQuery(...args) }),
+  getWritePool: () => ({ query: (...args) => mockPoolQuery(...args) }),
+  getServicePool: () => ({ query: (...args) => mockPoolQuery(...args) }),
+  applyIdentityGucs: jest.fn(),
+  applyServiceGucs: jest.fn(),
+}));
 const mockDbHelpers = {
   pool: { query: (...args) => mockPoolQuery(...args) },
   getTableName: jest.fn((c) => (c === "testSeries" ? "test_series" : c)),
@@ -216,6 +229,9 @@ describe("Backend hot-path response-time optimizations", () => {
       /FROM (stages|exams|exam_categories)/i.test(q.sql),
     );
     expect(metadataQueries).toHaveLength(3);
+    expect(mockReadQuery).toHaveBeenCalledWith(
+      "SELECT id, name FROM stages WHERE is_active = true",
+    );
     expect(sqlLog.every((q) => !q.sql.includes("series_id::text"))).toBe(true);
     expect(sqlLog.find((q) => /FROM tests/i.test(q.sql)).sql).toContain(
       "GROUP BY series_id, category",

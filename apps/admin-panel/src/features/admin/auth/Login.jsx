@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useEffect, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
 import { useNavigate, useLocation, Navigate } from "react-router-dom";
@@ -568,10 +569,10 @@ function Login() {
 
       {/* Active Session Conflict Modal */}
       {showSessionConflict && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="admin-session-conflict-title"
+        <DialogSurface
+          labelledBy="admin-session-conflict-title"
+          dismissDisabled
+          aria-busy={loading}
           className="fixed inset-0 z-[999999] flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 dark:bg-black/80 backdrop-blur-md animate-fade-in"
         >
           {/* Backdrop */}
@@ -722,6 +723,7 @@ function Login() {
                 </button>
 
                 <button
+                  data-dialog-initial-focus
                   type="button"
                   onClick={() => {
                     setShowSessionConflict(false);
@@ -741,7 +743,7 @@ function Login() {
               </p>
             </div>
           </div>
-        </div>
+        </DialogSurface>
       )}
     </div>
   );

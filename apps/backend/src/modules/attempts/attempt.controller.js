@@ -1,5 +1,6 @@
 import express from "express";
 import { attemptService } from "./attempt.service.js";
+import { isAdaptiveAttempt } from "./attemptMode.js";
 import { protect } from "../../middleware/auth.middleware.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 
@@ -77,6 +78,13 @@ router.post("/:attemptId/event", protect, async (req, res) => {
       return res
         .status(404)
         .json({ success: false, message: "Attempt not found" });
+    }
+    if (isAdaptiveAttempt(state)) {
+      return res.status(409).json({
+        success: false,
+        code: "ADAPTIVE_ATTEMPT",
+        message: "Adaptive sessions must use the adaptive assessment endpoints",
+      });
     }
     // Same integrity gate as the canonical POST /api/attempt/:id/event:
     // revoked/expired attempts are under administrative control and accept no

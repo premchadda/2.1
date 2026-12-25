@@ -8,6 +8,7 @@ import {
 } from "../../modules/tests/revisionArtifact.js";
 import { sanitizeUser } from "../../shared/utils/user-utils.js";
 import EnrollmentService from "../../services/EnrollmentService.js";
+import { isAdaptiveAttempt } from "../../modules/attempts/attemptMode.js";
 
 const router = express.Router();
 
@@ -705,6 +706,7 @@ router.get("/results/:id", async (req, res) => {
          COALESCE(a.series_id, t.series_id) AS series_id,
          a.score, a.total_marks, a.rank, a.percentile,
          a.time_spent, a.answers, a.status, a.is_completed,
+         a.metadata, a.question_results, a.correct, a.wrong, a.unattempted,
          a.submitted_at, a.created_at,
          u.name AS user_name,
          t.title AS test_title,
@@ -727,13 +729,35 @@ router.get("/results/:id", async (req, res) => {
 
     const a = attemptResult.rows[0];
     const score = parseFloat(a.score) || 0;
+    const adaptive = isAdaptiveAttempt(a);
     const resolvedTotal = parseFloat(a.total_marks ?? a.test_total_marks);
     const totalMarks =
-      Number.isFinite(resolvedTotal) && resolvedTotal > 0 ? resolvedTotal : 100;
-    const attemptAnswersJson =
-      a.answers && typeof a.answers === "object" && !Array.isArray(a.answers)
+      Number.isFinite(resolvedTotal) &&
+      (resolvedTotal > 0 || (adaptive && resolvedTotal === 0))
+        ? resolvedTotal
+        : adaptive
+          ? null
+          : 100;
+    const attemptAnswersJson = Array.isArray(a.answers)
+      ? Object.fromEntries(
+          a.answers
+            .filter((answer) => answer?.questionId != null)
+            .map((answer) => [String(answer.questionId), answer]),
+        )
+      : a.answers && typeof a.answers === "object"
         ? a.answers
         : {};
+    const adaptiveBySnapshot = new Map(
+      (Array.isArray(a.question_results) ? a.question_results : [])
+        .filter(
+          (record) =>
+            record?.adaptiveAnswerVersion === 1 &&
+            record.snapshotId != null &&
+            String(record.snapshotId) !==
+              String(a.metadata?.pendingSnapshotId ?? ""),
+        )
+        .map((record) => [String(record.snapshotId), record]),
+    );
 
     const answersResult = await dbHelpers.pool.query(
       `WITH snap_or_ans AS (
@@ -772,7 +796,7 @@ router.get("/results/:id", async (req, res) => {
               q.explanation AS live_explanation
        FROM snap_or_ans s
        LEFT JOIN questions q ON q.id = s.question_id
-       ORDER BY COALESCE(s.order_index, s.question_number, s.answer_row_id, s.question_id) ASC`,
+       ORDER BY COALESCE(NULLIF(s.order_index, 0), NULLIF(s.question_number, 0), s.question_id) ASC NULLS LAST, s.snapshot_id ASC NULLS LAST, s.answer_row_id ASC NULLS LAST`,
       [attemptId],
     );
 
@@ -795,7 +819,22 @@ router.get("/results/:id", async (req, res) => {
         answersResult.rows.some((r) => !frozenById.has(String(r.snapshot_id))))
     )
       throw artifactError();
-    const questions = answersResult.rows.map((sourceRow) => {
+    // Adaptive reports must never recreate missing details from today's bank
+    // or display an issued-but-unanswered snapshot. The durable result record
+    // remains authoritative even after a bank question and normalized answer
+    // row have been removed by their legacy FK lifecycle.
+    const reportRows = adaptive
+      ? answersResult.rows.filter((row) => {
+          const record = adaptiveBySnapshot.get(String(row.snapshot_id));
+          return (
+            row.snap_metadata?.adaptiveIssued === true &&
+            record &&
+            String(record.questionId) ===
+              String(row.snap_metadata.originalQuestionId)
+          );
+        })
+      : answersResult.rows;
+    const questions = reportRows.map((sourceRow) => {
       const frozen = compact
         ? frozenById.get(String(sourceRow.snapshot_id))
         : null;
@@ -824,30 +863,37 @@ router.get("/results/:id", async (req, res) => {
           : {};
       const snapOpts = extractSnapshotOptions(row.snap_options);
       const liveOpts = extractSnapshotOptions(row.live_options);
-      const options = frozen || snapOpts.length > 0 ? snapOpts : liveOpts;
+      const options =
+        adaptive || frozen || snapOpts.length > 0 ? snapOpts : liveOpts;
       const optionIds = Array.isArray(snapMeta.optionIds)
         ? snapMeta.optionIds
         : [];
 
+      const adaptiveRecord = adaptive
+        ? adaptiveBySnapshot.get(String(row.snapshot_id))
+        : null;
+      const originalQuestionId = adaptiveRecord?.questionId ?? row.question_id;
       const jsonFallbackAnswer =
-        attemptAnswersJson[String(row.question_id)] ?? null;
-      const rawSelected =
-        row.selected_option ??
-        row.selected_option_id ??
-        (jsonFallbackAnswer !== null && typeof jsonFallbackAnswer === "object"
-          ? (jsonFallbackAnswer.selectedOption ??
-            jsonFallbackAnswer.optionIndex ??
-            jsonFallbackAnswer.answer ??
-            null)
-          : jsonFallbackAnswer);
+        attemptAnswersJson[String(originalQuestionId)] ?? null;
+      const rawSelected = adaptiveRecord
+        ? adaptiveRecord.selectedOption
+        : (row.selected_option ??
+          row.selected_option_id ??
+          (jsonFallbackAnswer !== null && typeof jsonFallbackAnswer === "object"
+            ? (jsonFallbackAnswer.selectedOption ??
+              jsonFallbackAnswer.optionIndex ??
+              jsonFallbackAnswer.answer ??
+              null)
+            : jsonFallbackAnswer));
 
-      const rawCorrect =
-        (frozen ? snapMeta.answerKey : undefined) ??
-        row.snap_correct_answer ??
-        snapMeta.correctAnswer ??
-        row.live_correct_option ??
-        row.live_correct_answer ??
-        null;
+      const rawCorrect = adaptive
+        ? (row.snap_correct_answer ?? snapMeta.correctAnswer ?? null)
+        : ((frozen ? snapMeta.answerKey : undefined) ??
+          row.snap_correct_answer ??
+          snapMeta.correctAnswer ??
+          row.live_correct_option ??
+          row.live_correct_answer ??
+          null);
 
       const selectedMeta = resolveOptionMetadata(
         rawSelected,
@@ -859,18 +905,21 @@ router.get("/results/:id", async (req, res) => {
       const selectedOption = selectedMeta.index ?? rawSelected ?? null;
       const correctOption = correctMeta.index ?? rawCorrect ?? null;
 
-      const skipped =
-        row.is_unattempted === true ||
-        selectedOption === null ||
-        selectedOption === undefined ||
-        selectedOption === "";
+      const skipped = adaptiveRecord
+        ? adaptiveRecord.isSkipped === true
+        : row.is_unattempted === true ||
+          selectedOption === null ||
+          selectedOption === undefined ||
+          selectedOption === "";
       const isCorrect = skipped
         ? false
-        : row.is_correct !== null && row.is_correct !== undefined
-          ? row.is_correct === true
-          : selectedMeta.index !== null &&
-            correctMeta.index !== null &&
-            selectedMeta.index === correctMeta.index;
+        : adaptiveRecord
+          ? adaptiveRecord.isCorrect === true
+          : row.is_correct !== null && row.is_correct !== undefined
+            ? row.is_correct === true
+            : selectedMeta.index !== null &&
+              correctMeta.index !== null &&
+              selectedMeta.index === correctMeta.index;
 
       const marks =
         row.snap_marks !== null && row.snap_marks !== undefined
@@ -888,13 +937,15 @@ router.get("/results/:id", async (req, res) => {
             : 0;
 
       return {
-        questionId: row.question_id,
+        questionId: originalQuestionId,
         questionNumber: row.question_number ?? null,
         questionVersionId: row.question_version_id ?? null,
         section: row.section || null,
         sectionId: row.section_id ?? null,
         fromSnapshot: Boolean(row.snapshot_id),
-        questionText: row.snap_text ?? row.live_question_text ?? "",
+        questionText: adaptive
+          ? (row.snap_text ?? "")
+          : (row.snap_text ?? row.live_question_text ?? ""),
         options,
         selectedOption,
         selectedOptionIndex: selectedMeta.index,
@@ -907,17 +958,38 @@ router.get("/results/:id", async (req, res) => {
         isCorrect,
         marks,
         negativeMarks,
-        explanation: row.snap_explanation ?? row.live_explanation ?? "",
+        explanation: adaptive
+          ? (row.snap_explanation ?? "")
+          : (row.snap_explanation ?? row.live_explanation ?? ""),
+        ...(adaptiveRecord
+          ? {
+              awardedMarks: adaptiveRecord.marks,
+              timeSpent: adaptiveRecord.timeSpent,
+            }
+          : {}),
       };
     });
 
-    const total = questions.length;
-    const correct = questions.filter((q) => q.isCorrect).length;
-    const skipped = questions.filter((q) => {
+    const detailedTotal = questions.length;
+    const detailedCorrect = questions.filter((q) => q.isCorrect).length;
+    const detailedSkipped = questions.filter((q) => {
       const s = q.selectedOption;
       return s === null || s === undefined || s === "";
     }).length;
-    const wrong = total - correct - skipped;
+    const countOr = (n, fallback) =>
+      Number.isFinite(Number(n)) && n != null && Number(n) >= 0
+        ? Number(n)
+        : fallback;
+    const correct = adaptive
+      ? countOr(a.correct, detailedCorrect)
+      : detailedCorrect;
+    const skipped = adaptive
+      ? countOr(a.unattempted, detailedSkipped)
+      : detailedSkipped;
+    const wrong = adaptive
+      ? countOr(a.wrong, detailedTotal - detailedCorrect - detailedSkipped)
+      : detailedTotal - correct - skipped;
+    const total = adaptive ? correct + wrong + skipped : detailedTotal;
     const passingMarks =
       a.passing_marks !== null && a.passing_marks !== undefined
         ? parseFloat(a.passing_marks)
@@ -943,7 +1015,15 @@ router.get("/results/:id", async (req, res) => {
           submittedAt: a.submitted_at || a.created_at,
         },
         questions,
-        summary: { total, correct, wrong, skipped },
+        summary: {
+          total,
+          correct,
+          wrong,
+          skipped,
+          ...(adaptive
+            ? { missingAnswerDetails: Math.max(0, total - detailedTotal) }
+            : {}),
+        },
       },
     });
   } catch (error) {

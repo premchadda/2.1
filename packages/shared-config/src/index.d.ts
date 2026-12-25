@@ -17,6 +17,7 @@ export {
   clearMultipartContentType,
   createRefreshQueue,
   hasUnsafeApiUrlPrefix,
+  isAuthEndpoint,
   readResponseCsrfToken,
 } from "./apiTransport";
 export function clearLegacyAuthStorage(): void;

@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useEffect, useMemo, useCallback } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
@@ -1935,20 +1936,25 @@ export default function ModerationManager() {
       {/* Inspect Saved Item Modal */}
       {inspectingSavedItem &&
         createPortal(
-          <div
+          <DialogSurface
+            labelledBy="admin-dialog-94-title"
+            onDismiss={() => setInspectingSavedItem(null)}
             className="fixed inset-0 z-[99999] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-fade-in"
-            role="dialog"
-            aria-modal="true"
           >
             <div className="relative w-full max-w-lg bg-white dark:bg-gray-900 rounded-3xl shadow-2xl border border-gray-100 dark:border-gray-800 overflow-hidden animate-modal-pop max-h-[90vh] flex flex-col p-5 space-y-4">
               <div className="flex items-center justify-between border-b border-gray-100 dark:border-gray-800 pb-3">
                 <div className="flex items-center gap-2">
                   <Bookmark className="w-5 h-5 text-indigo-600" />
-                  <h3 className="text-base font-bold text-gray-900 dark:text-white">
+                  <h3
+                    id="admin-dialog-94-title"
+                    className="text-base font-bold text-gray-900 dark:text-white"
+                  >
                     Saved Item Details
                   </h3>
                 </div>
                 <button
+                  aria-label="Close dialog"
+                  type="button"
                   onClick={() => setInspectingSavedItem(null)}
                   className="p-1 rounded-full text-gray-400 hover:text-gray-700 dark:hover:text-white"
                 >
@@ -2052,6 +2058,7 @@ export default function ModerationManager() {
                   <span>Copy Question</span>
                 </button>
                 <button
+                  type="button"
                   onClick={() => setInspectingSavedItem(null)}
                   className="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold"
                 >
@@ -2059,27 +2066,32 @@ export default function ModerationManager() {
                 </button>
               </div>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
 
       {/* Inspect Report Modal */}
       {inspectingReport &&
         createPortal(
-          <div
+          <DialogSurface
+            labelledBy="admin-dialog-95-title"
+            onDismiss={() => setInspectingReport(null)}
             className="fixed inset-0 z-[99999] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-fade-in"
-            role="dialog"
-            aria-modal="true"
           >
             <div className="relative w-full max-w-md bg-white dark:bg-gray-900 rounded-3xl shadow-2xl border border-gray-100 dark:border-gray-800 overflow-hidden animate-modal-pop p-5 space-y-4">
               <div className="flex items-center justify-between border-b border-gray-100 dark:border-gray-800 pb-3">
                 <div className="flex items-center gap-2">
                   <Flag className="w-5 h-5 text-amber-500" />
-                  <h3 className="text-base font-bold text-gray-900 dark:text-white">
+                  <h3
+                    id="admin-dialog-95-title"
+                    className="text-base font-bold text-gray-900 dark:text-white"
+                  >
                     Reported Question
                   </h3>
                 </div>
                 <button
+                  aria-label="Close dialog"
+                  type="button"
                   onClick={() => setInspectingReport(null)}
                   className="p-1 rounded-full text-gray-400 hover:text-gray-700 dark:hover:text-white"
                 >
@@ -2145,27 +2157,35 @@ export default function ModerationManager() {
                 </button>
               </div>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
 
       {/* Delete Doubt Modal */}
       {deleteModal &&
         createPortal(
-          <div
+          <DialogSurface
+            labelledBy="admin-dialog-96-title"
+            onDismiss={() => setDeleteModal(null)}
+            dismissDisabled={actionLoading === deleteModal.id + "delete"}
+            aria-busy={actionLoading === deleteModal.id + "delete"}
             className="fixed inset-0 z-[99999] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-fade-in"
-            role="dialog"
-            aria-modal="true"
           >
             <div className="relative w-full max-w-md bg-white dark:bg-gray-900 rounded-3xl shadow-2xl border border-gray-100 dark:border-gray-800 overflow-hidden animate-modal-pop p-5 space-y-4">
               <div className="flex items-center justify-between border-b border-gray-100 dark:border-gray-800 pb-3">
                 <div className="flex items-center gap-2">
                   <AlertTriangle className="w-5 h-5 text-red-600" />
-                  <h3 className="text-base font-bold text-gray-900 dark:text-white">
+                  <h3
+                    id="admin-dialog-96-title"
+                    className="text-base font-bold text-gray-900 dark:text-white"
+                  >
                     Delete Doubt
                   </h3>
                 </div>
                 <button
+                  aria-label="Close dialog"
+                  type="button"
+                  disabled={actionLoading === deleteModal.id + "delete"}
                   onClick={() => setDeleteModal(null)}
                   className="p-1 rounded-full text-gray-400 hover:text-gray-700 dark:hover:text-white"
                 >
@@ -2179,6 +2199,9 @@ export default function ModerationManager() {
               </p>
               <div className="flex items-center justify-end gap-2 pt-2">
                 <button
+                  type="button"
+                  disabled={actionLoading === deleteModal.id + "delete"}
+                  data-dialog-initial-focus
                   onClick={() => setDeleteModal(null)}
                   className="px-3 py-1.5 border border-gray-200 dark:border-gray-700 rounded-xl text-xs font-bold hover:bg-gray-50 dark:hover:bg-gray-800"
                 >
@@ -2195,7 +2218,7 @@ export default function ModerationManager() {
                 </button>
               </div>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
     </div>

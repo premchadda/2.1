@@ -21,9 +21,16 @@
  */
 import pg from "pg";
 import dotenv from "dotenv";
+import { requireDisposableDatabaseUrl } from "./disposable-database.mjs";
 import { runMigrations } from "../apps/backend/src/infrastructure/database/migrationRunner.js";
 
-dotenv.config();
+// Explicit disposable mode never reads repository .env files or remote URLs.
+const disposable = process.env.TRSTPREP_DISPOSABLE_BOOTSTRAP === "1";
+if (disposable) {
+  requireDisposableDatabaseUrl();
+} else {
+  dotenv.config();
+}
 
 const connectionString = process.env.DATABASE_URL;
 

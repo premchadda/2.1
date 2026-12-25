@@ -798,4 +798,89 @@ describe("Groups 3/4/5 Wave 2B Remediation Regressions", () => {
     expect(q.selectedOption).toBe(0);
     expect(q.selectedOptionLetter).toBe("A");
   });
+  it("admin result uses durable graded adaptive snapshots even after bank/answer row deletion and hides pending keys", async () => {
+    const base = await startServer("/api/admin", adminEnrollmentsRouter);
+    mockPoolQuery
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            id: 88,
+            user_id: 5,
+            test_id: 12,
+            score: 2,
+            total_marks: 2,
+            correct: 1,
+            wrong: 0,
+            unattempted: 0,
+            metadata: { adaptiveSession: true, pendingSnapshotId: 702 },
+            question_results: [
+              {
+                adaptiveAnswerVersion: 1,
+                snapshotId: 701,
+                questionId: 901,
+                selectedOption: 0,
+                isCorrect: true,
+                isSkipped: false,
+                marks: 2,
+                timeSpent: 15,
+              },
+            ],
+            answers: {},
+            status: "completed",
+            is_completed: true,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            question_id: null,
+            snapshot_id: 701,
+            question_number: 1,
+            snap_text: "Archived question",
+            snap_options: ["A", "B"],
+            snap_correct_answer: 0,
+            snap_marks: 2,
+            snap_negative_marks: 0.5,
+            snap_metadata: { adaptiveIssued: true, originalQuestionId: 901 },
+            selected_option: null,
+            is_correct: null,
+          },
+          {
+            question_id: 902,
+            snapshot_id: 702,
+            question_number: 2,
+            snap_text: "Pending",
+            snap_options: ["X", "Y"],
+            snap_correct_answer: 1,
+            snap_metadata: { adaptiveIssued: true, originalQuestionId: 902 },
+          },
+        ],
+      });
+    const res = await reqJson(`${base}/results/88`);
+    expect(res.status).toBe(200);
+    expect(res.body.data.questions).toMatchObject([
+      {
+        questionId: 901,
+        questionText: "Archived question",
+        selectedOption: 0,
+        correctOption: 0,
+        isCorrect: true,
+        awardedMarks: 2,
+        timeSpent: 15,
+      },
+    ]);
+    expect(res.body.data.summary).toEqual({
+      total: 1,
+      correct: 1,
+      wrong: 0,
+      skipped: 0,
+      missingAnswerDetails: 0,
+    });
+    const sql = mockPoolQuery.mock.calls.find(([query]) =>
+      String(query).includes("WITH snap_or_ans"),
+    )[0];
+    expect(sql).toContain("s.answer_row_id ASC NULLS LAST");
+    expect(sql).not.toMatch(/COALESCE\([^)]*answer_row_id/);
+  });
 });

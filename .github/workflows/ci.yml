@@ -10,6 +10,11 @@ on:
   pull_request:
     branches: [master, main, develop]
   workflow_dispatch:
+    inputs:
+      browser_fixture:
+        description: Run the optional disposable Chromium question and dialog rehearsals
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -18,8 +23,11 @@ jobs:
   lint:
     name: Lint
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           run_install: false
@@ -33,6 +41,7 @@ jobs:
   test:
     name: Test (${{ matrix.app }})
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -48,6 +57,8 @@ jobs:
             args: ''
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           run_install: false
@@ -56,14 +67,44 @@ jobs:
           # Jest's VM loader needs Node 24.9+ for the jsdom dependency chain.
           node-version: '24'
           cache: 'pnpm'
-      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter trstprep-monorepo --filter "${{ matrix.workspace }}..." install --frozen-lockfile
+      # The Stage 2 verifier is an intentionally optional product integration,
+      # but its acceptance test must exercise the real verifier in CI.
+      - name: Install pinned math verifier dependencies
+        if: matrix.app == 'Backend'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/trstprep-math"
+          "$RUNNER_TEMP/trstprep-math/bin/python" -m pip install --disable-pip-version-check --no-deps sympy==1.14.0 mpmath==1.3.0
+          "$RUNNER_TEMP/trstprep-math/bin/python" -c 'import sympy; assert sympy.__version__ == "1.14.0"'
+          echo "PYTHON_BIN=$RUNNER_TEMP/trstprep-math/bin/python" >> "$GITHUB_ENV"
       - run: pnpm --filter="${{ matrix.workspace }}" run test ${{ matrix.args }}
+      - name: Disposable real Redis, broker and SMTP wire rehearsal
+        if: matrix.app == 'Backend'
+        run: |
+          set -euo pipefail
+          docker pull redis:7.4.2-alpine@sha256:02419de7eddf55aa5bcf49efb74e88fa8d931b4d77c07eff8a6b2144472b6952
+          chmod +x scripts/ci-redis-server.sh
+          CI_REDIS_SERVER="$PWD/scripts/ci-redis-server.sh" timeout 90s node apps/backend/scripts/broker-smtp-rehearsal.mjs
+      - name: Install pinned browser fixture dependencies
+        if: matrix.app == 'Frontend' && github.event_name == 'workflow_dispatch' && inputs.browser_fixture && !cancelled()
+        run: |
+          python3 -m venv "$RUNNER_TEMP/trstprep-browser"
+          "$RUNNER_TEMP/trstprep-browser/bin/python" -m pip install --disable-pip-version-check --no-deps playwright==1.62.0 pyee==13.0.1 greenlet==3.5.5 typing-extensions==4.16.0
+          "$RUNNER_TEMP/trstprep-browser/bin/python" -m playwright install --with-deps --only-shell chromium
+      - name: Browser E2E (disposable question and dialog fixtures)
+        if: matrix.app == 'Frontend' && github.event_name == 'workflow_dispatch' && inputs.browser_fixture && !cancelled()
+        run: |
+          "$RUNNER_TEMP/trstprep-browser/bin/python" tests/browser/question_surfaces_playwright.py
+          "$RUNNER_TEMP/trstprep-browser/bin/python" tests/browser/dialog_accessibility_playwright.py
 
   tear-pbt:
     name: Tear Deterministic & Property Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           run_install: false
@@ -71,15 +112,18 @@ jobs:
         with:
           node-version: '24'
           cache: 'pnpm'
-      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter trstprep-monorepo --filter trstprep-backend... --filter trstprep-frontend... install --frozen-lockfile
       - run: pnpm --filter trstprep-backend run test:tear
       - run: pnpm --filter trstprep-frontend run test:tear
 
   tear-mbt:
     name: Tear Model-Based Tests (Bun)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           run_install: false
@@ -87,15 +131,20 @@ jobs:
         with:
           node-version: '24'
           cache: 'pnpm'
-      - uses: oven-sh/setup-bun@v2
-      - run: pnpm install --frozen-lockfile
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.5.0"
+      - run: pnpm --filter trstprep-monorepo --filter trstprep-backend... install --frozen-lockfile
       - run: pnpm --filter trstprep-backend run test:tear:mbt
 
   repository-checks:
     name: Repository Structure Checks
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
         with:
           node-version: '22'
@@ -103,11 +152,14 @@ jobs:
         run: node scripts/validate-routes.js
       - name: Check REPO_BRAIN freshness (staleness guard)
         run: node scripts/sync-repo-brain.mjs --check
+      - name: Verify CI resource and scheduling contracts
+        run: node --test scripts/tests/ci-resource.test.mjs
 
   # H28: Static Application Security Testing (SAST) with CodeQL
   sast-codeql:
     name: SAST - CodeQL
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       security-events: write
       contents: read
@@ -117,6 +169,8 @@ jobs:
         language: [javascript-typescript]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: ${{ matrix.language }}
@@ -128,14 +182,17 @@ jobs:
   sast-semgrep:
     name: SAST - Semgrep
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: read
       security-events: write
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - name: Run Semgrep SAST scan
         run: |
-          docker run --rm -v "${{ github.workspace }}:/src" -w /src semgrep/semgrep:1.102.0 \
+          docker run --rm -v "${{ github.workspace }}:/src" -w /src semgrep/semgrep:1.102.0@sha256:cef085245254d15c66d96be413c730f0b458823a1d0c39afbc12f705b664ce8f \
             semgrep scan --config p/default --config p/owasp-top-ten --config p/javascript --config p/typescript --sarif --output=semgrep.sarif
       - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         if: always() && hashFiles('semgrep.sarif') != ''
@@ -149,8 +206,11 @@ jobs:
   build:
     name: Build Applications
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           run_install: false
@@ -180,6 +240,7 @@ jobs:
   docker-scan:
     name: Docker Build & Scan (${{ matrix.app }})
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -192,18 +253,27 @@ jobs:
             directory: frontend
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - name: Build image
+        id: image-build
         run: docker build -f "apps/${{ matrix.directory }}/Dockerfile" -t "trstprep-${{ matrix.app }}" .
       - uses: ./.github/actions/setup-trivy
       - name: Scan image
         run: trivy image --ignore-unfixed --format table --exit-code 1 --severity HIGH,CRITICAL "trstprep-${{ matrix.app }}"
+      - name: Smoke baked image against disposable local services
+        if: ${{ !cancelled() && steps['image-build'].outcome == 'success' }}
+        run: timeout 360s bash scripts/docker-image-smoke.sh "${{ matrix.app }}" "trstprep-${{ matrix.app }}"
 
   test-migrations:
     name: Test Migrations
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       # Disposable service credential. This service is provisioned only for this job.
       CI_POSTGRES_PASSWORD: ci-only-postgres
+      TRSTPREP_DISPOSABLE_BOOTSTRAP: "1"
+      ALLOW_STAGING_MIGRATIONS: "false"
     services:
       postgres:
         # Migration 000 needs vector and pg_cron; later policies use Supabase auth helpers.
@@ -213,7 +283,7 @@ jobs:
           POSTGRES_DB: postgres
           POSTGRES_PASSWORD: ${{ env.CI_POSTGRES_PASSWORD }}
         ports:
-          - 5432:5432
+          - "127.0.0.1:5432:5432"
         options: >-
           --health-cmd "pg_isready -h localhost -U postgres -d postgres"
           --health-interval 10s
@@ -221,6 +291,8 @@ jobs:
           --health-retries 5
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           run_install: false
@@ -228,21 +300,57 @@ jobs:
         with:
           node-version: '22'
           cache: 'pnpm'
-      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter trstprep-monorepo --filter trstprep-backend... install --frozen-lockfile
       - name: Restore schema-only checkpoint through migration 182
         env:
           TRSTPREP_DISPOSABLE_BOOTSTRAP: '1'
         run: |
-          export DATABASE_URL="postgresql://postgres:${CI_POSTGRES_PASSWORD}@localhost:5432/postgres"
+          export DATABASE_URL="postgresql://postgres:${CI_POSTGRES_PASSWORD}@127.0.0.1:5432/postgres"
           node scripts/install-bootstrap-baseline.mjs
       - name: Run migrations against test database
         run: |
-          export DATABASE_URL="postgresql://postgres:${CI_POSTGRES_PASSWORD}@localhost:5432/postgres"
+          export DATABASE_URL="postgresql://postgres:${CI_POSTGRES_PASSWORD}@127.0.0.1:5432/postgres"
           node scripts/run-migrations.mjs
       - name: Run database schema & relationship integrity audit
         run: |
-          export DATABASE_URL="postgresql://postgres:${CI_POSTGRES_PASSWORD}@localhost:5432/postgres"
+          export DATABASE_URL="postgresql://postgres:${CI_POSTGRES_PASSWORD}@127.0.0.1:5432/postgres"
+          export DB_ENCRYPTION_KEY="$(openssl rand -hex 32)"
           node scripts/run-database-audit.js
+          node scripts/verify-disposable-db.mjs
+          node scripts/run-migrations.mjs
+          node scripts/verify-disposable-db.mjs
+      - name: Rehearse adaptive ownership and Hindi search policies (rollback-only)
+        env:
+          TRSTPREP_DB_POLICY_REHEARSAL: "1"
+        run: |
+          export DATABASE_URL="postgresql://postgres:${CI_POSTGRES_PASSWORD}@127.0.0.1:5432/postgres"
+          node scripts/verify-disposable-policies.mjs
+      - name: Rehearse encrypted backup and restore using synthetic data only
+        env:
+          TRSTPREP_BACKUP_REHEARSAL: "1"
+          TRSTPREP_CI_DB_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          # Use the exact PG17 clients in the pinned service rather than the
+          # runner's potentially older pg_dump. Pass libpq values by env only.
+          [[ "$TRSTPREP_CI_DB_CONTAINER" =~ ^[a-f0-9]{64}$ ]]
+          expected_image="supabase/postgres:17.6.1.063@sha256:178f0976b54a39237096bfa310c1a352dbc82fb1b08dda45cdb8acb5d40c1426"
+          test "$(docker inspect --format '{{.Config.Image}}' "$TRSTPREP_CI_DB_CONTAINER")" = "$expected_image"
+          tools="$(mktemp -d "$RUNNER_TEMP/trstprep-pg-tools.XXXXXXXX")"
+          trap 'rm -rf "$tools"' EXIT
+          for tool in pg_dump pg_restore; do
+            cat > "$tools/$tool" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          tool="$(basename "$0")"
+          exec docker exec -i --env PGHOST --env PGPORT --env PGUSER --env PGPASSWORD --env PGDATABASE --env PGCONNECT_TIMEOUT "$TRSTPREP_CI_DB_CONTAINER" "$tool" "$@"
+          SH
+            chmod 700 "$tools/$tool"
+          done
+          export PATH="$tools:$PATH"
+          export DATABASE_URL="postgresql://postgres:${CI_POSTGRES_PASSWORD}@127.0.0.1:5432/postgres"
+          node --test scripts/tests/backup-rehearsal.test.mjs
+          node scripts/rehearse-db-backup.mjs --run
 
       - name: Rehearse actual assessment HTTP routes in disposable schema (stage only)
         if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'stage/revision-artifact-')
@@ -250,16 +358,20 @@ jobs:
           NODE_ENV: test
           TRSTPREP_DISPOSABLE_BOOTSTRAP: '1'
           TRSTPREP_ARTIFACT_HTTP_DISPOSABLE: '1'
+          # Only this explicit staging rehearsal opts in on the disposable
+          # CI service. The main migration test validates the default path.
+          ALLOW_STAGING_MIGRATIONS: 'true'
         run: |
           set -euo pipefail
           export DATABASE_URL="postgresql://postgres:${CI_POSTGRES_PASSWORD}@127.0.0.1:5432/postgres"
+          node scripts/run-migrations.mjs
           timeout 180s env TRSTPREP_ARTIFACT_HTTP_ROLE=owner node apps/backend/scripts/artifact-http-rehearsal.mjs
           timeout 180s env TRSTPREP_ARTIFACT_HTTP_ROLE=restricted node apps/backend/scripts/artifact-http-rehearsal.mjs
 
   # Real Express composition and an isolated PostgreSQL connection.
   # No production URL, migrations, Redis, login, or load scenarios.
   k6-smoke:
-    name: k6 Smoke (HTTP + PostgreSQL)
+    name: k6 Smoke (HTTP + PostgreSQL) # Health-only; not a load test
     runs-on: ubuntu-latest
     timeout-minutes: 8
     services:
@@ -286,7 +398,7 @@ jobs:
         with:
           node-version: '22'
           cache: 'pnpm'
-      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter trstprep-monorepo --filter trstprep-backend... install --frozen-lockfile
       - name: Run bounded smoke on the actual health route
         env:
           NODE_ENV: test
@@ -327,6 +439,7 @@ jobs:
   verification-gate:
     name: Build All
     runs-on: ubuntu-latest
+    timeout-minutes: 3
     if: ${{ always() }}
     needs: [build, lint, test, tear-pbt, tear-mbt, repository-checks, test-migrations, sast-codeql, sast-semgrep, data-guard, docker-scan, k6-smoke]
     steps:

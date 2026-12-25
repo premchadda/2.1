@@ -14,7 +14,11 @@ const questionSearchService = {
   },
 
   async searchByText(queryText, options = {}) {
-    if (!queryText || queryText.trim().length === 0) {
+    if (
+      typeof queryText !== "string" ||
+      queryText.trim().length === 0 ||
+      queryText.length > 2000
+    ) {
       throw new Error("Search query is required");
     }
     return QuestionSearchIndex.searchByText(queryText, options);
@@ -53,6 +57,10 @@ const questionSearchService = {
       if (n < perPage) break;
     }
     return indexed;
+  },
+
+  async refreshBilingualRows(limit = 50, afterId = "0") {
+    return QuestionSearchIndex.refreshBilingualRows(limit, afterId);
   },
 
   async removeFromIndex(questionId) {

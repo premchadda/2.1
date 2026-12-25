@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
 import { useNavigate } from "react-router-dom";
@@ -1215,7 +1216,16 @@ export default function UserActivityLog() {
             return (
               <div
                 key={activity.id || idx}
+                role="button"
+                tabIndex={0}
+                aria-label={`Inspect activity for ${activity.userName}`}
                 onClick={() => setSelectedActivity(activity)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    setSelectedActivity(activity);
+                  }
+                }}
                 className="relative bg-white dark:bg-gray-900 p-4 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs hover:shadow-md transition-all card-hover-transitive cursor-pointer group"
               >
                 {/* Timeline node icon */}
@@ -1269,7 +1279,7 @@ export default function UserActivityLog() {
                         minute: "2-digit",
                       })}
                     </span>
-                    <span className="text-xs font-bold text-indigo-600 dark:text-indigo-400 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                    <span className="text-xs font-bold text-indigo-600 dark:text-indigo-400 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity">
                       Inspect <ArrowUpRight className="w-3.5 h-3.5" />
                     </span>
                   </div>
@@ -1381,9 +1391,11 @@ export default function UserActivityLog() {
 
       {/* 5. Activity Detail Slide-Over / Modal */}
       {selectedActivity && (
-        <div
+        <DialogSurface
           className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-fade-in"
-          role="dialog"
+
+          label="Activity Telemetry"
+          onDismiss={() => setSelectedActivity(null)}
         >
           <div className="relative w-full max-w-lg bg-white dark:bg-gray-900 rounded-3xl shadow-2xl border border-gray-100 dark:border-gray-800 overflow-hidden animate-modal-pop">
             {/* Header */}
@@ -1405,6 +1417,8 @@ export default function UserActivityLog() {
               </div>
               <button
                 onClick={() => setSelectedActivity(null)}
+                aria-label="Close activity details"
+                data-dialog-initial-focus
                 className="p-1.5 rounded-full hover:bg-gray-200 dark:hover:bg-gray-800 text-gray-400 hover:text-gray-700 dark:hover:text-white transition-colors"
               >
                 <X className="w-5 h-5" />
@@ -1501,7 +1515,7 @@ export default function UserActivityLog() {
               </button>
             </div>
           </div>
-        </div>
+        </DialogSurface>
       )}
     </div>
   );

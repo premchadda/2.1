@@ -1,14 +1,24 @@
-FROM node:22-alpine AS builder
+FROM node:22-alpine3.25@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS builder
 WORKDIR /app
 
 ARG VITE_API_URL
 ARG VITE_MAIN_SITE_URL
 ARG VITE_SOCKET_URL
 ARG VITE_FRONTEND_URL
+ARG VITE_BACKEND_URL
+ARG VITE_ADMIN_SITE_URL
+ARG VITE_STUDENT_PORTAL_URL
+ARG VITE_SENTRY_DSN
+ARG VITE_APP_VERSION
 ENV VITE_API_URL=${VITE_API_URL}
 ENV VITE_MAIN_SITE_URL=${VITE_MAIN_SITE_URL}
 ENV VITE_SOCKET_URL=${VITE_SOCKET_URL}
 ENV VITE_FRONTEND_URL=${VITE_FRONTEND_URL}
+ENV VITE_BACKEND_URL=${VITE_BACKEND_URL}
+ENV VITE_ADMIN_SITE_URL=${VITE_ADMIN_SITE_URL}
+ENV VITE_STUDENT_PORTAL_URL=${VITE_STUDENT_PORTAL_URL}
+ENV VITE_SENTRY_DSN=${VITE_SENTRY_DSN}
+ENV VITE_APP_VERSION=${VITE_APP_VERSION}
 
 RUN npm install -g pnpm@11.29.1
 
@@ -28,20 +38,16 @@ RUN pnpm --filter trstprep-admin run build
 
 # FIX 2.17: Run as non-root user in production
 FROM nginx:1.30.8-alpine-slim@sha256:e9eaa7298465eab06d618c51556fdcf3fb5061f9ff40bd28ee898fbd7ee7f900
-RUN apk upgrade --no-cache
 COPY --from=builder /app/apps/admin-panel/dist /usr/share/nginx/html
-COPY apps/admin-panel/nginx.conf /etc/nginx/conf.d/default.conf
-RUN chown -R nginx:nginx /usr/share/nginx/html && \
-    chown -R nginx:nginx /var/cache/nginx && \
-    chown -R nginx:nginx /var/log/nginx && \
-    touch /var/run/nginx.pid && \
-    chown -R nginx:nginx /var/run/nginx.pid
-
+COPY apps/admin-panel/nginx.conf /etc/nginx/nginx.conf
+# Static files/config remain root-owned and read-only. The only mutable nginx
+# paths are explicitly under /tmp (tmpfs in Compose).
 USER nginx
+EXPOSE 8080
 
-EXPOSE 80
-
+# Skip the base entrypoint scripts; they try to modify /etc/nginx at startup.
+ENTRYPOINT []
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-  CMD wget -q --spider http://localhost/ || exit 1
+  CMD ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/index.html"]
 
 CMD ["nginx", "-g", "daemon off;"]

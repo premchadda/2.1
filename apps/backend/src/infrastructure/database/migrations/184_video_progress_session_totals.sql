@@ -1,7 +1,5 @@
 -- Per-session high-water marks let retrying or out-of-order telemetry
 -- contribute each watched second at most once across backend instances.
-SET LOCAL lock_timeout = '5s';
-
 CREATE TABLE IF NOT EXISTS public.video_progress_session_totals (
     user_id INTEGER NOT NULL,
     video_id VARCHAR(100) NOT NULL,

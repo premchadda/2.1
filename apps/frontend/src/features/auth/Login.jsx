@@ -1,3 +1,4 @@
+import { useAccessibleDialog } from "@trstprep/shared-hooks/useAccessibleDialog.js";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
@@ -118,14 +119,6 @@ function Login() {
     }
   }, [isSubmitting, loading, location, navigate]);
 
-  useEffect(() => {
-    const onKey = (e) => {
-      if (e.key === "Escape" && !isSubmitting && !loading) handleClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [handleClose, isSubmitting, loading]);
-
   let from = "/dashboard";
   const redirectParam = searchParams.get("redirect");
   if (
@@ -151,52 +144,15 @@ function Login() {
     from = redirectParam;
   }
 
-  // Move focus into the modal on open and restore it to the trigger on close.
-  const dialogRef = useRef(null);
-  useEffect(() => {
-    const prevFocused = document.activeElement;
-    const node = dialogRef.current;
-    if (node) {
-      const focusable = node.querySelector(
-        'input:not([type="hidden"]), button, [href], select, textarea, [tabindex]:not([tabindex="-1"])',
-      );
-      (focusable || node).focus();
-    }
-    return () => {
-      if (prevFocused && typeof prevFocused.focus === "function")
-        prevFocused.focus();
-    };
-  }, []);
-
-  // Keep Tab inside the modal. Without this, Tab walks straight out into the
-  // background <Home /> page that sits underneath the overlay.
-  const handleDialogKeyDown = (e) => {
-    if (e.key !== "Tab") return;
-    const node = dialogRef.current;
-    if (!node) return;
-    const focusable = Array.from(
-      node.querySelectorAll(
-        'input:not([type="hidden"]):not([disabled]), button:not([disabled]), a[href], select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-      ),
-    ).filter((el) => el.offsetWidth > 0 || el.offsetHeight > 0);
-    if (focusable.length === 0) {
-      e.preventDefault();
-      node.focus();
-      return;
-    }
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    const active = document.activeElement;
-    if (e.shiftKey) {
-      if (active === first || !node.contains(active)) {
-        e.preventDefault();
-        last.focus();
-      }
-    } else if (active === last || !node.contains(active)) {
-      e.preventDefault();
-      first.focus();
-    }
-  };
+  const dialogRef = useAccessibleDialog({
+    open: !showSessionConflict,
+    onDismiss: handleClose,
+    dismissDisabled: isSubmitting || loading,
+  });
+  const conflictDialogRef = useAccessibleDialog({
+    open: showSessionConflict,
+    dismissDisabled: true,
+  });
 
   // If the user is already authenticated — validated, cached, or merely hinted
   // by a persisted session marker — send them to the protected route on the
@@ -312,6 +268,8 @@ function Login() {
   if (showSessionConflict) {
     return createPortal(
       <div
+        ref={conflictDialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="session-conflict-title"
@@ -319,9 +277,6 @@ function Login() {
       >
         {/* Modal Container */}
         <div
-          ref={dialogRef}
-          tabIndex={-1}
-          onKeyDown={handleDialogKeyDown}
           className="relative w-full max-w-md bg-white dark:bg-gray-900 rounded-2xl sm:rounded-3xl shadow-2xl border border-amber-500/20 dark:border-amber-500/30 overflow-hidden animate-scale-in z-10"
           onClick={(e) => e.stopPropagation()}
         >
@@ -478,6 +433,7 @@ function Login() {
                   setShowSessionConflict(false);
                   navigate(from, { replace: true, state: {} });
                 }}
+                data-dialog-initial-focus
                 disabled={revoking}
                 className="flex items-center justify-center gap-1.5 py-2.5 px-2.5 sm:px-3 bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 text-xs sm:text-xs font-medium rounded-xl transition-all duration-200 cursor-pointer text-center group"
               >
@@ -508,9 +464,8 @@ function Login() {
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-label="Login"
+        aria-label={twoFAStep ? "Two-Factor Authentication" : "Login"}
         tabIndex={-1}
-        onKeyDown={handleDialogKeyDown}
         className="relative w-[min(100%,28rem)] lg:w-[min(100%,60rem)] max-h-[92vh] max-h-[92dvh] overflow-hidden bg-white dark:bg-gray-800 rounded-3xl shadow-2xl animate-scale-in flex flex-col lg:flex-row"
         onClick={(e) => e.stopPropagation()}
       >

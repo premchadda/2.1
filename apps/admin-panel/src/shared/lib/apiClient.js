@@ -14,6 +14,7 @@ import {
   createRefreshQueue,
   getCsrfToken,
   hasUnsafeApiUrlPrefix,
+  isAuthEndpoint,
   isValidApiEndpoint,
   logger,
   readResponseCsrfToken,
@@ -148,11 +149,11 @@ apiClient.interceptors.response.use(
       error.response &&
       (error.response.status === 401 || error.response.status === 419)
     ) {
-      const isAuthEndpoint = [
-        "/auth/login",
-        "/auth/register",
-        "/auth/refresh",
-      ].some((path) => originalRequest?.url?.startsWith(path));
+      const authRequest = isAuthEndpoint(
+        originalRequest,
+        ["/auth/login", "/auth/register", "/auth/refresh"],
+        apiUrl,
+      );
       const hasAnySessionHint = () => {
         try {
           return Boolean(
@@ -165,8 +166,8 @@ apiClient.interceptors.response.use(
           return true;
         }
       };
-      if (isAuthEndpoint || !hasAnySessionHint()) {
-        if (isAuthEndpoint && typeof window !== "undefined") {
+      if (authRequest || !hasAnySessionHint()) {
+        if (authRequest && typeof window !== "undefined") {
           window.dispatchEvent(new Event("unauthorized"));
         }
         return Promise.reject(

@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useEffect, useMemo, useCallback, memo } from "react";
 import { createPortal } from "react-dom";
 import { logger } from "@trstprep/shared-config";
@@ -1018,6 +1019,7 @@ function SectionsManager({ testId: propTestId } = {}) {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (saving) return;
 
     // Validate before submit
     const validationErrors = validateSection(formData, editingId);
@@ -1329,6 +1331,7 @@ function SectionsManager({ testId: propTestId } = {}) {
 
   const handleSaveAlias = async (e) => {
     e.preventDefault();
+    if (aliasSaving) return;
     const canonical = aliasForm.canonical_name.trim();
     const aliasName = aliasForm.alias_name.trim();
     if (!canonical || !aliasName) {
@@ -2629,10 +2632,12 @@ function SectionsManager({ testId: propTestId } = {}) {
       {/* Form Modal */}
       {showForm && (
         <SectionEditorOverlay className="fixed inset-0 z-[10000] flex items-center justify-center p-2 sm:p-4 overflow-y-auto bg-slate-900/60 backdrop-blur-sm">
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="section-editor-title"
+          <DialogSurface
+            labelledBy="section-editor-title"
+            onDismiss={closeForm}
+            dismissDisabled={saving}
+            aria-busy={saving}
+
             className="relative w-full max-w-3xl sm:my-8 bg-white dark:bg-gray-800 shadow-2xl rounded-2xl ring-1 ring-slate-900/5 max-h-[min(94vh,94dvh)] flex flex-col overflow-hidden"
           >
             {/* Header */}
@@ -2655,7 +2660,9 @@ function SectionsManager({ testId: propTestId } = {}) {
                   </div>
                 </div>
                 <button
-                  onClick={closeForm}
+                  onClick={(event) => {
+                    if (!saving) closeForm(event);
+                  }}
                   disabled={saving}
                   className="min-h-10 min-w-10 shrink-0 p-1.5 text-white/80 hover:text-white hover:bg-white/15 rounded-lg transition-colors"
                   aria-label="Close"
@@ -3492,7 +3499,9 @@ function SectionsManager({ testId: propTestId } = {}) {
             <div className="grid shrink-0 grid-cols-2 gap-2 border-t border-slate-200 bg-white px-3.5 py-2.5 dark:border-gray-700 dark:bg-gray-800 sm:gap-3 sm:px-6 [&>button]:min-h-11 [&>button]:min-w-0">
               <button
                 type="button"
-                onClick={closeForm}
+                onClick={(event) => {
+                  if (!saving) closeForm(event);
+                }}
                 disabled={saving}
                 className="flex-1 px-4 py-2.5 text-sm font-medium text-slate-700 bg-white dark:bg-gray-800 border border-slate-300 rounded-lg shadow-sm hover:bg-slate-50 hover:border-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-500/20 transition-colors"
               >
@@ -3517,18 +3526,23 @@ function SectionsManager({ testId: propTestId } = {}) {
                 )}
               </button>
             </div>
-          </div>
+          </DialogSurface>
         </SectionEditorOverlay>
       )}
 
       {/* Section Aliases Modal */}
       {showAliasesModal && (
-        <div
+        <DialogSurface
+          labelledBy="section-aliases-modal-title"
+          onDismiss={() => {
+            setShowAliasesModal(false);
+            setEditingAliasId(null);
+            setAliasForm({ canonical_name: "", alias_name: "" });
+          }}
+          dismissDisabled={aliasSaving}
+          aria-busy={aliasSaving}
+          closeOnBackdrop
           className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="section-aliases-modal-title"
-          onClick={() => setShowAliasesModal(false)}
         >
           <div
             className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-200 dark:border-gray-700 shadow-2xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden"
@@ -3548,12 +3562,16 @@ function SectionsManager({ testId: propTestId } = {}) {
                 </p>
               </div>
               <button
+                disabled={aliasSaving}
                 type="button"
                 aria-label="Close aliases modal"
-                onClick={() => {
-                  setShowAliasesModal(false);
-                  setEditingAliasId(null);
-                  setAliasForm({ canonical_name: "", alias_name: "" });
+                onClick={(event) => {
+                  if (!aliasSaving)
+                    (() => {
+                      setShowAliasesModal(false);
+                      setEditingAliasId(null);
+                      setAliasForm({ canonical_name: "", alias_name: "" });
+                    })(event);
                 }}
                 className="p-2 rounded-lg text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-700"
               >
@@ -3702,7 +3720,7 @@ function SectionsManager({ testId: propTestId } = {}) {
               )}
             </div>
           </div>
-        </div>
+        </DialogSurface>
       )}
     </div>
   );

@@ -251,6 +251,38 @@ describe("Authoritative section navigation", () => {
     expect(JSON.parse(localStorage.getItem(key)).answers[0]).toBe(0);
   });
 
+  it("resynchronizes authoritative section deadlines before resuming after a pause", async () => {
+    const initial = prior({ deadlines: makeDeadlines(), serverTime: new Date().toISOString() });
+    mocks.post.mockImplementation(async (url) => {
+      if (url === "/api/attempt/pause" || url === "/api/attempt/resume") {
+        return { data: { data: { remainingTime: 55, questionAttempts: [] } } };
+      }
+      return { data: { data: initial } };
+    });
+    let settleTiming;
+    mocks.get.mockImplementation((url) => {
+      if (url === "/api/tests/10/attempts/200/deadlines") {
+        return new Promise((resolve) => { settleTiming = resolve; });
+      }
+      return Promise.resolve({ data: { data: {} } });
+    });
+    mount();
+    await screen.findByText("Alpha");
+    fireEvent.click(screen.getByRole("button", { name: "Pause Test" }));
+    expect(await screen.findByRole("dialog", { name: "Test Paused" })).toBeVisible();
+    fireEvent.click(screen.getByRole("dialog", { name: "Test Paused" }).querySelector("button"));
+    await waitFor(() =>
+      expect(mocks.get).toHaveBeenCalledWith("/api/tests/10/attempts/200/deadlines"),
+    );
+    expect(screen.getByRole("dialog", { name: "Test Paused" })).toBeVisible();
+    await act(async () => settleTiming({ data: { data: {
+      deadlines: makeDeadlines(), serverNow: new Date().toISOString(),
+    } } }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Test Paused" })).not.toBeInTheDocument(),
+    );
+  });
+
   it("maps canonical keys and projects a server deadline across clock skew", () => {
     const timing = readSectionDeadlines({ deadlines: [
       { key: "s1", name: "General", deadlineAt: "2026-12-23T12:01:00Z" },

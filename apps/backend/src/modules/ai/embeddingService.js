@@ -15,6 +15,7 @@ import {
 
 import { pool } from "../../infrastructure/database/postgres-helpers.js";
 import AiGenerationLog from "../../data/models/ai/AiGenerationLog.js";
+import { truncateEmbeddingInput } from "./embeddingInput.js";
 
 const EMBEDDING_CONFIG = {
   embeddingModel: process.env.EMBEDDING_MODEL || "text-embedding-3-small",
@@ -31,7 +32,7 @@ const EMBEDDING_CONFIG = {
 };
 
 const estimateTokens = (text) =>
-  Math.max(1, Math.ceil(String(text || "").length / 4));
+  Math.max(1, Math.ceil(Buffer.byteLength(String(text || ""), "utf8") / 4));
 
 /**
  * Fail closed when the provider returns an error-shape payload, and assert
@@ -84,7 +85,10 @@ async function generateEmbedding(text, options = {}) {
     );
   }
 
-  const truncatedText = text.substring(0, EMBEDDING_CONFIG.maxTokensPerChunk);
+  const truncatedText = truncateEmbeddingInput(
+    text,
+    EMBEDDING_CONFIG.maxTokensPerChunk,
+  );
 
   let lastError = null;
   for (let attempt = 0; attempt <= retries; attempt++) {

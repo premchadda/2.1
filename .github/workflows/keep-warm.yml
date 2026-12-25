@@ -2,10 +2,12 @@ name: Keep Render Backend Warm
 
 on:
   schedule:
-    # Ping every 10 minutes to keep the Render service warm and avoid cold starts.
-    # NOTE (H21): ~4,320 runs/month exceeds the GitHub Actions free tier (2,000 min/mo).
-    # Prefer an external uptime monitor (e.g., UptimeRobot / cron-job.org) or scope to peak hours.
-    - cron: "*/10 * * * *"
+    # UTC, every ten minutes staggered away from the top of the hour.
+    # Keep the default 24-hour cadence; select "peak" in repository Actions
+    # variable TRSTPREP_KEEP_WARM_MODE to skip off-peak runner jobs.
+    # Peak: 06:30–11:29 and 17:30–22:29 IST (60 pings/day).
+    - cron: '3-53/10 1-5,12-16 * * *'
+    - cron: '3-53/10 0,6-11,17-23 * * *'
   workflow_dispatch:
 
 permissions:
@@ -13,6 +15,13 @@ permissions:
 
 jobs:
   ping:
+    # Default (unset or unrecognized mode) preserves always-on pings.
+    # "off" disables scheduled pings only; manual dispatch still works.
+    if: >-
+      github.event_name != 'schedule' ||
+      (vars.TRSTPREP_KEEP_WARM_MODE != 'off' &&
+        (vars.TRSTPREP_KEEP_WARM_MODE != 'peak' ||
+          github.event.schedule == '3-53/10 1-5,12-16 * * *'))
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:

@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useRef, useEffect } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
@@ -52,7 +53,9 @@ export default function VideoPlayer({ isOpen, onClose, videoData }) {
       video.removeEventListener("durationchange", handleDurationChange);
       video.removeEventListener("ended", handleEnded);
     };
-  }, []);
+  }, [isOpen]);
+
+  useEffect(() => () => clearTimeout(controlsTimeout.current), [isOpen]);
 
   const togglePlay = () => {
     const video = videoRef.current;
@@ -68,11 +71,9 @@ export default function VideoPlayer({ isOpen, onClose, videoData }) {
 
   const handleSeek = (e) => {
     const video = videoRef.current;
-    if (!video) return;
-
-    const rect = e.currentTarget.getBoundingClientRect();
-    const pos = (e.clientX - rect.left) / rect.width;
-    video.currentTime = pos * duration;
+    if (!video || !Number.isFinite(duration) || duration <= 0) return;
+    video.currentTime = Math.max(0, Math.min(duration, Number(e.target.value)));
+    setCurrentTime(video.currentTime);
   };
 
   const handleVolumeChange = (e) => {
@@ -98,12 +99,25 @@ export default function VideoPlayer({ isOpen, onClose, videoData }) {
     }
   };
 
+  useEffect(() => {
+    const updateFullscreen = () =>
+      setIsFullscreen(
+        Boolean(document.fullscreenElement || document.webkitFullscreenElement),
+      );
+    document.addEventListener("fullscreenchange", updateFullscreen);
+    document.addEventListener("webkitfullscreenchange", updateFullscreen);
+    return () => {
+      document.removeEventListener("fullscreenchange", updateFullscreen);
+      document.removeEventListener("webkitfullscreenchange", updateFullscreen);
+    };
+  }, []);
+
   const toggleFullscreen = async () => {
     const container = containerRef.current;
     if (!container) return;
 
     try {
-      if (!isFullscreen) {
+      if (!document.fullscreenElement && !document.webkitFullscreenElement) {
         if (container.requestFullscreen) {
           await container.requestFullscreen();
         } else if (container.webkitRequestFullscreen) {
@@ -166,7 +180,16 @@ export default function VideoPlayer({ isOpen, onClose, videoData }) {
   if (!isOpen || typeof document === "undefined") return null;
 
   return createPortal(
-    <div className="fixed inset-0 bg-black/80 backdrop-blur-xs z-[9999] flex items-center justify-center p-4 animate-fade-in">
+    <DialogSurface
+      label={String(videoData?.title || "").trim() || "Video player"}
+      onDismiss={() => {
+        if (document.fullscreenElement || document.webkitFullscreenElement)
+          void toggleFullscreen();
+        else if (showSettings) setShowSettings(false);
+        else onClose?.();
+      }}
+      className="fixed inset-0 bg-black/80 backdrop-blur-xs z-[9999] flex items-center justify-center p-4 animate-fade-in"
+    >
       <div
         ref={containerRef}
         className="relative w-full max-w-4xl bg-black rounded-2xl overflow-hidden shadow-2xl border border-gray-800"
@@ -185,7 +208,9 @@ export default function VideoPlayer({ isOpen, onClose, videoData }) {
           {/* Close Button */}
           <button
             onClick={onClose}
-            className={`absolute top-3 right-3 z-50 p-1.5 bg-black/60 hover:bg-black/80 text-white rounded-full transition-all ${
+            aria-label="Close video player"
+            data-dialog-initial-focus
+            className={`absolute top-3 right-3 z-50 p-1.5 bg-black/60 hover:bg-black/80 text-white rounded-full transition-all focus:opacity-100 ${
               showControls ? "opacity-100" : "opacity-0"
             }`}
           >
@@ -196,6 +221,7 @@ export default function VideoPlayer({ isOpen, onClose, videoData }) {
           {!isPlaying && (
             <button
               onClick={togglePlay}
+              aria-label="Play video"
               className="absolute inset-0 m-auto w-16 h-16 bg-black/50 hover:bg-black/70 rounded-full flex items-center justify-center transition-all"
             >
               <Play className="w-8 h-8 text-white ml-1" />
@@ -218,23 +244,33 @@ export default function VideoPlayer({ isOpen, onClose, videoData }) {
 
           {/* Controls */}
           <div
-            className={`absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/90 to-transparent px-4 pt-8 pb-3 transition-all ${
+            className={`absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/90 to-transparent px-4 pt-8 pb-3 transition-all focus-within:opacity-100 focus-within:translate-y-0 ${
               showControls
                 ? "opacity-100 translate-y-0"
                 : "opacity-0 translate-y-4"
             }`}
           >
             {/* Progress Bar */}
-            <div
-              className="w-full h-1 bg-white/30 rounded-full mb-3 cursor-pointer group"
-              onClick={handleSeek}
-            >
+            <div className="relative w-full h-1 bg-white/30 rounded-full mb-3 cursor-pointer group">
               <div
                 className="h-full bg-white rounded-full relative"
-                style={{ width: `${(currentTime / duration) * 100}%` }}
+                style={{
+                  width: `${duration > 0 ? (currentTime / duration) * 100 : 0}%`,
+                }}
               >
                 <div className="absolute right-0 top-1/2 -translate-y-1/2 w-3 h-3 bg-white rounded-full opacity-0 group-hover:opacity-100 transition-opacity" />
               </div>
+              <input
+                type="range"
+                aria-label="Seek video"
+                min="0"
+                max={Number.isFinite(duration) ? duration : 0}
+                step="0.1"
+                value={Number.isFinite(currentTime) ? currentTime : 0}
+                disabled={!Number.isFinite(duration) || duration <= 0}
+                onChange={handleSeek}
+                className="absolute inset-x-0 -top-2 w-full h-5 opacity-0 focus:opacity-100 cursor-pointer"
+              />
             </div>
 
             <div className="flex items-center justify-between gap-2">
@@ -242,6 +278,7 @@ export default function VideoPlayer({ isOpen, onClose, videoData }) {
               <div className="flex items-center gap-1">
                 <button
                   onClick={togglePlay}
+                  aria-label={isPlaying ? "Pause video" : "Play video"}
                   className="p-1.5 hover:bg-white/10 rounded-full transition-colors"
                 >
                   {isPlaying ? (
@@ -252,12 +289,14 @@ export default function VideoPlayer({ isOpen, onClose, videoData }) {
                 </button>
                 <button
                   onClick={() => skip(-10)}
+                  aria-label="Back 10 seconds"
                   className="p-1.5 hover:bg-white/10 rounded-full transition-colors"
                 >
                   <SkipBack className="w-4 h-4 text-white" />
                 </button>
                 <button
                   onClick={() => skip(10)}
+                  aria-label="Forward 10 seconds"
                   className="p-1.5 hover:bg-white/10 rounded-full transition-colors"
                 >
                   <SkipForward className="w-4 h-4 text-white" />
@@ -267,6 +306,7 @@ export default function VideoPlayer({ isOpen, onClose, videoData }) {
                 <div className="flex items-center gap-1 group">
                   <button
                     onClick={toggleMute}
+                    aria-label={isMuted ? "Unmute video" : "Mute video"}
                     className="p-1.5 hover:bg-white/10 rounded-full transition-colors"
                   >
                     {isMuted ? (
@@ -283,7 +323,7 @@ export default function VideoPlayer({ isOpen, onClose, videoData }) {
                     step="0.1"
                     value={isMuted ? 0 : volume}
                     onChange={handleVolumeChange}
-                    className="w-0 group-hover:w-16 transition-all opacity-0 group-hover:opacity-100"
+                    className="w-0 group-hover:w-16 focus:w-16 transition-all opacity-0 group-hover:opacity-100 focus:opacity-100"
                   />
                 </div>
 
@@ -297,6 +337,8 @@ export default function VideoPlayer({ isOpen, onClose, videoData }) {
                 <div className="relative">
                   <button
                     onClick={() => setShowSettings(!showSettings)}
+                    aria-label="Playback settings"
+                    aria-expanded={showSettings}
                     className="p-1.5 hover:bg-white/10 rounded-full transition-colors"
                   >
                     <Settings className="w-4 h-4 text-white" />
@@ -310,6 +352,7 @@ export default function VideoPlayer({ isOpen, onClose, videoData }) {
                         <button
                           key={rate}
                           onClick={() => changePlaybackRate(rate)}
+                          aria-pressed={playbackRate === rate}
                           className={`w-full text-left px-2 py-1 rounded text-xs transition-colors ${
                             playbackRate === rate
                               ? "bg-white/20 text-white"
@@ -324,6 +367,9 @@ export default function VideoPlayer({ isOpen, onClose, videoData }) {
                 </div>
                 <button
                   onClick={toggleFullscreen}
+                  aria-label={
+                    isFullscreen ? "Exit fullscreen" : "Enter fullscreen"
+                  }
                   className="p-1.5 hover:bg-white/10 rounded-full transition-colors"
                 >
                   {isFullscreen ? (
@@ -337,7 +383,7 @@ export default function VideoPlayer({ isOpen, onClose, videoData }) {
           </div>
         </div>
       </div>
-    </div>,
+    </DialogSurface>,
     document.body,
   );
 }

@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef } from "react";
+import { useAccessibleDialog } from "@trstprep/shared-hooks/useAccessibleDialog.js";
+import { useState, useEffect } from "react";
 import PropTypes from "prop-types";
 import {
   Sparkles,
@@ -59,33 +60,9 @@ export default function SocraticHintModal({
   const [loading, setLoading] = useState(false);
   const [hintData, setHintData] = useState({});
   const [error, setError] = useState(null);
-  const dialogRef = useRef(null);
-  const inFlightHintKeyRef = useRef(null);
+  const dialogRef = useAccessibleDialog({ open: isOpen, onDismiss: onClose });
 
   const questionId = question?.id || question?._id;
-
-  // Escape-to-close + focus move on open, focus restore on close.
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleEsc = (e) => {
-      if (e.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", handleEsc);
-
-    const prevFocused = document.activeElement;
-    dialogRef.current?.focus();
-
-    return () => {
-      document.removeEventListener("keydown", handleEsc);
-      if (
-        prevFocused &&
-        typeof prevFocused.focus === "function" &&
-        document.contains(prevFocused)
-      ) {
-        prevFocused.focus();
-      }
-    };
-  }, [isOpen, onClose]);
 
   useEffect(() => {
     if (!isOpen || !questionId) return;
@@ -94,40 +71,43 @@ export default function SocraticHintModal({
     const cacheKey = `${questionId}_${activeTier}_${language}`;
     const cached = hintData[cacheKey];
     if (cached) {
+      setLoading(false);
+      setError(null);
       if (onHintApplied) {
         onHintApplied({
           questionId,
           tier: activeTier,
-          penaltyFactor: cached.penaltyFactor || 0.05,
+          penaltyFactor: cached.penaltyFactor ?? 0.05,
         });
       }
       return;
     }
 
     let isMounted = true;
-    // Guard against React 18 StrictMode double-invocation firing duplicate POSTs
-    // while the same hint request is already in flight.
-    if (inFlightHintKeyRef.current === cacheKey) return;
-    inFlightHintKeyRef.current = cacheKey;
     const controller = new AbortController();
     setLoading(true);
     setError(null);
 
-    api
-      .post(
-        `/api/intelligence/questions/${questionId}/socratic-hint`,
-        {
-          tier: activeTier,
-          language,
-          telemetry: {
-            timeSpentSeconds: telemetry.timeSpentSeconds || 60,
-            benchmarkTimeSeconds: telemetry.benchmarkTimeSeconds || 60,
-            selectionChanges: telemetry.selectionChanges || 0,
-            idleTimeSeconds: telemetry.idleTimeSeconds || 0,
+    // Defer starting the request until StrictMode's synchronous setup/cleanup
+    // replay has finished. Abort alone cannot undo a POST received by the server.
+    Promise.resolve()
+      .then(() => {
+        if (!isMounted) return;
+        return api.post(
+          `/api/intelligence/questions/${questionId}/socratic-hint`,
+          {
+            tier: activeTier,
+            language,
+            telemetry: {
+              timeSpentSeconds: telemetry.timeSpentSeconds || 60,
+              benchmarkTimeSeconds: telemetry.benchmarkTimeSeconds || 60,
+              selectionChanges: telemetry.selectionChanges || 0,
+              idleTimeSeconds: telemetry.idleTimeSeconds || 0,
+            },
           },
-        },
-        { signal: controller.signal },
-      )
+          { signal: controller.signal },
+        );
+      })
       .then((res) => {
         if (!isMounted) return;
         const data = res.data?.data || res.data || {};
@@ -139,7 +119,7 @@ export default function SocraticHintModal({
           onHintApplied({
             questionId,
             tier: activeTier,
-            penaltyFactor: data.penaltyFactor || 0.05,
+            penaltyFactor: data.penaltyFactor ?? 0.05,
           });
         }
       })
@@ -159,17 +139,11 @@ export default function SocraticHintModal({
         );
       })
       .finally(() => {
-        if (inFlightHintKeyRef.current === cacheKey) {
-          inFlightHintKeyRef.current = null;
-        }
         if (isMounted) setLoading(false);
       });
 
     return () => {
       isMounted = false;
-      if (inFlightHintKeyRef.current === cacheKey) {
-        inFlightHintKeyRef.current = null;
-      }
       controller.abort();
     };
   }, [isOpen, questionId, activeTier, language]);

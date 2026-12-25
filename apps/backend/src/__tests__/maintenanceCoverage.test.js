@@ -13,9 +13,13 @@ import { readFileSync } from "node:fs";
 
 const mockGetPublicSettings = jest.fn();
 const mockPoolQuery = jest.fn();
+const mockRunWithRequestIdentity = jest.fn((identity, fn) => fn());
+jest.unstable_mockModule("../../config/database-replicas.js", () => ({
+  runWithRequestIdentity: (...args) => mockRunWithRequestIdentity(...args),
+}));
 
 jest.unstable_mockModule("../services/SettingsService.js", () => ({
-  getPublicSettings: () => mockGetPublicSettings(),
+  getPublicSettings: (...args) => mockGetPublicSettings(...args),
 }));
 
 jest.unstable_mockModule(
@@ -25,7 +29,7 @@ jest.unstable_mockModule(
   }),
 );
 
-const { maintenanceMiddleware } =
+const { maintenanceMiddleware, invalidateMaintenanceCache } =
   await import("../middleware/maintenance.middleware.js");
 
 const JWT_SECRET = "test-secret-jwt-key-maintenance-32-chars!";
@@ -57,7 +61,9 @@ function makeMocks({ path, authHeader = null, cookies = {} } = {}) {
 describe("maintenance coverage of /api/auth and /api/admin (#61)", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    invalidateMaintenanceCache();
     mockPoolQuery.mockReset();
+    mockGetPublicSettings.mockReset();
     mockGetPublicSettings.mockResolvedValue({
       maintenance: {
         enabled: true,

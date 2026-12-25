@@ -3,9 +3,13 @@ import jwt from "jsonwebtoken";
 
 const mockGetPublicSettings = jest.fn();
 const mockPoolQuery = jest.fn();
+const mockRunWithRequestIdentity = jest.fn((identity, fn) => fn());
+jest.unstable_mockModule("../../config/database-replicas.js", () => ({
+  runWithRequestIdentity: (...args) => mockRunWithRequestIdentity(...args),
+}));
 
 jest.unstable_mockModule("../services/SettingsService.js", () => ({
-  getPublicSettings: () => mockGetPublicSettings(),
+  getPublicSettings: (...args) => mockGetPublicSettings(...args),
 }));
 
 jest.unstable_mockModule(
@@ -17,7 +21,7 @@ jest.unstable_mockModule(
   }),
 );
 
-const { maintenanceMiddleware } =
+const { maintenanceMiddleware, invalidateMaintenanceCache } =
   await import("../middleware/maintenance.middleware.js");
 
 const JWT_SECRET = "test-secret-jwt-key-maintenance-32-chars!";
@@ -53,7 +57,9 @@ function makeMocks({
 describe("maintenanceMiddleware", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    invalidateMaintenanceCache();
     mockPoolQuery.mockReset();
+    mockGetPublicSettings.mockReset();
     mockGetPublicSettings.mockResolvedValue({
       maintenance: {
         enabled: false,
@@ -70,6 +76,76 @@ describe("maintenanceMiddleware", () => {
     await maintenanceMiddleware(req, res, next);
     expect(next).toHaveBeenCalled();
     expect(res.statusCode).toBeNull();
+  });
+
+  it("caches the strict maintenance setting until invalidation and then rechecks", async () => {
+    const first = makeMocks();
+    await maintenanceMiddleware(first.req, first.res, first.next);
+    expect(mockGetPublicSettings).toHaveBeenCalledTimes(1);
+    mockGetPublicSettings.mockResolvedValue({ maintenance: { enabled: true } });
+
+    const cached = makeMocks();
+    await maintenanceMiddleware(cached.req, cached.res, cached.next);
+    expect(mockGetPublicSettings).toHaveBeenCalledTimes(1);
+    expect(cached.next).toHaveBeenCalled();
+
+    invalidateMaintenanceCache();
+    const refreshed = makeMocks();
+    await maintenanceMiddleware(refreshed.req, refreshed.res, refreshed.next);
+    expect(mockGetPublicSettings).toHaveBeenCalledTimes(2);
+    expect(refreshed.res.statusCode).toBe(503);
+    expect(refreshed.next).not.toHaveBeenCalled();
+  });
+
+  it("rechecks strict settings at five seconds and fails closed if that read fails", async () => {
+    const start = Date.now();
+    const clock = jest.spyOn(Date, "now").mockReturnValue(start);
+    try {
+      const first = makeMocks();
+      await maintenanceMiddleware(first.req, first.res, first.next);
+      expect(first.next).toHaveBeenCalled();
+      expect(mockGetPublicSettings).toHaveBeenCalledWith({ strict: true });
+      clock.mockReturnValue(start + 4999);
+      mockGetPublicSettings.mockRejectedValue(new Error("DB unavailable"));
+      const cached = makeMocks();
+      await maintenanceMiddleware(cached.req, cached.res, cached.next);
+      expect(cached.next).toHaveBeenCalled();
+      expect(mockGetPublicSettings).toHaveBeenCalledTimes(1);
+
+      clock.mockReturnValue(start + 5000);
+      const expired = makeMocks();
+      await maintenanceMiddleware(expired.req, expired.res, expired.next);
+      expect(expired.next).not.toHaveBeenCalled();
+      expect(expired.res.statusCode).toBe(503);
+      expect(mockGetPublicSettings).toHaveBeenCalledTimes(2);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("discards a pre-invalidation read and observes a newly enabled setting", async () => {
+    let resolveOld;
+    const oldSnapshot = new Promise((resolve) => { resolveOld = resolve; });
+    mockGetPublicSettings.mockReturnValueOnce(oldSnapshot);
+    const first = makeMocks();
+    const pending = maintenanceMiddleware(first.req, first.res, first.next);
+    await Promise.resolve();
+    expect(mockGetPublicSettings).toHaveBeenCalledTimes(1);
+    invalidateMaintenanceCache();
+    mockGetPublicSettings.mockResolvedValue({ maintenance: { enabled: true } });
+    resolveOld({ maintenance: { enabled: false } });
+    await pending;
+    expect(first.next).not.toHaveBeenCalled();
+    expect(first.res.statusCode).toBe(503);
+    expect(mockGetPublicSettings).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not treat malformed strict settings as a disabled maintenance gate", async () => {
+    mockGetPublicSettings.mockResolvedValue({ maintenance: {} });
+    const { req, res, next } = makeMocks();
+    await maintenanceMiddleware(req, res, next);
+    expect(next).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(503);
   });
 
   it("allows whitelisted endpoints (health, public settings, login) even when maintenance is enabled", async () => {
@@ -143,6 +219,23 @@ describe("maintenanceMiddleware", () => {
     await maintenanceMiddleware(req, res, next);
     expect(next).toHaveBeenCalled();
     expect(res.statusCode).toBeNull();
+    expect(mockRunWithRequestIdentity).toHaveBeenCalledWith(
+      { userId: 1, isAdmin: false },
+      expect.any(Function),
+    );
+    expect(mockPoolQuery.mock.calls[1][0]).toContain("AND user_id = $2");
+    expect(mockPoolQuery.mock.calls[1][1]).toEqual(["sess-admin-1", 1]);
+  });
+
+  it("blocks an admin token whose session is missing for its own user", async () => {
+    mockGetPublicSettings.mockResolvedValue({ maintenance: { enabled: true, allowAdminAccess: true } });
+    mockPoolQuery.mockResolvedValueOnce({ rows: [{ role: "admin" }] }).mockResolvedValueOnce({ rows: [] });
+    const token = jwt.sign({ id: 1, role: "admin", sessionId: "other-user-session" }, JWT_SECRET);
+    const { req, res, next } = makeMocks({ authHeader: `Bearer ${token}` });
+    await maintenanceMiddleware(req, res, next);
+    expect(next).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(503);
+    expect(mockPoolQuery.mock.calls[1][1]).toEqual(["other-user-session", 1]);
   });
 
   it("blocks regular students even with valid token during maintenance", async () => {

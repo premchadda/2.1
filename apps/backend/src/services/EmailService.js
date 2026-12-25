@@ -265,7 +265,13 @@ class EmailService {
   /**
    * Send notification email
    */
-  async sendNotificationEmail(email, title, message, actionUrl = null) {
+  async sendNotificationEmail(
+    email,
+    title,
+    message,
+    actionUrl = null,
+    { direct = false } = {},
+  ) {
     const escapedTitle = escapeHtml(title);
     const subject = `Trstprep - ${escapedTitle}`;
     const bodyContent = `
@@ -287,7 +293,9 @@ class EmailService {
       bodyContent,
       actionButton,
     );
-    return this.send(email, subject, htmlContent);
+    return direct
+      ? this.sendDirect(email, subject, htmlContent)
+      : this.send(email, subject, htmlContent);
   }
 
   async getTransporter() {

@@ -61,11 +61,16 @@ describe("Stage 2 Living KB, Template & Math Verifier schemas", () => {
   });
 
   test("verifyMathEquivalence checks algebraic identity and blocks unsafe tokens", async () => {
-    const eq = await verifyMathEquivalence("(x + 1)^2", "x^2 + 2*x + 1");
+    // Exercise the actual Python integration. Allow a cold SymPy import on
+    // CI runners without altering the application's production timeout.
+    const options = { timeoutMs: 10000 };
+    const eq = await verifyMathEquivalence("(x + 1)^2", "x^2 + 2*x + 1", options);
     expect(eq.available).toBe(true);
     expect(eq.equivalent).toBe(true);
 
-    const blocked = await verifyMathEquivalence("__import__('os')", "0");
+    const blocked = await verifyMathEquivalence("__import__('os')", "0", options);
+    expect(blocked.available).toBe(true);
     expect(blocked.equivalent).toBeNull();
-  });
+    expect(blocked.reason).toContain("Unsupported token");
+  }, 25000);
 });

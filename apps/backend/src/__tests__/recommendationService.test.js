@@ -4,6 +4,14 @@ const mockPool = {
   query: jest.fn(),
 };
 
+const mockServicePool = { query: jest.fn() };
+const mockRunWithRequestIdentity = jest.fn((identity, fn) => fn());
+
+jest.unstable_mockModule("../../config/database-replicas.js", () => ({
+  getServicePool: () => mockServicePool,
+  runWithRequestIdentity: (...args) => mockRunWithRequestIdentity(...args),
+}));
+
 const mockAnalytics = {
   getUserWeakTopics: jest.fn(),
 };
@@ -122,6 +130,8 @@ describe("recommendationService explainability + growth fixes", () => {
     jest.resetAllMocks();
     mockAnalytics.getUserWeakTopics.mockResolvedValue(WEAK_TOPICS);
     mockPool.query.mockImplementation(async (sql) => routeQuery(sql));
+    mockServicePool.query.mockImplementation(async (sql) => routeQuery(sql));
+    mockRunWithRequestIdentity.mockImplementation((identity, fn) => fn());
   });
 
   describe("getRecommendationsForUser", () => {
@@ -213,45 +223,35 @@ describe("recommendationService explainability + growth fixes", () => {
   describe("refreshRecommendationsFromEvent", () => {
     it("reads distinct users from the canonical attempts table, not test_attempts", async () => {
       const result = await refreshRecommendationsFromEvent({ testId: 42 });
-      const userQueryCall = mockPool.query.mock.calls.find(([sql]) =>
+      const userQueryCall = mockServicePool.query.mock.calls.find(([sql]) =>
         /SELECT DISTINCT a\.user_id/i.test(sql),
       );
       expect(userQueryCall).toBeDefined();
       expect(userQueryCall[0]).not.toContain("test_attempts");
       expect(userQueryCall[1]).toEqual([42]);
       expect(result.refreshed).toBe(2);
+      expect(mockPool.query.mock.calls.some(([sql]) => /SELECT DISTINCT a\.user_id/i.test(sql))).toBe(false);
+      expect(mockRunWithRequestIdentity.mock.calls.map(([identity]) => identity)).toEqual([
+        { userId: 7, isAdmin: false },
+        { userId: 8, isAdmin: false },
+      ]);
     });
 
     it("skips soft-deleted or inactive users when fanning out a recalculation", async () => {
-      mockPool.query.mockImplementation(async (sql) => {
-        if (/SELECT DISTINCT a\.user_id/i.test(sql)) {
-          return {
-            rows: [
-              { user_id: 7, eligible: true },
-              { user_id: 8, eligible: false },
-              { user_id: 9, eligible: false },
-            ],
-          };
-        }
-        if (/SELECT DISTINCT test_id FROM attempts/i.test(sql)) {
-          return { rows: [] };
-        }
-        if (
-          /SELECT id, title, category, sub_category, tags, created_at\s+FROM tests/i.test(
-            sql,
-          )
-        ) {
-          return { rows: TESTS };
-        }
-        if (/SELECT id, name, subject\s+FROM subject_topics/i.test(sql)) {
-          return { rows: [] };
-        }
-        return { rows: [] };
+      mockServicePool.query.mockResolvedValue({
+        rows: [
+          { user_id: 7, eligible: true },
+          { user_id: 8, eligible: false },
+          { user_id: 9, eligible: false },
+        ],
       });
 
       const result = await refreshRecommendationsFromEvent({ testId: 42 });
 
       expect(result.refreshed).toBe(1);
+      expect(mockRunWithRequestIdentity.mock.calls.map(([identity]) => identity)).toEqual([
+        { userId: 7, isAdmin: false },
+      ]);
       const recommendationUpdates = mockPool.query.mock.calls.filter(
         ([sql, params]) =>
           /UPDATE\s+user_recommendations/i.test(sql) && params?.[0] === 7,
@@ -263,6 +263,16 @@ describe("recommendationService explainability + growth fixes", () => {
           (params?.[0] === 8 || params?.[0] === 9),
       );
       expect(skippedUpdates).toHaveLength(0);
+    });
+
+    it("scopes a direct queued user refresh to the learner's identity", async () => {
+      const result = await refreshRecommendationsFromEvent({ userId: "7", testId: 5 });
+      expect(result.refreshed).toBe(1);
+      expect(mockRunWithRequestIdentity).toHaveBeenCalledWith(
+        { userId: 7, isAdmin: false },
+        expect.any(Function),
+      );
+      expect(mockServicePool.query).not.toHaveBeenCalled();
     });
 
     it("returns 0 when neither userId nor testId is provided", async () => {

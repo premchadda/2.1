@@ -1,4 +1,5 @@
 import dotenv from "dotenv";
+import { requireDisposableDatabaseUrl } from "./disposable-database.mjs";
 import pg from "pg";
 import path from "path";
 import fs from "fs";
@@ -11,7 +12,10 @@ const __dirname = path.dirname(__filename);
 const backendEnvPath = path.join(__dirname, "../apps/backend/.env");
 const rootEnvPath = path.join(__dirname, "../.env");
 
-if (fs.existsSync(backendEnvPath)) {
+if (process.env.TRSTPREP_DISPOSABLE_BOOTSTRAP === "1") {
+  // Disposable exercises must not read a real project's credentials or replica URL.
+  requireDisposableDatabaseUrl();
+} else if (fs.existsSync(backendEnvPath)) {
   dotenv.config({ path: backendEnvPath });
 } else if (fs.existsSync(rootEnvPath)) {
   dotenv.config({ path: rootEnvPath });
@@ -33,9 +37,14 @@ const sslConfig = (url) => {
     hostname,
   )
     ? false
-    : { rejectUnauthorized: process.env.PG_SSL_REJECT_UNAUTHORIZED !== "false" };
+    : {
+        rejectUnauthorized: process.env.PG_SSL_REJECT_UNAUTHORIZED !== "false",
+      };
 };
-const pool = new pg.Pool({ connectionString, ssl: sslConfig(connectionString) });
+const pool = new pg.Pool({
+  connectionString,
+  ssl: sslConfig(connectionString),
+});
 const readPool =
   readConnectionString !== connectionString
     ? new pg.Pool({
@@ -244,7 +253,11 @@ async function runAudit() {
   // 4. Verify critical indexes (performance + GIN + HNSW tuned)
   const expectedIndexes = [
     // 079 performance (concurrent)
-    { index: "idx_attempts_user_submitted", table: "attempts" },
+    {
+      index: "idx_attempts_user_submitted",
+      table: "attempts",
+      retiredBy: "193_drop_unused_attempt_and_result_indexes.sql",
+    },
     { index: "idx_attempts_completed_submitted", table: "attempts" },
     { index: "idx_attempts_user_completed", table: "attempts" },
     { index: "idx_tests_status_active", table: "tests" },
@@ -269,24 +282,49 @@ async function runAudit() {
     },
     { index: "idx_test_category_series_series", table: "test_category_series" },
     // GIN indexes
-    { index: "idx_attempts_section_timers_gin", table: "attempts" },
+    {
+      index: "idx_attempts_section_timers_gin",
+      table: "attempts",
+      retiredBy: "191_drop_unused_attempt_gin_indexes.sql",
+    },
     { index: "idx_users_enrolled_series_gin", table: "users" },
   ];
 
   console.log("--- Checking Performance & GIN Indexes ---");
+  let appliedMigrations = new Set();
+  try {
+    const ledger = await pool.query(
+      "SELECT migration_name FROM public.schema_migrations",
+    );
+    appliedMigrations = new Set(ledger.rows.map((row) => row.migration_name));
+  } catch {
+    // On pre-ledger schemas use the conservative original expectations.
+  }
   for (const idx of expectedIndexes) {
     try {
       const res = await pool.query(
-        "SELECT indexname FROM pg_indexes WHERE tablename = $1 AND indexname IN ($2, $3)",
+        "SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND tablename = $1 AND indexname IN ($2, $3)",
         [idx.table, idx.index, idx.legacyIndex || idx.index],
       );
+      if (idx.retiredBy && appliedMigrations.has(idx.retiredBy)) {
+        if (res.rows.length) {
+          console.warn(
+            `⚠️ Retired index "${idx.index}" still exists after ${idx.retiredBy}`,
+          );
+          warnings++;
+        } else
+          console.log(
+            `✅ Index "${idx.index}" intentionally retired by ${idx.retiredBy}`,
+          );
+        continue;
+      }
       if (res.rows.length > 0) {
         console.log(
           `✅ Index "${res.rows[0].indexname}" on "${idx.table}" exists`,
         );
       } else {
         console.warn(
-          `⚠️ Warning: Index "${idx.index}" on "${idx.table}" is MISSING! (Historical refs 035/079/137 — current chain is 000–142, add via next 143_*)`,
+          `⚠️ Warning: Index "${idx.index}" on "${idx.table}" is MISSING! (check the applied migration ledger; use a forward-only migration if needed)`,
         );
         warnings++;
       }

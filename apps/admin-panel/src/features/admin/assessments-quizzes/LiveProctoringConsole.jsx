@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
 import { useParams, Link } from "react-router-dom";
@@ -147,6 +148,7 @@ export default function LiveProctoringConsole({
   }, [autoRefresh, fetchCandidates]);
 
   const handleExecuteIntervention = async () => {
+    if (actionLoading) return;
     if (
       !liveTestId ||
       !selectedCandidate ||
@@ -712,7 +714,16 @@ export default function LiveProctoringConsole({
 
       {/* Intervention Confirmation Modal */}
       {selectedCandidate && interventionAction && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-fade-in">
+        <DialogSurface
+          label="Confirm Proctor Intervention"
+          onDismiss={() => {
+            setSelectedCandidate(null);
+            setInterventionAction(null);
+          }}
+          dismissDisabled={actionLoading}
+          aria-busy={actionLoading}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-fade-in"
+        >
           <div className="w-full max-w-md bg-white dark:bg-gray-800 rounded-3xl p-6 border border-gray-200 dark:border-gray-700 shadow-2xl space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-rose-600 dark:text-rose-400">
@@ -722,9 +733,14 @@ export default function LiveProctoringConsole({
                 </h3>
               </div>
               <button
-                onClick={() => {
-                  setSelectedCandidate(null);
-                  setInterventionAction(null);
+                aria-label="Close dialog"
+                disabled={actionLoading}
+                onClick={(event) => {
+                  if (!actionLoading)
+                    (() => {
+                      setSelectedCandidate(null);
+                      setInterventionAction(null);
+                    })(event);
                 }}
                 className="p-1 rounded-lg text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
               >
@@ -767,9 +783,13 @@ export default function LiveProctoringConsole({
 
             <div className="flex items-center justify-end gap-2 pt-2">
               <button
-                onClick={() => {
-                  setSelectedCandidate(null);
-                  setInterventionAction(null);
+                disabled={actionLoading}
+                onClick={(event) => {
+                  if (!actionLoading)
+                    (() => {
+                      setSelectedCandidate(null);
+                      setInterventionAction(null);
+                    })(event);
                 }}
                 className="px-4 py-2 rounded-xl text-xs font-bold bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-200 cursor-pointer"
               >
@@ -787,7 +807,7 @@ export default function LiveProctoringConsole({
               </button>
             </div>
           </div>
-        </div>
+        </DialogSurface>
       )}
     </div>
   );

@@ -22,14 +22,17 @@ const truthy = (value) =>
 
 const DEFINITIONS = {
   pdfIngestion: {
-    // modules/ai/pdfProcessor.js shells out to extract_pdf.py via PyMuPDF4LLM.
+    // extract_pdf.py prefers Docling. PyMuPDF4LLM is an explicit opt-in fallback.
     enabled: () => truthy(process.env.ENABLE_PDF_INGESTION),
     // Loading the module is cheap; the expensive part is the python spawn, which
     // only happens inside processFile().
     loader: () => import("../modules/ai/pdfProcessor.js"),
     detail: () => ({
       reason: "ENABLE_PDF_INGESTION is not set",
-      requires: ["python3 with pymupdf4llm", "ENABLE_PDF_INGESTION=true"],
+      requires: [
+        "python3 with Docling (preferred), or PyMuPDF4LLM with ALLOW_AGPL_PYMUPDF4LLM=true",
+        "ENABLE_PDF_INGESTION=true",
+      ],
     }),
   },
   taxonomyClassifier: {

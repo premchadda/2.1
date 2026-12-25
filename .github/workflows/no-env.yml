@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [master, main, develop]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -16,8 +20,8 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          # Fetch the full history so pre-commit-ignore checks still see new tracked files
-          fetch-depth: 0
+          # The scanner inspects git ls-files and the current index blobs only.
+          persist-credentials: false
       - name: Check for tracked .env files
         run: |
           set -euo pipefail

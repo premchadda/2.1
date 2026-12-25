@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import React from "react";
 import PropTypes from "prop-types";
 import { createPortal } from "react-dom";
@@ -24,10 +25,10 @@ export default function QuestionPreviewDrawer({
     DIFFICULTY_LEVELS[1];
 
   return createPortal(
-    <div
+    <DialogSurface
+      label="Question preview"
+      onDismiss={onClose}
       className="fixed inset-0 z-[9985] flex items-center justify-center p-3 sm:p-5"
-      role="dialog"
-      aria-modal="true"
     >
       {/* Backdrop */}
       <div
@@ -275,6 +276,7 @@ export default function QuestionPreviewDrawer({
         {/* Footer */}
         <div className="px-5 py-3.5 bg-gray-50/80 dark:bg-gray-850 border-t border-gray-100 dark:border-gray-800 flex justify-end gap-2.5 shrink-0">
           <button
+            aria-label="Close dialog"
             type="button"
             onClick={() => {
               const q = previewQuestion;
@@ -295,7 +297,7 @@ export default function QuestionPreviewDrawer({
           </button>
         </div>
       </div>
-    </div>,
+    </DialogSurface>,
     document.body,
   );
 }

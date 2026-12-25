@@ -1,3 +1,4 @@
+import { getActiveManagedDialog } from "@trstprep/shared-hooks/useAccessibleDialog.js";
 import React, { useState, useEffect, useRef } from "react";
 import { Search, X, Loader2 } from "lucide-react";
 import { useDebounce } from "../../hooks/useDebounce";
@@ -51,6 +52,12 @@ export default function SearchInput({
     if (!enableShortcut) return;
 
     const handleKeyDown = (e) => {
+      const activeDialog = getActiveManagedDialog(document);
+      if (
+        e.defaultPrevented ||
+        (activeDialog && !activeDialog.contains(inputRef.current))
+      )
+        return;
       // Don't capture if user is typing in another input / textarea
       const tag = document.activeElement?.tagName;
       const isEditable =

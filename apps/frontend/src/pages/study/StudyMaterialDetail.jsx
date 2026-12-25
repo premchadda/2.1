@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useEffect, useCallback } from "react";
 import { logger } from "@trstprep/shared-config";
 import { useParams, Link, useSearchParams } from "react-router-dom";
@@ -1999,11 +2000,12 @@ function StudyMaterialDetail() {
       />
 
       {proLockModal.isOpen && (
-        <div
+        <DialogSurface
+          labelledBy="study-pro-lock-title"
+          onDismiss={() =>
+            setProLockModal({ isOpen: false, title: "", kind: "video" })
+          }
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="study-pro-lock-title"
         >
           <div className="w-full max-w-md rounded-2xl bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 p-6 shadow-2xl">
             <div className="flex items-start justify-between gap-3 mb-4">
@@ -2056,7 +2058,7 @@ function StudyMaterialDetail() {
               </Link>
             </div>
           </div>
-        </div>
+        </DialogSurface>
       )}
 
       {/* Related Previous Year Questions */}

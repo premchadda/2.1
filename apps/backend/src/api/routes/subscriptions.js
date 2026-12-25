@@ -15,11 +15,23 @@ import {
 } from "../../middleware/admin-permission.middleware.js";
 import { auditMiddleware } from "../../middleware/audit.middleware.js";
 import { adminLimiter } from "../../middleware/rateLimiterFactory.js";
-import { pool } from "../../infrastructure/database/postgres-helpers.js";
+import {
+  dbHelpers,
+  pool,
+} from "../../infrastructure/database/postgres-helpers.js";
+import { findTestByIdentifier } from "../../shared/utils/test-utils.js";
+import { getInternalId } from "../../shared/utils/identifier-utils.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
+
+const analyticsTestPk = (identifier) => {
+  const raw = String(identifier ?? "").trim();
+  if (!/^[1-9][0-9]*$/.test(raw)) return null;
+  const id = Number(raw);
+  return Number.isSafeInteger(id) && id <= 2147483647 ? id : null;
+};
 
 // Get all subscription plans
 router.get("/plans", async (req, res) => {
@@ -306,15 +318,40 @@ router.get("/analytics/:testId?", protect, async (req, res) => {
         SUM(COALESCE(unattempted, 0)) as total_unattempted,
         AVG(CASE WHEN COALESCE(total_marks, 0) > 0 THEN (COALESCE(score, 0)::numeric / total_marks) * 100 ELSE 0 END) as avg_score,
         AVG(COALESCE(accuracy, 0)) as avg_accuracy,
-        SUM(COALESCE(time_taken, 0)) as total_time
+        SUM(GREATEST(COALESCE(time_spent, 0), COALESCE(total_time_spent, 0), 0)) as total_time
       FROM attempts 
       WHERE user_id = $1 AND is_deleted IS NOT TRUE
     `;
     const params = [userId];
 
-    if (testId) {
+    if (testId != null) {
+      let internalTestId = analyticsTestPk(testId);
+      // Public IDs/slugs are supported at the API boundary, but the attempts
+      // FK is an integer. Never pass a nonnumeric identifier straight to SQL.
+      // Obvious malformed/overflow numeric inputs need not hit the database.
+      if (
+        internalTestId == null &&
+        typeof testId === "string" &&
+        testId.trim() &&
+        !/^[+-]?[0-9]+$/.test(testId.trim())
+      ) {
+        const resolvedTest = await findTestByIdentifier(
+          testId.trim(),
+          dbHelpers,
+        );
+        if (
+          resolvedTest &&
+          resolvedTest.is_deleted !== true &&
+          resolvedTest.isDeleted !== true
+        ) {
+          internalTestId = analyticsTestPk(getInternalId(resolvedTest));
+        }
+      }
+      if (internalTestId == null) {
+        return res.status(400).json({ error: "Invalid or unknown testId" });
+      }
       query += ` AND test_id = $2`;
-      params.push(testId);
+      params.push(internalTestId);
     }
 
     const stats = await pool.query(query, params);

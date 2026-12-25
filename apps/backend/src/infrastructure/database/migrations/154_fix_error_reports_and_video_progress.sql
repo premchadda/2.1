@@ -8,8 +8,6 @@
 --
 -- Non-transactional-safe by design: migrationRunner wraps this file in its own transaction.
 
-SET LOCAL lock_timeout = '5s';
-
 -- 1. Allow nullable question_id for exam/general content reports
 ALTER TABLE question_reports ALTER COLUMN question_id DROP NOT NULL;
 

@@ -1,4 +1,5 @@
-import { useState, useCallback, useEffect, useId, useRef } from "react";
+import { useAccessibleDialog } from "@trstprep/shared-hooks/useAccessibleDialog.js";
+import { useState, useCallback, useEffect, useId } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
 import Cropper from "react-easy-crop";
@@ -126,7 +127,11 @@ export default function ImageCropperModal({
   const [zoom, setZoom] = useState(1);
   const [croppedAreaPixels, setCroppedAreaPixels] = useState(null);
   const [isProcessing, setIsProcessing] = useState(false);
-  const dialogRef = useRef(null);
+  const dialogRef = useAccessibleDialog({
+    open: isOpen && Boolean(imageSrc),
+    onDismiss: onClose,
+    dismissDisabled: isProcessing,
+  });
   const titleId = useId();
 
   const onCropCompleteHandler = useCallback(
@@ -144,58 +149,6 @@ export default function ImageCropperModal({
       setCroppedAreaPixels(null);
     }
   }, [isOpen, imageSrc]);
-
-  // Move focus into the dialog on open and restore it to the trigger on close.
-  useEffect(() => {
-    if (!isOpen || !imageSrc) return;
-    const prevFocused = document.activeElement;
-    const node = dialogRef.current;
-    if (node) {
-      const focusable = node.querySelector(
-        'a[href], button:not([disabled]), input, select, textarea, [tabindex]:not([tabindex="-1"])',
-      );
-      (focusable || node).focus();
-    }
-    return () => {
-      if (
-        prevFocused &&
-        typeof prevFocused.focus === "function" &&
-        document.contains(prevFocused)
-      ) {
-        prevFocused.focus();
-      }
-    };
-  }, [isOpen, imageSrc]);
-
-  const handleKeyDown = (e) => {
-    if (e.key !== "Tab") return;
-    const node = dialogRef.current;
-    if (!node) return;
-    const focusable = Array.from(
-      node.querySelectorAll(
-        'a[href], button:not([disabled]), input, select, textarea, [tabindex]:not([tabindex="-1"])',
-      ),
-    ).filter((el) => !el.hasAttribute("disabled"));
-    if (focusable.length === 0) {
-      e.preventDefault();
-      node.focus();
-      return;
-    }
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    const active = document.activeElement;
-    if (e.shiftKey) {
-      if (active === first || !node.contains(active)) {
-        e.preventDefault();
-        last.focus();
-      }
-    } else {
-      if (active === last || !node.contains(active)) {
-        e.preventDefault();
-        first.focus();
-      }
-    }
-  };
 
   const handleSave = async () => {
     if (!croppedAreaPixels || !imageSrc) return;
@@ -227,7 +180,6 @@ export default function ImageCropperModal({
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        onKeyDown={handleKeyDown}
         className="bg-white dark:bg-gray-800 rounded-3xl w-full max-w-lg overflow-hidden shadow-2xl flex flex-col max-h-[94vh] max-h-[94dvh]"
       >
         <div className="p-5 border-b border-gray-100 dark:border-gray-700 flex justify-between items-center shrink-0">
@@ -238,7 +190,11 @@ export default function ImageCropperModal({
             {title}
           </h3>
           <button
-            onClick={onClose}
+            onClick={() => {
+              if (!isProcessing) onClose();
+            }}
+            disabled={isProcessing}
+            aria-label="Close image cropper"
             className="p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-full text-gray-500 transition-colors"
           >
             <X className="w-5 h-5" />
@@ -277,7 +233,9 @@ export default function ImageCropperModal({
           </div>
           <div className="flex gap-3">
             <button
-              onClick={onClose}
+              onClick={() => {
+                if (!isProcessing) onClose();
+              }}
               disabled={isProcessing}
               className="flex-1 py-3 px-4 bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-xl font-bold hover:bg-gray-200 dark:hover:bg-gray-600 transition-all disabled:opacity-50"
             >

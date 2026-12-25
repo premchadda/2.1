@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import {
   readResultAttempt,
   reviewHref,
@@ -2094,7 +2095,11 @@ function TestResultContent() {
 
       {/* ═══ REATTEMPT CONFIRMATION MODAL ═══ */}
       {showReattemptModal && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-2xs flex items-center justify-center z-50 p-4 animate-in fade-in duration-200">
+        <DialogSurface
+          label="Reattempt This Test?"
+          onDismiss={() => setShowReattemptModal(false)}
+          className="fixed inset-0 bg-slate-900/60 backdrop-blur-2xs flex items-center justify-center z-50 p-4 animate-in fade-in duration-200"
+        >
           <div className="bg-white dark:bg-gray-800 rounded-3xl shadow-2xl max-w-md w-full p-6 text-center border border-slate-100 dark:border-gray-700 relative overflow-hidden">
             <div className="w-16 h-16 bg-emerald-50 dark:bg-emerald-900/20 rounded-2xl flex items-center justify-center mx-auto mb-4 border border-emerald-100 dark:border-emerald-800/60 text-emerald-600 dark:text-emerald-400 shadow-xs">
               <RotateCcw className="w-8 h-8 animate-spin-once" />
@@ -2152,6 +2157,7 @@ function TestResultContent() {
 
             <div className="flex gap-3">
               <button
+                data-dialog-initial-focus
                 onClick={() => setShowReattemptModal(false)}
                 className="flex-1 py-3 px-4 rounded-xl border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300 font-bold text-sm hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
               >
@@ -2165,7 +2171,7 @@ function TestResultContent() {
               </button>
             </div>
           </div>
-        </div>
+        </DialogSurface>
       )}
 
       {/* ═══ MOBILE FLOATING ACTION BUBBLE ═══ */}

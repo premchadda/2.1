@@ -1,3 +1,4 @@
+import { useAccessibleDialog } from "@trstprep/shared-hooks/useAccessibleDialog.js";
 import React, { useState, useEffect, useCallback } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -77,14 +78,10 @@ export default function QuestionDetailModal({
 
   const item = detailItem || bookmark?.item || {};
 
-  // Prevent background body scrolling when modal is open
-  useEffect(() => {
-    const originalOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.body.style.overflow = originalOverflow;
-    };
-  }, []);
+  const dialogRef = useAccessibleDialog({
+    open: Boolean(bookmark),
+    onDismiss: onClose,
+  });
 
   // Sync state when bookmark changes
   useEffect(() => {
@@ -97,11 +94,14 @@ export default function QuestionDetailModal({
   // Keyboard navigation
   const handleKeyDown = useCallback(
     (e) => {
-      if (e.target.tagName === "TEXTAREA" || e.target.tagName === "INPUT")
+      if (
+        !e.currentTarget.contains(e.target) ||
+        e.defaultPrevented ||
+        e.target.tagName === "TEXTAREA" ||
+        e.target.tagName === "INPUT"
+      )
         return;
-      if (e.key === "Escape") {
-        onClose();
-      } else if (e.key === "ArrowRight" && hasNext) {
+      if (e.key === "ArrowRight" && hasNext) {
         onNext();
       } else if (e.key === "ArrowLeft" && hasPrev) {
         onPrev();
@@ -109,13 +109,8 @@ export default function QuestionDetailModal({
         setShowSolution((prev) => !prev);
       }
     },
-    [onClose, onNext, onPrev, hasNext, hasPrev],
+    [onNext, onPrev, hasNext, hasPrev],
   );
-
-  useEffect(() => {
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [handleKeyDown]);
 
   if (!bookmark) return null;
 
@@ -279,8 +274,12 @@ export default function QuestionDetailModal({
     >
       <div
         className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl max-w-[95vw] sm:max-w-xl w-full shadow-2xl flex flex-col max-h-[82vh] max-h-[82dvh] sm:max-h-[80vh] sm:max-h-[80dvh] overflow-hidden my-auto transition-all"
+        ref={dialogRef}
+        tabIndex={-1}
+        onKeyDown={handleKeyDown}
         role="dialog"
         aria-modal="true"
+        aria-label="Question details"
       >
         {/* Top Header Bar (Compact) */}
         <div className="bg-gray-50 dark:bg-gray-950 px-3.5 sm:px-4 py-2 sm:py-2.5 border-b border-gray-200 dark:border-gray-800 flex items-center justify-between shrink-0">

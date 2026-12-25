@@ -1,7 +1,9 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import {
   useEffect,
   useMemo,
   useRef,
+  useId,
   useState,
   useCallback,
   memo,
@@ -537,15 +539,6 @@ const BulkUploadModal = ({
   const [validating, setValidating] = useState(false);
   const [validationResult, setValidationResult] = useState(null);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose]);
-
   if (!isOpen) return null;
 
   const handleFileChange = (e) => {
@@ -595,10 +588,13 @@ const BulkUploadModal = ({
   };
 
   const modalContent = (
-    <div
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !uploading) onClose();
-      }}
+    <DialogSurface
+      label="Bulk Create Tests"
+      onDismiss={onClose}
+      dismissDisabled={uploading || validating}
+      aria-busy={uploading || validating}
+      closeOnBackdrop
+
       className="fixed inset-0 z-[10000] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fade-in"
     >
       <div className="bg-white dark:bg-gray-800 rounded-t-2xl sm:rounded-2xl w-full max-w-lg max-h-[94vh] sm:max-h-[90vh] overflow-hidden flex flex-col shadow-2xl border border-gray-200 dark:border-gray-700">
@@ -614,8 +610,12 @@ const BulkUploadModal = ({
             )}
           </div>
           <button
+            aria-label="Close dialog"
+            disabled={uploading || validating}
             type="button"
-            onClick={onClose}
+            onClick={(event) => {
+              if (!(uploading || validating)) onClose(event);
+            }}
             className="p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg min-w-[40px] min-h-[40px] flex items-center justify-center text-gray-500 dark:text-gray-400"
           >
             <X className="w-5 h-5" />
@@ -736,7 +736,9 @@ const BulkUploadModal = ({
           <div className="px-4 py-3 sm:px-6 bg-gray-50/90 dark:bg-gray-800/90 border-t border-gray-200 dark:border-gray-700 flex flex-col-reverse sm:flex-row sm:justify-end gap-2 sm:gap-3 shrink-0">
             <button
               type="button"
-              onClick={onClose}
+              onClick={(event) => {
+                if (!(uploading || validating)) onClose(event);
+              }}
               disabled={uploading}
               className="w-full sm:w-auto px-4 py-2.5 sm:py-2 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50 text-xs sm:text-sm font-semibold text-center text-gray-700 dark:text-gray-300"
             >
@@ -770,7 +772,7 @@ const BulkUploadModal = ({
           </div>
         </form>
       </div>
-    </div>
+    </DialogSurface>
   );
 
   return typeof document !== "undefined"
@@ -855,6 +857,10 @@ function TestsManager() {
   const [editingRelationshipSummary, setEditingRelationshipSummary] =
     useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deletingTest, setDeletingTest] = useState(false);
+  const deleteActionRef = useRef(false);
+  const deleteDescriptionId = useId();
+  const bulkDeleteDescriptionId = useId();
   const [errors, setErrors] = useState({});
   const [selectedPresetId, setSelectedPresetId] = useState(
     SECTION_PRESETS[0]?.id || "",
@@ -2541,7 +2547,9 @@ function TestsManager() {
   };
 
   const handleDelete = async () => {
-    if (!deleteTarget) return;
+    if (!deleteTarget || deleteActionRef.current) return;
+    deleteActionRef.current = true;
+    setDeletingTest(true);
     try {
       await adminAPI.deleteTest(deleteTarget.id);
       setTests((prev) =>
@@ -2552,6 +2560,9 @@ function TestsManager() {
     } catch (error) {
       logger.error("Failed to delete test:", error);
       toast.error("Failed to delete test");
+    } finally {
+      deleteActionRef.current = false;
+      setDeletingTest(false);
     }
   };
 
@@ -2989,7 +3000,13 @@ function TestsManager() {
   };
 
   const handleBulkDeleteConfirm = async () => {
-    if (selectedTestIds.length === 0) return;
+    if (
+      selectedTestIds.length === 0 ||
+      bulkProcessing ||
+      deleteActionRef.current
+    )
+      return;
+    deleteActionRef.current = true;
     try {
       setBulkProcessing(true);
       await adminAPI.bulkDeleteTests(selectedTestIds);
@@ -3007,6 +3024,7 @@ function TestsManager() {
         error.response?.data?.message || "Failed to delete selected tests",
       );
     } finally {
+      deleteActionRef.current = false;
       setBulkProcessing(false);
     }
   };
@@ -3399,7 +3417,15 @@ function TestsManager() {
       {selectedSeries &&
         typeof document !== "undefined" &&
         createPortal(
-          <div className="fixed inset-0 z-[9999] flex items-center justify-center p-2 sm:p-4 animate-fade-in">
+          <DialogSurface
+            label="Test Series workspace"
+            onDismiss={() => {
+              setSelectedSeries(null);
+              setSelectedTestSubCategoryId("all");
+              closeForm();
+            }}
+            className="fixed inset-0 z-[9999] flex items-center justify-center p-2 sm:p-4 animate-fade-in"
+          >
             {/* Backdrop Overlay */}
             <div
               className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs cursor-pointer"
@@ -4485,7 +4511,7 @@ function TestsManager() {
                 )}
               </div>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
 
@@ -4544,17 +4570,25 @@ function TestsManager() {
       {deleteTarget &&
         typeof document !== "undefined" &&
         createPortal(
-          <div
-            onClick={(e) => {
-              if (e.target === e.currentTarget) setDeleteTarget(null);
+          <DialogSurface
+            label="Delete Test"
+            describedBy={deleteDescriptionId}
+            onDismiss={() => {
+              if (!deleteActionRef.current) setDeleteTarget(null);
             }}
+            dismissDisabled={deletingTest}
+            closeOnBackdrop
+            aria-busy={deletingTest}
             className="fixed inset-0 z-[10050] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fade-in"
           >
             <div className="bg-white dark:bg-gray-800 rounded-t-2xl sm:rounded-2xl w-full max-w-md p-5 sm:p-6 shadow-2xl border border-gray-200 dark:border-gray-700 space-y-4">
               <h3 className="text-base sm:text-lg font-bold text-gray-900 dark:text-white">
                 Delete Test
               </h3>
-              <p className="text-xs sm:text-sm text-gray-600 dark:text-gray-300 leading-relaxed">
+              <p
+                id={deleteDescriptionId}
+                className="text-xs sm:text-sm text-gray-600 dark:text-gray-300 leading-relaxed"
+              >
                 Are you sure you want to delete "
                 <strong className="text-gray-900 dark:text-white">
                   {deleteTarget.title}
@@ -4564,7 +4598,11 @@ function TestsManager() {
               <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 sm:gap-3 pt-2">
                 <button
                   type="button"
-                  onClick={() => setDeleteTarget(null)}
+                  data-dialog-initial-focus
+                  disabled={deletingTest}
+                  onClick={() => {
+                    if (!deleteActionRef.current) setDeleteTarget(null);
+                  }}
                   className="w-full sm:w-auto px-4 py-2.5 sm:py-2 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 text-xs sm:text-sm font-semibold text-center text-gray-700 dark:text-gray-300"
                 >
                   Cancel
@@ -4572,31 +4610,39 @@ function TestsManager() {
                 <button
                   type="button"
                   onClick={handleDelete}
+                  disabled={deletingTest}
                   className="w-full sm:w-auto px-4 py-2.5 sm:py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 text-xs sm:text-sm font-bold shadow-sm text-center"
                 >
-                  Delete
+                  {deletingTest ? "Deleting..." : "Delete"}
                 </button>
               </div>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
 
       {showBulkDeleteConfirm &&
         typeof document !== "undefined" &&
         createPortal(
-          <div
-            onClick={(e) => {
-              if (e.target === e.currentTarget && !bulkProcessing)
-                setShowBulkDeleteConfirm(false);
+          <DialogSurface
+            label="Bulk Delete Tests"
+            describedBy={bulkDeleteDescriptionId}
+            onDismiss={() => {
+              if (!deleteActionRef.current) setShowBulkDeleteConfirm(false);
             }}
+            dismissDisabled={bulkProcessing}
+            closeOnBackdrop
+            aria-busy={bulkProcessing}
             className="fixed inset-0 z-[10050] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fade-in"
           >
             <div className="bg-white dark:bg-gray-800 rounded-t-2xl sm:rounded-2xl w-full max-w-md p-5 sm:p-6 shadow-2xl border border-gray-200 dark:border-gray-700 space-y-4">
               <h3 className="text-base sm:text-lg font-bold text-gray-900 dark:text-white">
                 Bulk Delete Tests
               </h3>
-              <p className="text-xs sm:text-sm text-gray-600 dark:text-gray-300 leading-relaxed">
+              <p
+                id={bulkDeleteDescriptionId}
+                className="text-xs sm:text-sm text-gray-600 dark:text-gray-300 leading-relaxed"
+              >
                 Are you sure you want to delete{" "}
                 <strong className="text-rose-600 font-bold">
                   {selectedTestIds.length} selected tests
@@ -4626,7 +4672,11 @@ function TestsManager() {
               <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 sm:gap-3 pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowBulkDeleteConfirm(false)}
+                  data-dialog-initial-focus
+                  onClick={() => {
+                    if (!deleteActionRef.current)
+                      setShowBulkDeleteConfirm(false);
+                  }}
                   disabled={bulkProcessing}
                   className="w-full sm:w-auto px-4 py-2.5 sm:py-2 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 text-xs sm:text-sm font-semibold text-center text-gray-700 dark:text-gray-300"
                 >
@@ -4644,33 +4694,29 @@ function TestsManager() {
                 </button>
               </div>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
 
       {shufflePreview.open &&
         typeof document !== "undefined" &&
         createPortal(
-          <div
-            onClick={(e) => {
-              if (e.target === e.currentTarget) {
-                setShufflePreview({
-                  open: false,
-                  test: null,
-                  seed: "42",
-                  loading: false,
-                  data: null,
-                });
-              }
-            }}
+          <DialogSurface
+            labelledBy="shuffle-preview-title"
+            onDismiss={() =>
+              setShufflePreview({
+                open: false,
+                test: null,
+                seed: "42",
+                loading: false,
+                data: null,
+              })
+            }
+            closeOnBackdrop
+
             className="fixed inset-0 z-[10050] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in"
           >
-            <div
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="shuffle-preview-title"
-              className="bg-white dark:bg-gray-800 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden shadow-2xl border border-gray-200 dark:border-gray-700"
-            >
+            <div className="bg-white dark:bg-gray-800 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden shadow-2xl border border-gray-200 dark:border-gray-700">
               <div className="px-5 py-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between bg-gray-50 dark:bg-gray-900/60">
                 <div>
                   <h3
@@ -4786,7 +4832,7 @@ function TestsManager() {
                 )}
               </div>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
     </div>

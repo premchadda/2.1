@@ -12,6 +12,7 @@ import { spawn } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
+import { buildLibpqConnectionEnv } from "../apps/backend/src/infrastructure/database/libpqConnectionEnv.js";
 
 export const ARCHIVE_MAGIC = Buffer.from("TRSTDB01");
 
@@ -71,9 +72,9 @@ export async function exportDatabase(env = process.env) {
   );
   if (!output.endsWith(".enc"))
     throw new Error("Backup output must end in .enc");
-  // libpq accepts a connection URI in PGDATABASE; no secrets in command arguments.
+  // Use explicit libpq variables, never credential-bearing command arguments.
   const child = spawn("pg_dump", ["--format=custom", "--no-password"], {
-    env: { ...env, PGDATABASE: env.DATABASE_URL },
+    env: buildLibpqConnectionEnv(env.DATABASE_URL, env),
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
   });

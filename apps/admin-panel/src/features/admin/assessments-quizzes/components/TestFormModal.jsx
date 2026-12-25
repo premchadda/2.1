@@ -3,7 +3,8 @@ import {
   AssessmentDetailsFields,
   AssessmentDifficultyField,
 } from "./AssessmentDetailsFields";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useId, useMemo, useRef, useState } from "react";
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { createPortal } from "react-dom";
 import {
   X,
@@ -605,30 +606,36 @@ export default function TestFormModal({
       subCategoryLevel4: "",
     }));
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape" && !saving) onClose();
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose, saving]);
+  const titleId = useId();
+  const submitRef = useRef(false);
+  const [submitting, setSubmitting] = useState(false);
+  const pending = saving || submitting;
+  const close = () => {
+    if (!pending && !submitRef.current) onClose();
+  };
 
   if (!isOpen) return null;
 
-  const handleSubmit = (event) => {
+  const handleSubmit = async (event) => {
     event.preventDefault();
-    if (!blockCategory) onSubmit(formData);
+    if (blockCategory || pending || submitRef.current) return;
+    submitRef.current = true;
+    setSubmitting(true);
+    try {
+      await onSubmit(formData);
+    } finally {
+      submitRef.current = false;
+      setSubmitting(false);
+    }
   };
 
   const modalContent = (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="test-form-title"
-      onClick={(e) => {
-        if (!saving && e.target === e.currentTarget) onClose();
-      }}
+    <DialogSurface
+      labelledBy={titleId}
+      onDismiss={close}
+      dismissDisabled={pending}
+      closeOnBackdrop
+      aria-busy={pending}
       className="fixed inset-0 z-[10000] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto animate-fade-in"
     >
       <div
@@ -638,7 +645,7 @@ export default function TestFormModal({
           <div className="min-w-0 pr-2">
             <div className="flex items-center gap-2">
               <h2
-                id="test-form-title"
+                id={titleId}
                 className="text-base sm:text-lg font-bold text-gray-900 dark:text-white"
               >
                 {editingId ? "Edit Test" : "Create Test"}
@@ -660,7 +667,9 @@ export default function TestFormModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={close}
+            disabled={pending}
+            aria-label="Close test form"
             className="p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg transition-colors text-gray-500 dark:text-gray-400 min-w-[40px] min-h-[40px] flex items-center justify-center shrink-0"
           >
             <X className="w-5 h-5" />
@@ -1412,24 +1421,26 @@ export default function TestFormModal({
           <div className="px-3.5 py-3 sm:px-6 bg-white/95 dark:bg-gray-800/95 backdrop-blur-md border-t border-gray-200 dark:border-gray-700 grid grid-cols-2 sm:flex sm:justify-end gap-2.5 sm:gap-3 shrink-0 sticky bottom-0 z-10">
             <button
               type="button"
-              onClick={onClose}
-              disabled={saving}
+              onClick={close}
+              disabled={pending}
               className="flex-1 sm:flex-none px-4 py-2.5 sm:py-2 border border-gray-300 dark:border-gray-600 rounded-xl hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors text-xs sm:text-sm font-semibold text-gray-700 dark:text-gray-300 text-center"
             >
               Cancel
             </button>
             <button
               type="submit"
-              disabled={saving || blockCategory}
+              disabled={pending || blockCategory}
               className="flex-1 sm:flex-none flex items-center justify-center gap-2 px-5 py-2.5 sm:py-2 bg-indigo-600 text-white rounded-xl hover:bg-indigo-700 disabled:opacity-50 transition-all text-xs sm:text-sm font-bold shadow-xs text-center"
             >
               <Save className="w-4 h-4" />
-              {saving ? "Saving..." : `${editingId ? "Update" : "Create"} Test`}
+              {pending
+                ? "Saving..."
+                : `${editingId ? "Update" : "Create"} Test`}
             </button>
           </div>
         </form>
       </div>
-    </div>
+    </DialogSurface>
   );
 
   return typeof document !== "undefined"

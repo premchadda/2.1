@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useEffect, useCallback } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
@@ -505,19 +506,26 @@ export default function EmailTemplatesManager() {
                   {showPreview === templateId &&
                     typeof document !== "undefined" &&
                     createPortal(
-                      <div
+                      <DialogSurface
+                        labelledBy="admin-dialog-98-title"
+                        onDismiss={() => setShowPreview(null)}
+                        closeOnBackdrop
                         className="fixed inset-0 bg-black/60 backdrop-blur-xs z-[9999] flex items-center justify-center p-4 animate-fade-in"
-                        onClick={() => setShowPreview(null)}
                       >
                         <div
                           className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl max-w-2xl w-full max-h-[80vh] overflow-hidden border border-gray-200 dark:border-gray-700"
                           onClick={(e) => e.stopPropagation()}
                         >
                           <div className="p-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between bg-gray-50/75 dark:bg-gray-800/75">
-                            <h3 className="font-bold text-gray-900 dark:text-white">
+                            <h3
+                              id="admin-dialog-98-title"
+                              className="font-bold text-gray-900 dark:text-white"
+                            >
                               Preview: {template.name}
                             </h3>
                             <button
+                              aria-label="Close dialog"
+                              type="button"
                               onClick={() => setShowPreview(null)}
                               className="p-1.5 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition"
                             >
@@ -563,7 +571,7 @@ export default function EmailTemplatesManager() {
                             )}
                           </div>
                         </div>
-                      </div>,
+                      </DialogSurface>,
                       document.body,
                     )}
                 </div>

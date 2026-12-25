@@ -60,6 +60,25 @@ describe("Reattempt Mode Engine", () => {
       expect(toggleBtn).toHaveTextContent("ON");
     });
 
+    it("returns copied historical reviews to the exact attempt, not stale history state", () => {
+      const navigate = vi.fn();
+      render(
+        <TestTimerHeader
+          {...defaultHeaderProps}
+          navigate={navigate}
+          location={{
+            search: "?attemptId=att_recorded",
+            state: { attemptId: "att_stale" },
+          }}
+        />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Back" }));
+      expect(navigate).toHaveBeenCalledWith(
+        "/ssc-cgl-2026/tests/test-101/result?attemptId=att_recorded",
+        { state: { attemptId: "att_recorded" } },
+      );
+    });
+
     it("does not render reattempt mode toggle when reviewMode is false", () => {
       render(<TestTimerHeader {...defaultHeaderProps} reviewMode={false} />);
 

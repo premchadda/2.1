@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -858,10 +859,10 @@ function ChooseExamModal({ onSelectExam, onClose, options = EXAM_OPTIONS }) {
   if (typeof document === "undefined") return null;
 
   return createPortal(
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="choose-exam-title"
+    <DialogSurface
+      labelledBy="choose-exam-title"
+      onDismiss={onClose}
+
       className="fixed inset-0 z-[99999] bg-slate-900/70 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 overflow-y-auto animate-fade-in"
       onClick={onClose}
     >
@@ -925,7 +926,7 @@ function ChooseExamModal({ onSelectExam, onClose, options = EXAM_OPTIONS }) {
           ))}
         </div>
       </div>
-    </div>,
+    </DialogSurface>,
     document.body,
   );
 }

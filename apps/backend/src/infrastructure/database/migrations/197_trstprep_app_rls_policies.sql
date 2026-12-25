@@ -19,8 +19,6 @@
 --
 -- Note: migrationRunner wraps this file in its own transaction.
 
-SET LOCAL lock_timeout = '5s';
-
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'trstprep_app') THEN

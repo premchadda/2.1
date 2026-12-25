@@ -1,4 +1,5 @@
-﻿import { useId } from "react";
+﻿import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
+import { useId } from "react";
 import { Search, X } from "lucide-react";
 import { getQuestionId } from "./questionHelpers";
 
@@ -10,6 +11,7 @@ export default function QuestionPicker({
   loading,
   onLoadMore,
   onClose,
+  dismissDisabled = false,
   renderAction,
   renderMetadata,
   children,
@@ -17,20 +19,15 @@ export default function QuestionPicker({
   const titleId = useId();
 
   return (
-    <div
+    <DialogSurface
+      labelledBy={titleId}
+      onDismiss={onClose}
+      dismissDisabled={dismissDisabled}
+      aria-busy={dismissDisabled}
+      closeOnBackdrop
       className="fixed inset-0 z-[9980] bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
-      onClick={onClose}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          event.stopPropagation();
-          onClose();
-        }
-      }}
     >
       <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
         onClick={(event) => event.stopPropagation()}
         className="bg-white dark:bg-gray-900 rounded-2xl w-full max-w-3xl max-h-[85vh] flex flex-col overflow-hidden shadow-2xl border border-gray-200 dark:border-gray-700"
       >
@@ -51,6 +48,7 @@ export default function QuestionPicker({
           <button
             type="button"
             onClick={onClose}
+            disabled={dismissDisabled}
             aria-label="Close question picker"
             className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800"
           >
@@ -63,7 +61,7 @@ export default function QuestionPicker({
             aria-hidden="true"
           />
           <input
-            autoFocus
+            data-dialog-initial-focus
             type="search"
             aria-label="Search bank questions"
             placeholder="Search by question text or subject"
@@ -123,6 +121,6 @@ export default function QuestionPicker({
           {children}
         </footer>
       </div>
-    </div>
+    </DialogSurface>
   );
 }

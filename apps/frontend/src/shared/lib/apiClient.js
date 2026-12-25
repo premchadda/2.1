@@ -55,7 +55,6 @@ export const apiClient = createApiClient({
   },
   authEndpoints: ["/api/auth/login", "/api/auth/register", "/api/auth/refresh"],
   refreshUrl: "/api/auth/refresh",
-  authUrlMatch: "includes",
   captureCsrfOnError: true,
   allowBearerRefresh: false,
   // Cookie-only refresh returns no bearer token: queued 401 replays must drop

@@ -1,3 +1,4 @@
+import { useAccessibleDialog } from "@trstprep/shared-hooks/useAccessibleDialog.js";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -73,6 +74,8 @@ function CommentItem({ comment, currentUser, onEdit, onDelete }) {
       handleSave();
     }
     if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
       setEditing(false);
       setEditDraft(comment.text || comment.content || "");
     }
@@ -221,31 +224,7 @@ function QuestionDiscussions({
     }
   }, [isOpen, questionId, fetchComments]);
 
-  useEffect(() => {
-    if (isOpen && textareaRef.current) {
-      textareaRef.current.focus();
-    }
-  }, [isOpen]);
-
-  // Escape closes the panel; restore focus to whatever opened it on close.
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleEsc = (e) => {
-      if (e.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", handleEsc);
-    const prevFocused = document.activeElement;
-    return () => {
-      document.removeEventListener("keydown", handleEsc);
-      if (
-        prevFocused &&
-        typeof prevFocused.focus === "function" &&
-        document.contains(prevFocused)
-      ) {
-        prevFocused.focus();
-      }
-    };
-  }, [isOpen, onClose]);
+  const dialogRef = useAccessibleDialog({ open: isOpen, onDismiss: onClose });
 
   useEffect(() => {
     if (listRef.current) {
@@ -326,6 +305,8 @@ function QuestionDiscussions({
 
       {/* Side Panel */}
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-label="Question Discussions"
         aria-modal="true"
@@ -378,6 +359,7 @@ function QuestionDiscussions({
             <div className="flex-1">
               <textarea
                 ref={textareaRef}
+                data-dialog-initial-focus
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
                 onKeyDown={handleKeyDown}

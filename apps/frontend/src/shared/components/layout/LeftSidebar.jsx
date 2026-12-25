@@ -1,3 +1,4 @@
+import { getActiveManagedDialog } from "@trstprep/shared-hooks/useAccessibleDialog.js";
 import { useState, useEffect, useRef } from "react";
 import { Link, useLocation } from "react-router-dom";
 import {
@@ -52,6 +53,7 @@ function LeftSidebar() {
     };
 
     const handleKeyDown = (e) => {
+      if (e.defaultPrevented || getActiveManagedDialog(document)) return;
       if (e.key === "Escape") {
         setIsMoreOpen(false);
       }

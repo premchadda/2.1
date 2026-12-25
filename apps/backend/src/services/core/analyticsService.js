@@ -2,9 +2,13 @@ import {
   dbHelpers,
   pool,
 } from "../../infrastructure/database/postgres-helpers.js";
-import { addDays, idsMatch, safeNumber, nullIfEmpty } from "./common.js";
+import { addDays, idsMatch, safeNumber } from "./common.js";
+import { evaluateHistoricalAnswers } from "./historicalAnswerEvidence.js";
 import logger from "../../infrastructure/logger/logger.js";
 import { CLOSED_ATTEMPT_STATUSES } from "../../modules/attempts/attemptGuards.js";
+import { findTestByIdentifier } from "../../shared/utils/test-utils.js";
+import { getInternalId } from "../../shared/utils/identifier-utils.js";
+import { parseNumericId } from "../../shared/utils/db-utils.js";
 
 const REVISION_SCHEDULE_DAYS = [1, 3, 7, 14];
 
@@ -37,36 +41,31 @@ export const isCompletedAttemptRecord = (attempt) => {
   );
 };
 
-const normalizeOption = (value) => {
-  const cleanValue = nullIfEmpty(value);
-  if (cleanValue === null) return null;
-  if (typeof cleanValue === "number" && Number.isFinite(cleanValue))
-    return cleanValue;
-  if (typeof cleanValue === "string" && /^-?[0-9]+$/.test(cleanValue.trim()))
-    return Number(cleanValue);
-  return cleanValue;
-};
-
-const getCorrectOption = (question) =>
-  normalizeOption(
-    question?.correctAnswer ??
-      question?.correctOption ??
-      question?.correct_option ??
-      question?.correct,
-  );
-
 const getQuestionTopic = (question) =>
   question?.topic || question?.section || question?.subject || "General";
 
-const getQuestionSubject = (question) =>
-  question?.subject || question?.section || "General";
-
 const getQuestionId = (question) => question?.id || question?._id;
 
+// Keep this projection aligned with the canonical questions table. The old
+// projection included nonexistent legacy "testId" and image_url columns.
+const ANALYTICS_QUESTION_COLUMNS =
+  "q.id, q.question_text, q.question_text_hi, q.subject, q.section, q.topic";
+const questionInTest = (parameter) => `(q.test_id = ${parameter} OR EXISTS (
+  SELECT 1 FROM test_questions tq
+  WHERE tq.question_id = q.id AND tq.test_id = ${parameter}
+    AND tq.is_active IS NOT FALSE AND tq.is_deleted IS NOT TRUE
+))`;
+
 const getQuestionMapForTest = async (testId) => {
+  const numericTestId = Number(testId);
+  if (!Number.isSafeInteger(numericTestId) || numericTestId <= 0) {
+    return new Map();
+  }
   const result = await pool.query(
-    `SELECT id, question_text, question_text_hi, options, options_hi, correct_answer, correct_option, explanation, explanation_hi, marks, negative_marks, difficulty, question_type, category, sub_category_id, tags, status, is_active, is_practice, question_number, test_id, series_id, section_id, subject, subject_id, chapter_id, topic_id, topic, quiz_id, study_material_id, image_asset_id, image_url, passage_id, created_by, category_id, external_question_id, language, solution_image_url, source, imported_from, is_deleted, deleted_by, deleted_at, created_at, updated_at FROM questions WHERE is_active = true AND (test_id = $1 OR "testId" = $1 OR test_id = $2 OR "testId" = $2)`,
-    [Number(testId) || -1, String(testId)],
+    `SELECT ${ANALYTICS_QUESTION_COLUMNS} FROM questions q
+     WHERE q.is_active = true AND q.is_deleted IS NOT TRUE
+       AND ${questionInTest("$1")}`,
+    [numericTestId],
   );
   const filtered = result.rows.map((row) => dbHelpers.toCamel(row));
   const questionMap = new Map();
@@ -79,48 +78,50 @@ const getQuestionMapForTest = async (testId) => {
   return questionMap;
 };
 
-const evaluateAttemptAnswers = (attempt, questionMap) => {
-  const answers = Array.isArray(attempt?.answers) ? attempt.answers : [];
-  const evaluated = [];
-
-  answers.forEach((entry) => {
-    const questionId = entry?.questionId;
-    const question =
-      questionMap.get(String(questionId)) ||
-      Array.from(questionMap.values()).find((candidate, index) =>
-        entry?.questionIndex !== undefined
-          ? Number(entry.questionIndex) === index
-          : idsMatch(getQuestionId(candidate), questionId),
-      );
-
-    if (!question) return;
-
-    const selectedOption = normalizeOption(entry?.selectedOption);
-    const correctOption = getCorrectOption(question);
-    const attempted = selectedOption !== null;
-    const isCorrect = attempted && selectedOption === correctOption;
-
-    evaluated.push({
-      questionId: getQuestionId(question),
-      testId: attempt?.testId || attempt?.test_id,
-      topic: getQuestionTopic(question),
-      subject: getQuestionSubject(question),
-      attempted,
-      isCorrect,
-      isWrong: attempted && !isCorrect,
-      timeSpentSeconds:
-        Number(
-          entry?.timeSpent ??
-            entry?.time_spent ??
-            entry?.timeTakenSec ??
-            entry?.time_taken_sec ??
-            entry?.timeSpentSeconds ??
-            0,
-        ) || 0,
-    });
-  });
-
-  return evaluated;
+// Fetch immutable question snapshots and normalized grading evidence in bounded
+// groups instead of joining every answer to today's mutable question key.
+const getHistoricalEvidence = async (attempts) => {
+  const byAttempt = new Map();
+  const ids = [
+    ...new Set(
+      attempts
+        .map((a) => Number(a.id ?? a._id))
+        .filter((id) => Number.isSafeInteger(id) && id > 0),
+    ),
+  ];
+  for (let offset = 0; offset < ids.length; offset += 200) {
+    const batch = ids.slice(offset, offset + 200);
+    const snapshots = await pool.query(
+      `SELECT id, attempt_id, question_id, order_index, options, correct_answer,
+              marks, negative_marks, question_type, section, metadata
+       FROM attempt_question_snapshots WHERE attempt_id = ANY($1::int[])
+       ORDER BY attempt_id, order_index, id`,
+      [batch],
+    );
+    const answers = await pool.query(
+      `SELECT id, attempt_id, question_id, selected_option, selected_option_id,
+              is_correct, is_unattempted, time_spent, time_spent_seconds, metadata
+       FROM attempt_answers WHERE attempt_id = ANY($1::int[])
+       ORDER BY attempt_id, id`,
+      [batch],
+    );
+    for (const [kind, rows] of [
+      ["snapshots", snapshots.rows],
+      ["answers", answers.rows],
+    ]) {
+      for (const row of rows) {
+        const attemptId = String(row.attempt_id ?? row.attemptId);
+        if (!batch.includes(Number(attemptId))) continue;
+        const evidence = byAttempt.get(attemptId) || {
+          snapshots: [],
+          answers: [],
+        };
+        evidence[kind].push(row);
+        byAttempt.set(attemptId, evidence);
+      }
+    }
+  }
+  return byAttempt;
 };
 
 const aggregateByTopic = (evaluatedRows) => {
@@ -137,15 +138,19 @@ const aggregateByTopic = (evaluatedRows) => {
       timeSpentSeconds: 0,
     };
 
+    // Unscored legacy responses cannot lower historical accuracy. Their
+    // stored timing remains usable, but they are neither wrong nor skipped.
     if (row.attempted) existing.attempts += 1;
     if (row.isCorrect) existing.correct += 1;
     if (row.isWrong) existing.wrong += 1;
-    if (!row.attempted) existing.unattempted += 1;
+    if (row.isUnattempted) existing.unattempted += 1;
     if (row.timeSpentSeconds) existing.timeSpentSeconds += row.timeSpentSeconds;
 
     map.set(key, existing);
   });
-  return Array.from(map.values());
+  return Array.from(map.values()).filter(
+    (row) => row.attempts + row.unattempted > 0 || row.timeSpentSeconds > 0,
+  );
 };
 
 const upsertUserTopicStats = async (
@@ -278,7 +283,9 @@ const upsertWrongQuestions = async (
   submittedAt,
   client = null,
 ) => {
-  const wrongRows = evaluatedRows.filter((row) => row.isWrong);
+  const wrongRows = evaluatedRows.filter(
+    (row) => row.isWrong && row.availableForRevision,
+  );
   if (wrongRows.length === 0) return;
   const db = client || pool;
   // Deduplicate by questionId so Postgres ON CONFLICT never hits SQLSTATE 21000.
@@ -320,7 +327,9 @@ const enqueueRevisionRows = async (
   submittedAt,
   client = null,
 ) => {
-  const wrongRows = evaluatedRows.filter((row) => row.isWrong);
+  const wrongRows = evaluatedRows.filter(
+    (row) => row.isWrong && row.availableForRevision,
+  );
   if (wrongRows.length === 0) return;
   const db = client || pool;
   const baseDate = new Date(submittedAt || Date.now());
@@ -415,20 +424,32 @@ const updateStudyStreak = async (userId, date = new Date(), client = null) => {
 };
 
 const getCompletedAttempt = async ({ userId, testId, attemptId }) => {
-  if (attemptId) {
+  if (attemptId != null) {
     const byId = await dbHelpers.findById("attempts", attemptId);
     // A queued analytics job must not process an attempt that was abandoned,
     // expired or revoked: those are never-submitted and would pollute the
     // user's performance analytics. Return null instead of falling back to a
     // different attempt.
-    if (byId) return isCompletedAttemptRecord(byId) ? byId : null;
+    return byId &&
+      !byId.isDeleted &&
+      !byId.is_deleted &&
+      idsMatch(byId.id ?? byId._id, attemptId) &&
+      idsMatch(byId.userId ?? byId.user_id, userId) &&
+      (!testId || idsMatch(byId.testId ?? byId.test_id, testId)) &&
+      isCompletedAttemptRecord(byId)
+      ? byId
+      : null;
   }
 
+  if (userId == null || testId == null) return null;
   const attempts = await dbHelpers.find("attempts", { userId });
   const completed = attempts
     .filter((attempt) => {
       return (
-        (testId ? idsMatch(attempt.testId, testId) : true) &&
+        idsMatch(attempt.userId ?? attempt.user_id, userId) &&
+        idsMatch(attempt.testId ?? attempt.test_id, testId) &&
+        !attempt.isDeleted &&
+        !attempt.is_deleted &&
         isCompletedAttemptRecord(attempt)
       );
     })
@@ -438,7 +459,8 @@ const getCompletedAttempt = async ({ userId, testId, attemptId }) => {
         new Date(a.submittedAt || a.updatedAt || a.createdAt || 0),
     );
 
-  return completed[0] || null;
+  // No event ID: process only an unambiguous matching attempt.
+  return completed.length === 1 ? completed[0] : null;
 };
 
 export const processTestSubmissionAnalytics = async ({
@@ -451,10 +473,15 @@ export const processTestSubmissionAnalytics = async ({
     return { processed: false, reason: "attempt_not_found" };
   }
 
-  const effectiveUserId = attempt.userId;
-  const effectiveTestId = attempt.testId;
+  const effectiveUserId = attempt.userId ?? attempt.user_id;
+  const effectiveTestId = attempt.testId ?? attempt.test_id;
   const questionMap = await getQuestionMapForTest(effectiveTestId);
-  const evaluated = evaluateAttemptAnswers(attempt, questionMap);
+  const evidence = await getHistoricalEvidence([attempt]);
+  const evaluated = evaluateHistoricalAnswers(
+    attempt,
+    questionMap,
+    evidence.get(String(attempt.id ?? attempt._id)),
+  );
   const topicRows = aggregateByTopic(evaluated);
   const submittedAt =
     attempt.submittedAt || attempt.updatedAt || new Date().toISOString();
@@ -503,6 +530,7 @@ export const processTestSubmissionAnalytics = async ({
     testId: effectiveTestId,
     topicsProcessed: topicRows.length,
     wrongQuestions: evaluated.filter((row) => row.isWrong).length,
+    unknownAnswers: evaluated.filter((row) => row.unknown).length,
     streak,
   };
 };
@@ -753,11 +781,18 @@ export const getQuestionAnalytics = async ({
   topic = null,
   limit = 500,
 } = {}) => {
-  let queryStr = `SELECT id, question_text, question_text_hi, options, options_hi, correct_answer, correct_option, explanation, explanation_hi, marks, negative_marks, difficulty, question_type, category, sub_category_id, tags, status, is_active, is_practice, question_number, test_id, series_id, section_id, subject, subject_id, chapter_id, topic_id, topic, quiz_id, study_material_id, image_asset_id, image_url, passage_id, created_by, category_id, external_question_id, language, solution_image_url, source, imported_from, is_deleted, deleted_by, deleted_at, created_at, updated_at FROM questions WHERE is_active = true`;
+  let queryStr = `SELECT ${ANALYTICS_QUESTION_COLUMNS} FROM questions q
+    WHERE q.is_active = true AND q.is_deleted IS NOT TRUE`;
   const params = [];
   if (testId) {
-    params.push(String(testId), Number(testId) || -1);
-    queryStr += ` AND (test_id = $1 OR "testId" = $1 OR test_id = $2 OR "testId" = $2)`;
+    const numericTestId =
+      parseNumericId(testId) ||
+      parseNumericId(
+        getInternalId(await findTestByIdentifier(String(testId), dbHelpers)),
+      );
+    if (!numericTestId) return [];
+    params.push(numericTestId);
+    queryStr += ` AND ${questionInTest("$1")}`;
   }
   const result = await pool.query(queryStr, params);
   const questions = result.rows.map((r) => dbHelpers.toCamel(r));
@@ -779,7 +814,13 @@ export const getQuestionAnalytics = async ({
   });
 
   const attemptsResult = await pool.query(
-    `SELECT id, user_id, test_id, series_id, status, score, total_marks, time_taken, is_completed, is_reattempt, is_active, started_at, submitted_at, completed_at, last_activity, last_question_id, marked_for_review, question_results, solutions, section_scores, section_times, section_timers, percentile, rank, attempted, incorrect, skipped, created_at, updated_at FROM attempts WHERE (is_completed = true OR status ILIKE 'completed' OR status ILIKE 'submitted') AND LOWER(COALESCE(status, '')) NOT IN ('abandoned', 'expired', 'revoked')`,
+    `SELECT id, test_id, answers, question_results
+     FROM attempts
+     WHERE (is_completed = true OR status ILIKE 'completed' OR status ILIKE 'submitted')
+       AND LOWER(COALESCE(status, '')) NOT IN ('abandoned', 'expired', 'revoked')
+       AND is_deleted IS NOT TRUE
+       ${params.length ? "AND test_id = $1" : ""}`,
+    params,
   );
   const completed = attemptsResult.rows.map((r) => dbHelpers.toCamel(r));
 
@@ -794,6 +835,12 @@ export const getQuestionAnalytics = async ({
       attemptCount: 0,
       correctCount: 0,
       wrongCount: 0,
+      unattemptedCount: 0,
+      unknownCount: 0,
+      timeSpentSeconds: 0,
+      timedCount: 0,
+      totalMarksObtained: 0,
+      markedCount: 0,
     });
   });
 
@@ -803,38 +850,48 @@ export const getQuestionAnalytics = async ({
     if (qid !== undefined && qid !== null) questionById.set(String(qid), item);
   });
 
-  completed.forEach((attempt) => {
-    const answers = Array.isArray(attempt.answers) ? attempt.answers : [];
-    answers.forEach((answer) => {
-      const key = String(answer?.questionId);
-      const stats = statsByQuestion.get(key);
-      if (!stats) return;
-
-      const question = questionById.get(key);
-      if (!question) return;
-
-      stats.attemptCount += 1;
-      const selected = normalizeOption(answer?.selectedOption);
-      const correct = getCorrectOption(question);
-      if (selected !== null && selected === correct) {
-        stats.correctCount += 1;
-      } else if (selected !== null) {
-        stats.wrongCount += 1;
+  for (let offset = 0; offset < completed.length; offset += 200) {
+    const batch = completed.slice(offset, offset + 200);
+    const historicalEvidence = await getHistoricalEvidence(batch);
+    for (const attempt of batch) {
+      const evaluated = evaluateHistoricalAnswers(
+        attempt,
+        questionById,
+        historicalEvidence.get(String(attempt.id ?? attempt._id)),
+      );
+      for (const row of evaluated) {
+        const stats = statsByQuestion.get(String(row.questionId));
+        if (!stats) continue;
+        stats.attemptCount += 1;
+        if (row.isCorrect) stats.correctCount += 1;
+        else if (row.isWrong) stats.wrongCount += 1;
+        else if (row.isUnattempted) stats.unattemptedCount += 1;
+        else stats.unknownCount += 1;
+        if (row.timeSpentSeconds != null) {
+          stats.timeSpentSeconds += row.timeSpentSeconds;
+          stats.timedCount += 1;
+        }
+        if (row.marks != null) {
+          stats.totalMarksObtained += row.marks;
+          stats.markedCount += 1;
+        }
       }
-    });
-  });
+    }
+  }
 
   return Array.from(statsByQuestion.values())
     .map((item) => {
+      const knownCount = item.attemptCount - item.unknownCount;
       const accuracy =
-        item.attemptCount > 0
-          ? (item.correctCount / item.attemptCount) * 100
-          : 0;
+        knownCount > 0 ? (item.correctCount / knownCount) * 100 : null;
       return {
         ...item,
-        accuracy: Number(accuracy.toFixed(2)),
+        timeSpentSeconds: item.timedCount ? item.timeSpentSeconds : null,
+        totalMarksObtained: item.markedCount ? item.totalMarksObtained : null,
+        accuracy: accuracy == null ? null : Number(accuracy.toFixed(2)),
         attemptRate: Number(item.attemptCount.toFixed(2)),
-        difficultyScore: Number((100 - accuracy).toFixed(2)),
+        difficultyScore:
+          accuracy == null ? null : Number((100 - accuracy).toFixed(2)),
       };
     })
     .sort((a, b) => b.attemptCount - a.attemptCount)

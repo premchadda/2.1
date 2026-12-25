@@ -28,6 +28,12 @@ const WS_FANOUT_EVENTS = new Set([
 ]);
 
 const EVENT_QUEUE_MAP = Object.freeze({
+  scheduled_reminder_email: [
+    {
+      queue: QUEUE_NAMES.NOTIFICATIONS,
+      jobName: "notifications.scheduled-reminder-email",
+    },
+  ],
   test_started: [
     { queue: QUEUE_NAMES.ANALYTICS, jobName: "analytics.test-started" },
   ],
@@ -94,23 +100,24 @@ export const emitDomainEvent = async (eventName, payload = {}, opts = {}) => {
     emittedAt: new Date().toISOString(),
   };
 
-  // Emit synchronously for immediate local listeners
-  eventEmitter.emit(eventName, envelope);
-  eventEmitter.emit("__all__", envelope);
+  const publishLocalAndRemote = () => {
+    eventEmitter.emit(eventName, envelope);
+    eventEmitter.emit("__all__", envelope);
+    if (WS_FANOUT_EVENTS.has(eventName)) {
+      import("./messageBroker.js")
+        .then(({ messageBroker }) =>
+          messageBroker.publishRemote(eventName, payload),
+        )
+        .catch(() => {});
+    }
+  };
 
-  // Cross-instance WebSocket fan-out: sibling replicas deliver these to their
-  // local sockets via the broker bridge (see websocketManager). Remote-only
-  // publish — the local emit above already ran, so no double delivery.
-  // Fire-and-forget: broker outage must never fail the user flow.
-  if (WS_FANOUT_EVENTS.has(eventName)) {
-    import("./messageBroker.js")
-      .then(({ messageBroker }) =>
-        messageBroker.publishRemote(eventName, payload),
-      )
-      .catch(() => {});
-  }
+  // Outbox replay may retry after a partial enqueue. Do not emit to local
+  // subscribers until every target acknowledges, or re-spool an existing row.
+  if (!opts.replay) publishLocalAndRemote();
 
   if (!isQueueEnabled()) {
+    if (opts.replay) return { queuedJobs: 0, queueEnabled: false };
     // Queue down: spool ONE outbox row per event (single-row, before the
     // per-target fan-out loop) so poller replay emits the domain event once.
     // Routing through per-target addJob here would write N duplicate rows
@@ -141,11 +148,12 @@ export const emitDomainEvent = async (eventName, payload = {}, opts = {}) => {
       const jobId = opts?.jobId
         ? String(opts.jobId)
         : `${eventName}-${target.queue}-${payload.userId || "system"}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      await addJob(target.queue, target.jobName, envelope, {
+      const job = await addJob(target.queue, target.jobName, envelope, {
         // BullMQ custom job IDs cannot contain ":" - use "-" separators
         jobId,
+        ...(opts.replay ? { outboxReplay: true } : {}),
       });
-      return 1;
+      return job ? 1 : 0;
     } catch (err) {
       // Queue outage must never fail the user flow — local listeners already
       // received the event above; degrade to local-emit only.
@@ -163,10 +171,11 @@ export const emitDomainEvent = async (eventName, payload = {}, opts = {}) => {
     for (const target of queueTargets) queuedJobs += await enqueue(target);
   }
 
-  return {
-    queuedJobs,
-    queueEnabled: isQueueEnabled(),
-  };
+  const queueEnabled = isQueueEnabled();
+  if (opts.replay && queueEnabled && queuedJobs === queueTargets.length) {
+    publishLocalAndRemote();
+  }
+  return { queuedJobs, queueEnabled };
 };
 
 /**

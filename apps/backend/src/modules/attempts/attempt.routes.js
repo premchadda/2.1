@@ -30,6 +30,12 @@ import {
 } from "../../services/core/sessionHandoffService.js";
 import { processSyncReplay } from "../../services/core/syncReplayService.js";
 import attemptControllerRouter from "./attempt.controller.js";
+import { isAdaptiveAttempt } from "./attemptMode.js";
+import {
+  MAX_CUMULATIVE_PAUSE_SECONDS,
+  computeServerRemainingTime,
+  computeAttemptResumeTiming,
+} from "./attemptResumeTiming.js";
 import logger from "../../infrastructure/logger/logger.js";
 import {
   insertAttemptEventBatch,
@@ -37,6 +43,12 @@ import {
 } from "./attemptEventBatch.js";
 
 const router = express.Router();
+
+const adaptiveAttemptBody = {
+  success: false,
+  code: "ADAPTIVE_ATTEMPT",
+  message: "Adaptive sessions must use the adaptive assessment endpoints",
+};
 
 const ATTEMPT_STATUS = {
   NOT_STARTED: "not_started",
@@ -105,57 +117,6 @@ const EVENT_TYPES = {
 
 const findAttemptByIdentifier = (attemptId) =>
   findEntityByIdentifier(dbHelpers, "attempts", attemptId);
-
-// Maximum cumulative pause duration allowed per attempt (anti-freeze guard - VULN-CLIENT-05)
-const MAX_CUMULATIVE_PAUSE_SECONDS = 900; // 15 minutes
-
-const getCappedPausedSeconds = (meta) => {
-  const raw = Number(meta?.pausedSeconds ?? meta?.cumulativePauseDuration ?? 0);
-  if (!Number.isFinite(raw) || raw <= 0) return 0;
-  return Math.min(raw, MAX_CUMULATIVE_PAUSE_SECONDS);
-};
-
-const computeServerRemainingTime = (
-  attempt,
-  meta,
-  referenceTimeMs = Date.now(),
-) => {
-  const rawDuration = Number(
-    attempt?.duration ?? attempt?.durationMinutes ?? 0,
-  );
-  const durationSeconds =
-    Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration * 60 : null;
-  const rawStarted =
-    attempt?.started_at ??
-    attempt?.startedAt ??
-    attempt?.start_time ??
-    attempt?.startTime;
-  const startedMs = rawStarted ? new Date(rawStarted).getTime() : NaN;
-  if (durationSeconds !== null && Number.isFinite(startedMs)) {
-    const pausedSeconds = getCappedPausedSeconds(meta);
-    const elapsedSeconds = Math.max(
-      0,
-      (referenceTimeMs - startedMs) / 1000 - pausedSeconds,
-    );
-    return Math.max(
-      0,
-      Math.min(durationSeconds, Math.round(durationSeconds - elapsedSeconds)),
-    );
-  }
-  const stored =
-    attempt?.remaining_time_seconds ?? attempt?.remainingTimeSeconds;
-  if (
-    stored !== null &&
-    stored !== undefined &&
-    Number.isFinite(Number(stored))
-  ) {
-    const val = Number(stored);
-    return durationSeconds !== null
-      ? Math.max(0, Math.min(durationSeconds, val))
-      : Math.max(0, val);
-  }
-  return null;
-};
 
 // PERF: lastActivityAt/heartbeat writes are only used for coarse liveness
 // tracking (session cleaners poll at 60s intervals), so writing on every
@@ -394,6 +355,10 @@ router.post("/pause", protect, async (req, res) => {
           status: 403,
           body: { success: false, message: "Not authorized" },
         };
+      }
+
+      if (isAdaptiveAttempt(locked)) {
+        return { status: 409, body: adaptiveAttemptBody };
       }
 
       // Closed attempts reject pause: only live attempts can transition state.
@@ -684,6 +649,10 @@ router.post("/resume", protect, async (req, res) => {
         };
       }
 
+      if (isAdaptiveAttempt(locked)) {
+        return { status: 409, body: adaptiveAttemptBody };
+      }
+
       const currentStatus = normalizeStatus(locked.status);
       if (
         locked.is_completed ||
@@ -701,75 +670,44 @@ router.post("/resume", protect, async (req, res) => {
       }
 
       const existingMeta = parseMetadata(locked.metadata);
-      const priorPause = Math.max(
-        0,
-        Number(
-          existingMeta.cumulativePauseDuration ??
-            existingMeta.pausedSeconds ??
-            0,
-        ) || 0,
+      // Evaluate wall time and the remaining pause budget at one instant.
+      // A paused attempt only gets credit up to the cumulative limit; any
+      // time spent paused beyond that budget consumes normal exam time.
+      const { nextMeta, pauseDuration, remainingTime, serverNow } =
+        computeAttemptResumeTiming(locked, existingMeta);
+
+      const { rows: updatedRows } = await client.query(
+        `UPDATE attempts
+           SET status = $1,
+               paused_at = NULL,
+               resumed_at = CASE WHEN status = $2 THEN NOW() ELSE resumed_at END,
+               last_activity_at = NOW(),
+               metadata = $3::jsonb,
+               remaining_time_seconds = COALESCE($4, remaining_time_seconds)
+         WHERE id = $5
+         RETURNING *`,
+        [
+          ATTEMPT_STATUS.IN_PROGRESS,
+          ATTEMPT_STATUS.PAUSED,
+          JSON.stringify(nextMeta),
+          remainingTime,
+          internalAttemptId,
+        ],
       );
-
-      let pauseDuration = 0;
-      let updated = locked;
-
-      if (currentStatus === ATTEMPT_STATUS.PAUSED) {
-        const pausedAtRaw = locked.paused_at ?? locked.pausedAt;
-        const pausedAtMs = pausedAtRaw ? new Date(pausedAtRaw).getTime() : NaN;
-        const rawPauseDuration = Number.isFinite(pausedAtMs)
-          ? Math.max(0, Math.floor((Date.now() - pausedAtMs) / 1000))
-          : 0;
-        const remainingPauseBudget = Math.max(
-          0,
-          MAX_CUMULATIVE_PAUSE_SECONDS - priorPause,
-        );
-        pauseDuration = Math.min(rawPauseDuration, remainingPauseBudget);
-        const updatedCumulativePause = Math.min(
-          MAX_CUMULATIVE_PAUSE_SECONDS,
-          priorPause + pauseDuration,
-        );
-        const nextMeta = {
-          ...existingMeta,
-          cumulativePauseDuration: updatedCumulativePause,
-          pausedSeconds: updatedCumulativePause,
-        };
-
-        const { rows: updatedRows } = await client.query(
-          `UPDATE attempts
-             SET status = $1,
-                 paused_at = NULL,
-                 resumed_at = NOW(),
-                 last_activity_at = NOW(),
-                 metadata = $2::jsonb
-           WHERE id = $3
-           RETURNING *`,
-          [
-            ATTEMPT_STATUS.IN_PROGRESS,
-            JSON.stringify(nextMeta),
-            internalAttemptId,
-          ],
-        );
-        updated = updatedRows[0];
-      } else {
-        const { rows: updatedRows } = await client.query(
-          `UPDATE attempts
-             SET paused_at = NULL,
-                 last_activity_at = NOW()
-           WHERE id = $1
-           RETURNING *`,
-          [internalAttemptId],
-        );
-        updated = updatedRows[0];
-      }
-
-      return { status: 200, updated, pauseDuration };
+      return {
+        status: 200,
+        updated: updatedRows[0],
+        pauseDuration,
+        remainingTime,
+        serverNow,
+      };
     });
 
     if (outcome.status !== 200) {
       return res.status(outcome.status).json(outcome.body);
     }
 
-    const { updated, pauseDuration } = outcome;
+    const { updated, pauseDuration, remainingTime, serverNow } = outcome;
 
     // Get question attempts for this attempt
     const questionAttempts = await dbHelpers.find("questionAttempts", {
@@ -809,8 +747,8 @@ router.post("/resume", protect, async (req, res) => {
           updated.id,
         ),
         status: ATTEMPT_STATUS.IN_PROGRESS,
-        remainingTime:
-          updated.remaining_time_seconds ?? updated.remainingTimeSeconds,
+        remainingTime,
+        serverNow,
         questionAttempts: serializedQuestionAttempts,
       },
     });
@@ -860,6 +798,10 @@ router.post("/save-progress", protect, async (req, res) => {
       return res
         .status(403)
         .json({ success: false, message: "Not authorized" });
+    }
+
+    if (isAdaptiveAttempt(attempt)) {
+      return res.status(409).json(adaptiveAttemptBody);
     }
 
     // Validate client-provided remaining time (anti-tamper): reject values
@@ -915,6 +857,36 @@ router.post("/save-progress", protect, async (req, res) => {
     };
 
     const updated = await dbHelpers.withTransaction(async (client) => {
+      const { rows } = await client.query(
+        "SELECT id, user_id, metadata, status, is_completed FROM attempts WHERE id = $1 FOR UPDATE",
+        [internalAttemptId],
+      );
+      const locked = rows[0];
+      if (!locked)
+        throw Object.assign(new Error("Attempt not found"), {
+          statusCode: 404,
+        });
+      if (
+        String(locked.user_id) !== String(userId) &&
+        req.user.role !== "admin"
+      ) {
+        throw Object.assign(new Error("Not authorized"), { statusCode: 403 });
+      }
+      if (isAdaptiveAttempt(locked)) {
+        throw Object.assign(new Error(adaptiveAttemptBody.message), {
+          statusCode: 409,
+          code: adaptiveAttemptBody.code,
+        });
+      }
+      if (
+        locked.is_completed ||
+        CLOSED_ATTEMPT_STATUSES.includes(normalizeStatus(locked.status))
+      ) {
+        throw Object.assign(
+          new Error("Attempt is no longer active and cannot be modified"),
+          { statusCode: 409, code: "ATTEMPT_CLOSED" },
+        );
+      }
       const updated = await dbHelpers.updateById(
         "attempts",
         internalAttemptId,
@@ -1025,9 +997,11 @@ router.post("/save-progress", protect, async (req, res) => {
     });
   } catch (error) {
     logger.error("[Attempt Save Progress] Error:", error);
-    res
-      .status(500)
-      .json({ success: false, message: sanitizeErrorMessage(error) });
+    res.status(error.statusCode || 500).json({
+      success: false,
+      ...(error.code ? { code: error.code } : {}),
+      message: sanitizeErrorMessage(error),
+    });
   }
 });
 
@@ -1184,6 +1158,10 @@ router.post("/:attemptId/event", protect, async (req, res) => {
         .json({ success: false, message: "Not authorized" });
     }
 
+    if (isAdaptiveAttempt(attempt)) {
+      return res.status(409).json(adaptiveAttemptBody);
+    }
+
     // Integrity states reject anti-cheat events: a revoked/expired attempt is
     // under administrative control, so further client events are meaningless
     // (submitted/completed still accept a post-submit flush).
@@ -1302,6 +1280,10 @@ router.post("/:attemptId/events", protect, async (req, res) => {
       return res
         .status(403)
         .json({ success: false, message: "Not authorized" });
+    }
+
+    if (isAdaptiveAttempt(attempt)) {
+      return res.status(409).json(adaptiveAttemptBody);
     }
 
     // Revoked/expired attempts reject batched anti-cheat events (same rule as
@@ -1465,6 +1447,10 @@ router.post("/:attemptId/heartbeat", protect, async (req, res) => {
       return res
         .status(403)
         .json({ success: false, message: "Not authorized" });
+    }
+
+    if (isAdaptiveAttempt(attempt)) {
+      return res.status(409).json(adaptiveAttemptBody);
     }
 
     const hbStatus = normalizeStatus(attempt.status);
@@ -1651,6 +1637,10 @@ router.post("/:attemptId/proctoring", protect, async (req, res) => {
       });
     }
 
+    if (isAdaptiveAttempt(attempt)) {
+      return res.status(409).json(adaptiveAttemptBody);
+    }
+
     const internalId = getInternalId(attempt) || attemptId;
     const report = await ingestProctoringTelemetry(
       internalId,
@@ -1762,6 +1752,9 @@ router.post("/:attemptId/handoff/create", protect, async (req, res) => {
         message: "Unauthorized access to attempt handoff",
       });
     }
+    if (isAdaptiveAttempt(attempt)) {
+      return res.status(409).json(adaptiveAttemptBody);
+    }
     const attemptStatus = String(attempt.status || "").toLowerCase();
     if (
       attempt.isCompleted === true ||
@@ -1821,6 +1814,14 @@ router.post("/:attemptId/sync-replay", protect, async (req, res) => {
       return res
         .status(404)
         .json({ success: false, message: `Attempt ${attemptId} not found` });
+    }
+    if (String(attempt.userId) !== String(req.user.id)) {
+      return res
+        .status(403)
+        .json({ success: false, message: "Not authorized" });
+    }
+    if (isAdaptiveAttempt(attempt)) {
+      return res.status(409).json(adaptiveAttemptBody);
     }
     const internalId = getInternalId(attempt) || attemptId;
     if (isSourceSessionEvicted(internalId, req.user?.sessionId)) {

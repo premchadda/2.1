@@ -1,6 +1,6 @@
 # ==============================================================================
 # FIX 2.4: Docker Network Isolation
-# - frontend-net:   nginx <-> frontend, admin-panel
+# - frontend-net:   nginx <-> frontend/admin-panel <-> backend API replicas
 # - backend-net:    nginx <-> backend-1, backend-2 <-> backend-db, redis
 # - monitoring-net: backend-1, backend-2 <-> prometheus <-> grafana (internal)
 #
@@ -39,6 +39,7 @@ services:
     environment:
       - NODE_ENV=production
       - ENFORCE_HTTPS=true
+      - CANONICAL_API_ORIGIN=${CANONICAL_API_ORIGIN:-https://${DOMAIN:-localhost}}
       - PORT=5001
       - DATABASE_URL=${DATABASE_URL:?DATABASE_URL must be set}
       - DATABASE_APP_URL=${DATABASE_APP_URL:-}
@@ -75,7 +76,7 @@ services:
     security_opt:
       - no-new-privileges:true
     # Read-only rootfs: all runtime-writable paths are backed by named volumes
-    # (uploads, email spool) or tmpfs (/tmp). Logs go to stdout (pino) so no log
+    # (uploads, test storage, email spool) or tmpfs (/tmp). Logs go to stdout (pino) so no log
     # file is written on disk. Dev source mounts / dev command live in
     # docker-compose.dev.yml.
     read_only: true
@@ -84,8 +85,9 @@ services:
     volumes:
       - backend-uploads:/app/uploads
       - backend-spool:/app/.email-spool
+      - backend-storage:/app/storage
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:5001/api/health"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:'+(process.env.PORT||5001)+'/api/health',{headers:{'X-Forwarded-Proto':'https'},redirect:'manual'}).then(r=>process.exit(r.status===200?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -103,6 +105,7 @@ services:
     networks:
       - backend-net
       - monitoring-net
+      - frontend-net
 
   backend-2:
     image: ${BACKEND_IMAGE:-trstprep-backend:latest}
@@ -114,6 +117,7 @@ services:
     environment:
       - NODE_ENV=production
       - ENFORCE_HTTPS=true
+      - CANONICAL_API_ORIGIN=${CANONICAL_API_ORIGIN:-https://${DOMAIN:-localhost}}
       - PORT=5001
       - DATABASE_URL=${DATABASE_URL:?DATABASE_URL must be set}
       - DATABASE_APP_URL=${DATABASE_APP_URL:-}
@@ -150,15 +154,16 @@ services:
     security_opt:
       - no-new-privileges:true
     # Read-only rootfs: see backend-1 note above — uploads / email spool are on
-    # named volumes and /tmp is tmpfs, so the rootfs can be read-only.
+    # named volumes and private test storage; /tmp is tmpfs, so rootfs is read-only.
     read_only: true
     tmpfs:
       - /tmp
     volumes:
       - backend-uploads:/app/uploads
       - backend-spool:/app/.email-spool
+      - backend-storage:/app/storage
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:5001/api/health"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:'+(process.env.PORT||5001)+'/api/health',{headers:{'X-Forwarded-Proto':'https'},redirect:'manual'}).then(r=>process.exit(r.status===200?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -176,6 +181,7 @@ services:
     networks:
       - backend-net
       - monitoring-net
+      - frontend-net
 
   worker:
     build:
@@ -213,6 +219,11 @@ services:
     read_only: true
     tmpfs:
       - /tmp
+    # This worker does not listen on HTTP; the API image healthcheck is inapplicable.
+    healthcheck:
+      disable: true
+    volumes:
+      - backend-spool:/app/.email-spool
     depends_on:
       backend-db:
         condition: service_healthy
@@ -225,16 +236,19 @@ services:
     build:
       context: .
       dockerfile: apps/frontend/Dockerfile
+      # VITE_* values are public and baked into JS; never pass secrets.
       args:
-        VITE_API_URL: https://${DOMAIN:-localhost}/api
-        VITE_SOCKET_URL: https://${DOMAIN:-localhost}
-        VITE_ADMIN_URL: https://${DOMAIN:-localhost}/admin
+        VITE_API_URL: ${VITE_API_URL:-https://${DOMAIN:-localhost}/api}
+        VITE_SOCKET_URL: ${VITE_SOCKET_URL:-https://${DOMAIN:-localhost}}
+        VITE_ADMIN_URL: ${VITE_ADMIN_URL:-https://${DOMAIN:-localhost}/admin}
+        VITE_GOOGLE_CLIENT_ID: ${VITE_GOOGLE_CLIENT_ID:-}
+        VITE_SITE_URL: ${VITE_SITE_URL:-https://${DOMAIN:-localhost}}
+        VITE_SUPPORT_EMAIL: ${VITE_SUPPORT_EMAIL:-}
+        VITE_BACKEND_URL: ${VITE_BACKEND_URL:-}
+        VITE_MAX_FILE_SIZE_MB: ${VITE_MAX_FILE_SIZE_MB:-}
+        VITE_HELP_URL: ${VITE_HELP_URL:-}
     ports:
-      - "127.0.0.1:3000:80"
-    environment:
-      - VITE_API_URL=https://${DOMAIN:-localhost}/api
-      - VITE_SOCKET_URL=https://${DOMAIN:-localhost}
-      - VITE_ADMIN_URL=https://${DOMAIN:-localhost}/admin
+      - "127.0.0.1:3000:8080"
     depends_on:
       backend-1:
         condition: service_healthy
@@ -249,9 +263,6 @@ services:
     read_only: true
     tmpfs:
       - /tmp
-      - /var/cache/nginx
-      - /var/run
-      - /var/log/nginx
     deploy:
       resources:
         limits:
@@ -265,13 +276,17 @@ services:
       context: .
       dockerfile: apps/admin-panel/Dockerfile
       args:
-        VITE_API_URL: https://${DOMAIN:-localhost}/api
-        VITE_MAIN_SITE_URL: https://${DOMAIN:-localhost}
+        VITE_API_URL: ${VITE_ADMIN_API_URL:-}
+        VITE_MAIN_SITE_URL: ${VITE_MAIN_SITE_URL:-https://${DOMAIN:-localhost}}
+        VITE_ADMIN_SITE_URL: ${VITE_ADMIN_SITE_URL:-}
+        VITE_SOCKET_URL: ${VITE_ADMIN_SOCKET_URL:-}
+        VITE_BACKEND_URL: ${VITE_ADMIN_BACKEND_URL:-}
+        VITE_FRONTEND_URL: ${VITE_FRONTEND_URL:-}
+        VITE_STUDENT_PORTAL_URL: ${VITE_STUDENT_PORTAL_URL:-}
+        VITE_SENTRY_DSN: ${VITE_SENTRY_DSN:-}
+        VITE_APP_VERSION: ${VITE_APP_VERSION:-}
     ports:
-      - "127.0.0.1:3002:80"
-    environment:
-      - VITE_API_URL=https://${DOMAIN:-localhost}/api
-      - VITE_MAIN_SITE_URL=https://${DOMAIN:-localhost}
+      - "127.0.0.1:3002:8080"
     depends_on:
       backend-1:
         condition: service_healthy
@@ -284,9 +299,6 @@ services:
     read_only: true
     tmpfs:
       - /tmp
-      - /var/cache/nginx
-      - /var/run
-      - /var/log/nginx
     deploy:
       resources:
         limits:
@@ -333,9 +345,11 @@ services:
   # POSTGRES: self-contained database for the base stack (referenced by the
   # backends' depends_on). Uses pgvector/pgvector:pg16 to keep PG16 volume
   # compatibility while providing the `vector` extension required by migrations.
-  # Note: bootstrapping full Supabase migrations (pg_cron / auth helpers) uses
-  # supabase/postgres:17 as in CI. For managed Postgres (Supabase/Neon), override
-  # DATABASE_URL in .env — the migration runner + dual-pool logic are unchanged.
+  # PG16 is retained for existing pgdata volumes; it is NOT full Supabase parity.
+  # Do not upgrade this service to PG17 on the same volume. Rehearse the exact
+  # pinned PG17 CI image in a separate disposable container:
+  # node scripts/local-db-parity.mjs --run (see docs/LOCAL_DATABASE_PARITY.md).
+  # For a managed database, configure DATABASE_URL separately as before.
   backend-db:
     image: pgvector/pgvector:pg16
     environment:
@@ -363,7 +377,7 @@ services:
       - backend-net
 
   nginx:
-    image: nginx:1.27.3-alpine
+    image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
     ports:
       - "80:80"
       - "443:443"
@@ -378,6 +392,12 @@ services:
       - ALL
     cap_add:
       - NET_BIND_SERVICE
+      # TLS master reads root-owned certs; workers drop to nginx and need these
+      # narrowly scoped capabilities for temp-dir ownership and lifecycle.
+      - CHOWN
+      - SETUID
+      - SETGID
+      - KILL
     security_opt:
       - no-new-privileges:true
     read_only: true
@@ -531,6 +551,7 @@ volumes:
   loki-data:
   backend-uploads:
   backend-spool:
+  backend-storage:
   pgdata:
   redisdata:
 

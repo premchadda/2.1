@@ -1,5 +1,6 @@
 // Behavior shared by the learner client and the admin transport. Session
 // identity, base URLs, auth retries and error mapping stay in their callers.
+import axios from "axios";
 import { getCsrfToken } from "./csrf-token-store.js";
 
 export function hasUnsafeApiUrlPrefix(url) {
@@ -19,6 +20,42 @@ export function isValidApiEndpoint(endpoint) {
     endpoint.trim().startsWith("/") &&
     !hasUnsafeApiUrlPrefix(endpoint)
   );
+}
+
+// Match the actual URL Axios builds (leading slashes do not reset its
+// baseURL path), not arbitrary text from a query, fragment or sibling route.
+// The configured base, rather than a per-request override, scopes the auth
+// endpoints. No request is issued by getUri or URL.
+export function isAuthEndpoint(config, authEndpoints, baseURL = "") {
+  if (typeof config?.url !== "string" || hasUnsafeApiUrlPrefix(config.url)) {
+    return false;
+  }
+  const origin = globalThis.location?.origin;
+  const parsingBase = /^https?:\/\//i.test(origin || "")
+    ? origin
+    : "https://api.invalid";
+  const parse = (url, base, allowAbsoluteUrls) =>
+    new URL(
+      axios.getUri({ url, baseURL: base, allowAbsoluteUrls }),
+      parsingBase,
+    );
+  try {
+    const request = parse(
+      config.url,
+      config.baseURL ?? baseURL,
+      config.allowAbsoluteUrls,
+    );
+    return authEndpoints.some((endpoint) => {
+      const auth = parse(endpoint, baseURL);
+      const path = auth.pathname.replace(/\/+$/, "");
+      return (
+        request.origin === auth.origin &&
+        (request.pathname === path || request.pathname.startsWith(path + "/"))
+      );
+    });
+  } catch {
+    return false;
+  }
 }
 
 export function clearMultipartContentType(config) {

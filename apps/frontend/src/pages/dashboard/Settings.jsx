@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useId } from "react";
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { logger } from "@trstprep/shared-config";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Helmet } from "react-helmet-async";
@@ -520,6 +521,12 @@ export default function Settings() {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deletingAccount, setDeletingAccount] = useState(false);
   const [showDeactivateConfirm, setShowDeactivateConfirm] = useState(false);
+  const [deactivatingAccount, setDeactivatingAccount] = useState(false);
+  const accountActionRef = useRef(false);
+  const deleteTitleId = useId();
+  const deactivateTitleId = useId();
+  const deleteDescriptionId = useId();
+  const deactivateDescriptionId = useId();
   const [exportingData, setExportingData] = useState(false);
 
   const saveStatusTimerRef = useRef(null);
@@ -717,6 +724,9 @@ export default function Settings() {
   };
 
   const handleDeactivate = async () => {
+    if (accountActionRef.current) return;
+    accountActionRef.current = true;
+    setDeactivatingAccount(true);
     try {
       await userAPI.updateProfile({ isActive: false });
       await logout();
@@ -726,11 +736,15 @@ export default function Settings() {
     } catch (err) {
       logger.error("Deactivation failed:", err?.message ?? err);
       toast.error("Failed to deactivate account");
+    } finally {
+      accountActionRef.current = false;
+      setDeactivatingAccount(false);
     }
   };
 
   const handleDeleteAccount = async () => {
-    if (deletingAccount) return;
+    if (deletingAccount || accountActionRef.current) return;
+    accountActionRef.current = true;
     setDeletingAccount(true);
     try {
       await userAPI.deleteAccount();
@@ -742,6 +756,7 @@ export default function Settings() {
       logger.error("Account deletion failed:", err?.message ?? err);
       toast.error("Failed to delete account");
     } finally {
+      accountActionRef.current = false;
       setDeletingAccount(false);
     }
   };
@@ -2589,22 +2604,42 @@ export default function Settings() {
 
       {/* Deactivate Account Modal */}
       {showDeactivateConfirm && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+        <DialogSurface
+          labelledBy={deactivateTitleId}
+          describedBy={deactivateDescriptionId}
+          dismissDisabled={deactivatingAccount}
+          aria-busy={deactivatingAccount}
+          onDismiss={() => {
+            if (!accountActionRef.current) setShowDeactivateConfirm(false);
+          }}
+          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
+        >
           <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 max-w-sm w-full border border-slate-200 dark:border-slate-800 shadow-2xl animate-in fade-in zoom-in-95 duration-150 text-center">
             <div className="w-12 h-12 rounded-2xl bg-orange-100 dark:bg-orange-950 text-orange-600 dark:text-orange-400 flex items-center justify-center mx-auto mb-4">
               <AlertCircle className="w-6 h-6" />
             </div>
-            <h3 className="text-lg font-black text-slate-900 dark:text-white mb-2">
+            <h3
+              id={deactivateTitleId}
+              className="text-lg font-black text-slate-900 dark:text-white mb-2"
+            >
               Deactivate Account?
             </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mb-6 leading-relaxed">
+            <p
+              id={deactivateDescriptionId}
+              className="text-xs text-slate-500 dark:text-slate-400 mb-6 leading-relaxed"
+            >
               Your profile and progress will be temporarily frozen. You can
               easily reactivate at any time by signing back in.
             </p>
             <div className="flex gap-2.5">
               <button
                 type="button"
-                onClick={() => setShowDeactivateConfirm(false)}
+                data-dialog-initial-focus
+                disabled={deactivatingAccount}
+                onClick={() => {
+                  if (!accountActionRef.current)
+                    setShowDeactivateConfirm(false);
+                }}
                 className="flex-1 py-2.5 px-4 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 rounded-xl text-xs font-bold text-slate-700 dark:text-slate-200 transition-colors"
               >
                 Cancel
@@ -2612,26 +2647,42 @@ export default function Settings() {
               <button
                 type="button"
                 onClick={handleDeactivate}
+                disabled={deactivatingAccount}
                 className="flex-1 py-2.5 px-4 bg-orange-600 hover:bg-orange-700 text-white rounded-xl text-xs font-bold shadow-md shadow-orange-600/20 active:scale-95 transition-all"
               >
-                Yes, Deactivate
+                {deactivatingAccount ? "Deactivating..." : "Yes, Deactivate"}
               </button>
             </div>
           </div>
-        </div>
+        </DialogSurface>
       )}
 
       {/* Delete Account Modal */}
       {showDeleteConfirm && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+        <DialogSurface
+          labelledBy={deleteTitleId}
+          describedBy={deleteDescriptionId}
+          dismissDisabled={deletingAccount}
+          aria-busy={deletingAccount}
+          onDismiss={() => {
+            if (!accountActionRef.current) setShowDeleteConfirm(false);
+          }}
+          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
+        >
           <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 max-w-sm w-full border border-red-200 dark:border-red-900/40 shadow-2xl animate-in fade-in zoom-in-95 duration-150 text-center">
             <div className="w-12 h-12 rounded-2xl bg-red-100 dark:bg-red-950 text-red-600 dark:text-red-400 flex items-center justify-center mx-auto mb-4">
               <Trash2 className="w-6 h-6" />
             </div>
-            <h3 className="text-lg font-black text-slate-900 dark:text-white mb-2">
+            <h3
+              id={deleteTitleId}
+              className="text-lg font-black text-slate-900 dark:text-white mb-2"
+            >
               Delete Account Permanently?
             </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mb-6 leading-relaxed">
+            <p
+              id={deleteDescriptionId}
+              className="text-xs text-slate-500 dark:text-slate-400 mb-6 leading-relaxed"
+            >
               This action is permanent and cannot be undone. All your test
               attempts, bookmarks, analytics, and active Pro Pass will be wiped
               immediately.
@@ -2639,7 +2690,11 @@ export default function Settings() {
             <div className="flex gap-2.5">
               <button
                 type="button"
-                onClick={() => setShowDeleteConfirm(false)}
+                data-dialog-initial-focus
+                disabled={deletingAccount}
+                onClick={() => {
+                  if (!accountActionRef.current) setShowDeleteConfirm(false);
+                }}
                 className="flex-1 py-2.5 px-4 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 rounded-xl text-xs font-bold text-slate-700 dark:text-slate-200 transition-colors"
               >
                 Cancel
@@ -2654,7 +2709,7 @@ export default function Settings() {
               </button>
             </div>
           </div>
-        </div>
+        </DialogSurface>
       )}
       {ConfirmDialog}
     </div>

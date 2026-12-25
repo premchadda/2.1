@@ -46,8 +46,9 @@ export const initQueues = () => {
   const queueNames = Object.values(QUEUE_NAMES);
 
   for (const queueName of queueNames) {
-    // BullMQ requires separate connections per Queue/Worker (docs: "Don't share connections")
-    const connection = baseConnection.duplicate();
+    // Pass connection options instead of an externally-created Redis client:
+    // BullMQ owns and closes the separate producer connection.
+    const connection = { ...baseConnection.options };
     const queue = new Queue(queueName, {
       connection,
       defaultJobOptions: DEFAULT_JOB_OPTIONS,
@@ -70,7 +71,10 @@ export const addJob = async (
   payload = {},
   options = {},
 ) => {
+  const { outboxReplay = false, ...jobOptions } = options;
   if (!queueEnabled) {
+    // This event already has a durable outbox row; its poller owns retries.
+    if (outboxReplay) return null;
     // Fallback: persist DOMAIN EVENT envelopes to outbox_events so the
     // event is not silently dropped when Redis is down; the outbox poller
     // replays it via the event bus. Replay shape: event_type is the DOMAIN
@@ -121,7 +125,7 @@ export const addJob = async (
     throw new Error(`Queue "${queueName}" is not initialized`);
   }
 
-  return queue.add(jobName, payload, options);
+  return queue.add(jobName, payload, jobOptions);
 };
 
 export const getQueueStatus = async () => {
@@ -187,8 +191,13 @@ export const startWorkers = (handlersByQueue = {}, concurrencyByQueue = {}) => {
       continue;
     }
 
-    // BullMQ requires separate connections per Worker
-    const connection = baseConnection.duplicate();
+    // BullMQ's blocking worker must allow indefinite reconnect/retry. The
+    // shared HTTP/cache client has a finite command timeout and max retries,
+    // incompatible with blocking waits. BullMQ owns both worker connections
+    // when given options rather than an externally-owned client instance.
+    const { commandTimeout: _commandTimeout, ...redisOptions } =
+      baseConnection.options;
+    const connection = { ...redisOptions, maxRetriesPerRequest: null };
     const worker = new Worker(queueName, async (job) => handler(job), {
       connection,
       concurrency: concurrencyByQueue[queueName] || 5,
@@ -215,9 +224,7 @@ export const startWorkers = (handlersByQueue = {}, concurrencyByQueue = {}) => {
           `[Worker][${queueName}] Job ${jobId} exhausted ${maxAttempts} attempts — moving to dead letter queue`,
         );
         // BullMQ requires separate connections per Queue — never reuse the worker connection
-        const dlqConnection = connection.duplicate
-          ? connection.duplicate()
-          : getRedisClient().duplicate();
+        const dlqConnection = { ...getRedisClient().options };
         let dlq = null;
         try {
           // Log to PostgreSQL dead_letter_jobs table
@@ -258,7 +265,6 @@ export const startWorkers = (handlersByQueue = {}, concurrencyByQueue = {}) => {
           );
         } finally {
           if (dlq) await dlq.close().catch(() => {});
-          await dlqConnection?.quit?.().catch(() => {});
         }
       }
     });
@@ -271,16 +277,22 @@ export const startWorkers = (handlersByQueue = {}, concurrencyByQueue = {}) => {
 
 export const closeQueueResources = async () => {
   // Bounded closes: an unresponsive broker must delay shutdown, never hang it.
-  const withTimeout = (promise, ms, label) =>
-    Promise.race([
-      promise,
-      new Promise((resolve) =>
-        setTimeout(() => {
-          logger.warn(`[Queue] close timed out after ${ms}ms: ${label}`);
-          resolve(false);
-        }, ms),
-      ),
-    ]);
+  const withTimeout = async (promise, ms, label) => {
+    let timer;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise((resolve) => {
+          timer = setTimeout(() => {
+            logger.warn(`[Queue] close timed out after ${ms}ms: ${label}`);
+            resolve(false);
+          }, ms);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   for (const [name, worker] of workerMap.entries()) {
     await withTimeout(worker.close(), 5000, `worker:${name}`);
   }

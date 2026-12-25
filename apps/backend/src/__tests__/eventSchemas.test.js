@@ -45,27 +45,34 @@ describe('Domain Event Zod Contract Schemas', () => {
       expect(validated.payload).toEqual(validPayload)
     })
 
-    test('throws error for negative score or non-positive totalMarks', () => {
-      const invalidPayload1 = {
+    test('accepts finite negative and zero scores for negative-marking exams', () => {
+      const payload = {
         source: 'tests',
         userId: 42,
         testId: 10,
         attemptId: 999,
-        score: -5, // invalid
+        score: -5,
         totalMarks: 100
       }
+      expect(validateDomainEvent('test_submitted', payload).payload.score).toBe(-5)
+      expect(validateDomainEvent('test_submitted', {...payload, score: 0}).payload.score).toBe(0)
+    })
 
-      const invalidPayload2 = {
+    test('rejects non-finite scores and non-positive total marks', () => {
+      const payload = {
         source: 'tests',
         userId: 42,
         testId: 10,
         attemptId: 999,
-        score: 10,
-        totalMarks: -50 // invalid
+        score: 5,
+        totalMarks: 100
       }
-      
-      expect(() => validateDomainEvent('test_submitted', invalidPayload1)).toThrow()
-      expect(() => validateDomainEvent('test_submitted', invalidPayload2)).toThrow()
+      for (const score of [Infinity, -Infinity, NaN]) {
+        expect(() => validateDomainEvent('test_submitted', {...payload, score})).toThrow()
+      }
+      for (const totalMarks of [-50, 0, Infinity, NaN]) {
+        expect(() => validateDomainEvent('test_submitted', {...payload, totalMarks})).toThrow()
+      }
     })
   })
 })

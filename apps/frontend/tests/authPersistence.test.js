@@ -57,7 +57,6 @@ describe("Mobile Auth Persistence & Token Fallback", () => {
         "/api/auth/refresh",
       ],
       refreshUrl: "/api/auth/refresh",
-      authUrlMatch: "includes",
     });
 
     client.defaults.adapter = async (config) => {
@@ -85,7 +84,6 @@ describe("Mobile Auth Persistence & Token Fallback", () => {
         "/api/auth/refresh",
       ],
       refreshUrl: "/api/auth/refresh",
-      authUrlMatch: "includes",
     });
 
     client.defaults.adapter = async (config) => {
@@ -116,7 +114,6 @@ describe("Mobile Auth Persistence & Token Fallback", () => {
         "/api/auth/refresh",
       ],
       refreshUrl: "/api/auth/refresh",
-      authUrlMatch: "includes",
     });
 
     client.defaults.adapter = async (config) => {

@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { logger } from "@trstprep/shared-config";
@@ -1066,13 +1067,22 @@ export default function ResultsManager() {
       {selectedResult &&
         typeof document !== "undefined" &&
         createPortal(
-          <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[9999] p-4 animate-fade-in">
+          <DialogSurface
+            labelledBy="admin-dialog-85-title"
+            onDismiss={() => setSelectedResult(null)}
+            className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[9999] p-4 animate-fade-in"
+          >
             <div className="bg-white dark:bg-gray-800 rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl border border-gray-200 dark:border-gray-700">
               <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between bg-gray-50/75 dark:bg-gray-800/75">
-                <h2 className="text-lg font-bold text-gray-900 dark:text-white">
+                <h2
+                  id="admin-dialog-85-title"
+                  className="text-lg font-bold text-gray-900 dark:text-white"
+                >
                   Result Details
                 </h2>
                 <button
+                  aria-label="Close dialog"
+                  type="button"
                   onClick={() => setSelectedResult(null)}
                   className="p-1.5 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition"
                 >
@@ -1165,6 +1175,7 @@ export default function ResultsManager() {
               </div>
               <div className="px-6 py-4 border-t border-gray-200 dark:border-gray-700 flex justify-end bg-gray-50/50 dark:bg-gray-800/50">
                 <button
+                  type="button"
                   onClick={() => setSelectedResult(null)}
                   className="px-5 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-200 font-semibold text-sm rounded-xl transition"
                 >
@@ -1172,7 +1183,7 @@ export default function ResultsManager() {
                 </button>
               </div>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
 
@@ -1180,13 +1191,22 @@ export default function ResultsManager() {
       {showAnalytics &&
         typeof document !== "undefined" &&
         createPortal(
-          <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[9999] p-4 animate-fade-in">
+          <DialogSurface
+            labelledBy="admin-dialog-86-title"
+            onDismiss={() => setShowAnalytics(null)}
+            className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[9999] p-4 animate-fade-in"
+          >
             <div className="bg-white dark:bg-gray-800 rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl border border-gray-200 dark:border-gray-700">
               <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between bg-gray-50/75 dark:bg-gray-800/75">
-                <h2 className="text-lg font-bold text-gray-900 dark:text-white">
+                <h2
+                  id="admin-dialog-86-title"
+                  className="text-lg font-bold text-gray-900 dark:text-white"
+                >
                   Result Analytics
                 </h2>
                 <button
+                  aria-label="Close dialog"
+                  type="button"
                   onClick={() => setShowAnalytics(null)}
                   className="p-1.5 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition"
                 >
@@ -1428,6 +1448,7 @@ export default function ResultsManager() {
               </div>
               <div className="px-6 py-4 border-t border-gray-200 dark:border-gray-700 flex justify-end bg-gray-50/50 dark:bg-gray-800/50">
                 <button
+                  type="button"
                   onClick={() => setShowAnalytics(null)}
                   className="px-5 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-200 font-semibold text-sm rounded-xl transition"
                 >
@@ -1435,7 +1456,7 @@ export default function ResultsManager() {
                 </button>
               </div>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
     </div>

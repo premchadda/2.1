@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import React, {
   useCallback,
   useEffect,
@@ -522,15 +523,18 @@ export default function TestRevisionsDrawer({ test, onClose }) {
   if (!test) return null;
 
   return createPortal(
-    <div
+    <DialogSurface
+      labelledBy="test-revisions-title"
+      onDismiss={onClose}
+      dismissDisabled={freezing}
+      aria-busy={freezing}
       className="fixed inset-0 z-[10040] overflow-hidden"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="test-revisions-title"
     >
       <div
         className="absolute inset-0 bg-black/60 backdrop-blur-xs"
-        onClick={onClose}
+        onClick={(event) => {
+          if (!freezing) onClose(event);
+        }}
       />
       <div className="absolute inset-y-0 right-0 w-full sm:max-w-3xl bg-white dark:bg-gray-900 shadow-2xl flex flex-col">
         <div className="flex items-start justify-between gap-3 border-b border-gray-200 dark:border-gray-800 px-5 py-4">
@@ -561,8 +565,11 @@ export default function TestRevisionsDrawer({ test, onClose }) {
               Freeze current config
             </button>
             <button
+              disabled={freezing}
               type="button"
-              onClick={onClose}
+              onClick={(event) => {
+                if (!freezing) onClose(event);
+              }}
               aria-label="Close revision history"
               className="p-2 rounded-xl border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 cursor-pointer"
             >
@@ -674,7 +681,7 @@ export default function TestRevisionsDrawer({ test, onClose }) {
           )}
         </div>
       </div>
-    </div>,
+    </DialogSurface>,
     document.body,
   );
 }

@@ -1,4 +1,4 @@
-FROM node:22-alpine AS builder
+FROM node:22-alpine3.25@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS builder
 WORKDIR /app
 
 # All VITE_* vars consumed at build time (env-validation.js / import.meta.env reads)
@@ -8,12 +8,18 @@ ARG VITE_ADMIN_URL
 ARG VITE_GOOGLE_CLIENT_ID
 ARG VITE_SUPPORT_EMAIL
 ARG VITE_SITE_URL
+ARG VITE_BACKEND_URL
+ARG VITE_MAX_FILE_SIZE_MB
+ARG VITE_HELP_URL
 ENV VITE_API_URL=${VITE_API_URL}
 ENV VITE_SOCKET_URL=${VITE_SOCKET_URL}
 ENV VITE_ADMIN_URL=${VITE_ADMIN_URL}
 ENV VITE_GOOGLE_CLIENT_ID=${VITE_GOOGLE_CLIENT_ID}
 ENV VITE_SUPPORT_EMAIL=${VITE_SUPPORT_EMAIL}
 ENV VITE_SITE_URL=${VITE_SITE_URL}
+ENV VITE_BACKEND_URL=${VITE_BACKEND_URL}
+ENV VITE_MAX_FILE_SIZE_MB=${VITE_MAX_FILE_SIZE_MB}
+ENV VITE_HELP_URL=${VITE_HELP_URL}
 
 RUN npm install -g pnpm@11.29.1
 
@@ -33,24 +39,19 @@ RUN pnpm --filter trstprep-frontend run build
 
 # Pin nginx to a specific minor + digest for reproducible builds
 FROM nginx:1.30.8-alpine-slim@sha256:e9eaa7298465eab06d618c51556fdcf3fb5061f9ff40bd28ee898fbd7ee7f900
-RUN apk upgrade --no-cache
 
 # nginx.conf is a full nginx.conf (with http{} wrapper), mount as /etc/nginx/nginx.conf
 COPY apps/frontend/nginx.conf /etc/nginx/nginx.conf
 COPY --from=builder /app/apps/frontend/dist /usr/share/nginx/html
 
-RUN chown -R nginx:nginx /usr/share/nginx/html && \
-    chown -R nginx:nginx /var/cache/nginx && \
-    chown -R nginx:nginx /var/log/nginx && \
-    touch /var/run/nginx.pid && \
-    chown -R nginx:nginx /var/run/nginx.pid
-
+# Static files/config remain root-owned and read-only. The only mutable nginx
+# paths are explicitly under /tmp (tmpfs in Compose).
 USER nginx
+EXPOSE 8080
 
-EXPOSE 80
-
-# Healthcheck so orchestrators (ECS/K8s) get a probe signal
+# Skip the base entrypoint scripts; they try to modify /etc/nginx at startup.
+ENTRYPOINT []
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-  CMD wget -q --spider http://localhost/ || exit 1
+  CMD ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/index.html"]
 
 CMD ["nginx", "-g", "daemon off;"]

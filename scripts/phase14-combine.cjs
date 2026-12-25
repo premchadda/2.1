@@ -2,7 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const DIR = path.join(__dirname, '..', 'Phase 14', 'uploadable-json');
+const DIR = process.env.TRSTPREP_PHASE14_CONTENT_DIR || path.join(__dirname, '..', 'content-pipeline', 'output-json', 'phase-14-tests');
 const read = (f) => JSON.parse(fs.readFileSync(path.join(DIR, f), 'utf8'));
 
 const full = [

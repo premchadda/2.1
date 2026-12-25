@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { practiceAPI } from "../../../shared/lib/practiceAPI";
@@ -248,7 +249,9 @@ export default function FundamentalsGym({ onBack }) {
 
   // Drill-setup modal — shared across all three stage returns
   const setupModal = setupCatId ? (
-    <div
+    <DialogSurface
+      label="Drill Setup"
+      onDismiss={() => setSetupCatId(null)}
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm"
       onClick={() => setSetupCatId(null)}
     >
@@ -332,7 +335,7 @@ export default function FundamentalsGym({ onBack }) {
           </button>
         </div>
       </div>
-    </div>
+    </DialogSurface>
   ) : null;
 
   const tableCols =

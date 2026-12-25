@@ -44,7 +44,19 @@ jest.unstable_mockModule("../infrastructure/events/eventBus.js", () => ({
 jest.unstable_mockModule(
   "../infrastructure/database/postgres-helpers.js",
   () => ({
-    pool: { query: jest.fn(), connect: jest.fn() },
+    pool: {
+      query: jest.fn(),
+      connect: jest.fn(async () => ({
+        query: async (sql, values) => {
+          if (/FROM attempts WHERE id = \$1 FOR UPDATE/.test(sql)) {
+            const row = await mockFindById(values[0]);
+            return { rows: row ? [{ ...row, user_id: row.userId }] : [] };
+          }
+          return { rows: [] };
+        },
+        release: jest.fn(),
+      })),
+    },
     dbHelpers: {},
   }),
 );
@@ -162,6 +174,22 @@ describe("managed attempt sub-router closed-attempt guards", () => {
     expect(mockLogEvent).not.toHaveBeenCalled();
   });
 
+  it.each(["/save-progress", "/pause", "/resume"])(
+    "rejects standard managed mutations of adaptive sessions at %s",
+    async (path) => {
+      mockFindById.mockResolvedValue({
+        id: 50,
+        userId: 1,
+        status: "in_progress",
+        metadata: { adaptiveSession: true },
+      });
+      const { status, body } = await post(path, { attemptId: 50, answers: [] });
+      expect(status).toBe(409);
+      expect(body.code).toBe("ADAPTIVE_ATTEMPT");
+      expect(mockUpdate).not.toHaveBeenCalled();
+    },
+  );
+
   it("still saves progress for a live attempt", async () => {
     const { status, body } = await post("/save-progress", {
       attemptId: 50,
@@ -175,10 +203,14 @@ describe("managed attempt sub-router closed-attempt guards", () => {
       50,
       expect.objectContaining({
         answers: [{ questionId: 101, selectedOption: 2 }],
+        timeSpent: 30,
       }),
+      expect.objectContaining({ query: expect.any(Function) }),
     );
-    expect(mockSaveAnswers).toHaveBeenCalledWith(50, [
-      { questionId: 101, selectedOption: 2 },
-    ]);
+    expect(mockSaveAnswers).toHaveBeenCalledWith(
+      50,
+      [{ questionId: 101, selectedOption: 2 }],
+      expect.objectContaining({ query: expect.any(Function) }),
+    );
   });
 });

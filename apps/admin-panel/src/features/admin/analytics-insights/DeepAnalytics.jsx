@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -1324,7 +1325,21 @@ export default function DeepAnalytics({ diagnosticsOnly = false }) {
                     candidateScores.map((u) => (
                       <tr
                         key={u.id}
-                        onClick={() => setInspectingUser(u)}
+                        tabIndex={0}
+                        aria-label={`Inspect candidate ${u.name || u.id || u.userId || "details"}`}
+                        onClick={(event) => {
+                          event.currentTarget.focus({ preventScroll: true });
+                          setInspectingUser(u);
+                        }}
+                        onKeyDown={(event) => {
+                          if (
+                            event.target === event.currentTarget &&
+                            ["Enter", " "].includes(event.key)
+                          ) {
+                            event.preventDefault();
+                            setInspectingUser(u);
+                          }
+                        }}
                         className="hover:bg-indigo-50/40 dark:hover:bg-indigo-950/20 cursor-pointer transition-colors"
                       >
                         <td className="px-4 py-3 whitespace-nowrap">
@@ -1512,10 +1527,10 @@ export default function DeepAnalytics({ diagnosticsOnly = false }) {
       {/* ═══════════════════════════════════════════════════════════ */}
       {inspectingUser &&
         createPortal(
-          <div
+          <DialogSurface
+            label="Inspect candidate"
+            onDismiss={() => setInspectingUser(null)}
             className="fixed inset-0 z-[99999] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-fade-in"
-            role="dialog"
-            aria-modal="true"
           >
             <div className="relative w-full max-w-md bg-white dark:bg-gray-900 rounded-3xl shadow-2xl border border-gray-100 dark:border-gray-800 overflow-hidden animate-modal-pop p-5 space-y-4">
               <div className="flex items-center justify-between border-b border-gray-100 dark:border-gray-800 pb-3">
@@ -1533,6 +1548,7 @@ export default function DeepAnalytics({ diagnosticsOnly = false }) {
                   </div>
                 </div>
                 <button
+                  aria-label="Close dialog"
                   onClick={() => setInspectingUser(null)}
                   className="p-1 rounded-full text-gray-400 hover:text-gray-700 dark:hover:text-white"
                 >
@@ -1594,7 +1610,7 @@ export default function DeepAnalytics({ diagnosticsOnly = false }) {
                 </button>
               </div>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
     </div>

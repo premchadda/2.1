@@ -115,7 +115,7 @@ router.post(
       }
 
       // Validate phone number (10 digits for India)
-      if (!phoneNumber || !phoneNumber.match(/^[0-9]{10}$/)) {
+      if (typeof phoneNumber !== "string" || !/^[0-9]{10}$/.test(phoneNumber)) {
         return res.status(400).json({
           success: false,
           error: "Invalid phone number format (10 digits required)",
@@ -124,8 +124,7 @@ router.post(
 
       // Check rate limiting (max 3 OTPs per hour)
       const rateLimitKey = `otp:rate:${phoneNumber}`;
-      const otpCount = await getFromStore(rateLimitKey);
-      if (otpCount && parseInt(otpCount) >= 3) {
+      if (!(await reserveOtpSend(store, rateLimitKey))) {
         await recordLoginAttempt(
           phoneAttemptKey(phoneNumber),
           getClientIp(req),
@@ -150,14 +149,7 @@ router.post(
         createdAt: Date.now(),
       };
 
-      await setInStore(otpKey, JSON.stringify(otpData), 600); // 10 minutes
-
-      // Increment rate limit counter (1 hour expiry)
-      if (otpCount) {
-        await setInStore(rateLimitKey, String(parseInt(otpCount) + 1), 3600);
-      } else {
-        await setInStore(rateLimitKey, "1", 3600);
-      }
+      await setInStore(store, otpKey, JSON.stringify(otpData), 600); // 10 minutes
 
       // Send OTP via SMS (Twilio/AWS SNS)
       const formattedPhone = "+91" + phoneNumber;
@@ -209,71 +201,34 @@ router.post(
 
       const { phoneNumber, otp, name, email } = req.body;
 
-      if (!phoneNumber || !otp) {
+      if (typeof phoneNumber !== "string" || !/^[0-9]{10}$/.test(phoneNumber) || !otp) {
         return res
           .status(400)
           .json({ success: false, error: "Phone and OTP required" });
       }
 
-      // Get stored OTP data
-      const otpKey = `otp:${phoneNumber}`;
-      const otpDataStr = await getFromStore(otpKey);
-
-      if (!otpDataStr) {
-        await recordLoginAttempt(
-          phoneAttemptKey(phoneNumber),
-          getClientIp(req),
-          false,
-          req.headers?.["user-agent"],
-        );
-        return res
-          .status(400)
-          .json({ success: false, error: "OTP expired or not requested" });
-      }
-
-      const otpData = JSON.parse(otpDataStr);
-
-      // Check if OTP is expired
-      if (otpData.expiresAt < Date.now()) {
-        await deleteFromStore(otpKey);
-        await recordLoginAttempt(
-          phoneAttemptKey(phoneNumber),
-          getClientIp(req),
-          false,
-          req.headers?.["user-agent"],
-        );
-        return res.status(400).json({ success: false, error: "OTP expired" });
-      }
-
-      // Verify OTP (timing-safe comparison to prevent timing attacks)
-      const otpBuf = Buffer.from(otpData.otp, "utf8");
-      const inputBuf = Buffer.from(String(otp), "utf8");
-      if (
-        otpBuf.length !== inputBuf.length ||
-        !crypto.timingSafeEqual(otpBuf, inputBuf)
-      ) {
-        otpData.attempts++;
-        if (otpData.attempts >= 3) {
-          await deleteFromStore(otpKey);
-          await recordLoginAttempt(
-            phoneAttemptKey(phoneNumber),
-            getClientIp(req),
-            false,
-            req.headers?.["user-agent"],
-          );
-          return res
-            .status(400)
-            .json({ success: false, error: "Too many failed attempts" });
+      // Verify and consume the challenge atomically before issuing any session.
+      const verification = await verifyAndConsumeOtp(store, `otp:${phoneNumber}`, otp);
+      if (verification !== "verified") {
+        if (verification === "busy") {
+          return res.status(503).json({
+            success: false,
+            error: "Phone authentication is temporarily unavailable",
+          });
         }
-        // Update attempts counter
-        await setInStore(otpKey, JSON.stringify(otpData), 600);
         await recordLoginAttempt(
           phoneAttemptKey(phoneNumber),
           getClientIp(req),
           false,
           req.headers?.["user-agent"],
         );
-        return res.status(400).json({ success: false, error: "Invalid OTP" });
+        const message = {
+          missing: "OTP expired or not requested",
+          expired: "OTP expired",
+          exhausted: "Too many failed attempts",
+          invalid: "Invalid OTP",
+        }[verification];
+        return res.status(400).json({ success: false, error: message });
       }
 
       // Find the verified identity; keep legacy aliases readable during rollout.
@@ -571,9 +526,6 @@ router.post(
         );
       }
 
-      // Clear OTP from store
-      await deleteFromStore(otpKey);
-
       // OTP verified — clear brute-force counters for this number.
       await clearLoginAttempts(phoneAttemptKey(phoneNumber));
 
@@ -618,7 +570,8 @@ router.post(
   async (req, res) => {
     try {
       // Fail CLOSED when OTP store unavailable (mirror verify-otp).
-      if (!resolveOtpStore()) {
+      const store = resolveOtpStore();
+      if (!store) {
         return res.status(503).json({
           success: false,
           error: "Phone authentication is temporarily unavailable",
@@ -627,70 +580,34 @@ router.post(
       const userId = req.user.id;
       const { phoneNumber, otp } = req.body;
 
-      if (!phoneNumber || !otp) {
+      if (typeof phoneNumber !== "string" || !/^[0-9]{10}$/.test(phoneNumber) || !otp) {
         return res
           .status(400)
           .json({ success: false, error: "Phone and OTP required" });
       }
 
-      // Verify OTP
-      const otpKey = `otp:${phoneNumber}`;
-      const otpDataStr = await getFromStore(otpKey);
-
-      if (!otpDataStr) {
-        await recordLoginAttempt(
-          phoneAttemptKey(phoneNumber),
-          getClientIp(req),
-          false,
-          req.headers?.["user-agent"],
-        );
-        return res
-          .status(400)
-          .json({ success: false, error: "OTP invalid or expired" });
-      }
-
-      const otpData = JSON.parse(otpDataStr);
-      if (otpData.expiresAt < Date.now()) {
-        await deleteFromStore(otpKey);
-        await recordLoginAttempt(
-          phoneAttemptKey(phoneNumber),
-          getClientIp(req),
-          false,
-          req.headers?.["user-agent"],
-        );
-        return res.status(400).json({ success: false, error: "OTP expired" });
-      }
-      // Timing-safe OTP comparison + bounded guesses (mirror verify-otp:
-      // increment attempts, delete after 3 failures).
-      const linkOtpBuf = Buffer.from(otpData.otp, "utf8");
-      const linkInputBuf = Buffer.from(String(otp), "utf8");
-      if (
-        linkOtpBuf.length !== linkInputBuf.length ||
-        !crypto.timingSafeEqual(linkOtpBuf, linkInputBuf)
-      ) {
-        otpData.attempts = (otpData.attempts || 0) + 1;
-        if (otpData.attempts >= 3) {
-          await deleteFromStore(otpKey);
-          await recordLoginAttempt(
-            phoneAttemptKey(phoneNumber),
-            getClientIp(req),
-            false,
-            req.headers?.["user-agent"],
-          );
-          return res
-            .status(400)
-            .json({ success: false, error: "Too many failed attempts" });
+      // Same atomic verification path as login; a code can only succeed once.
+      const verification = await verifyAndConsumeOtp(store, `otp:${phoneNumber}`, otp);
+      if (verification !== "verified") {
+        if (verification === "busy") {
+          return res.status(503).json({
+            success: false,
+            error: "Phone authentication is temporarily unavailable",
+          });
         }
-        await setInStore(otpKey, JSON.stringify(otpData), 600);
         await recordLoginAttempt(
           phoneAttemptKey(phoneNumber),
           getClientIp(req),
           false,
           req.headers?.["user-agent"],
         );
-        return res
-          .status(400)
-          .json({ success: false, error: "Invalid or expired OTP" });
+        const message = {
+          missing: "OTP invalid or expired",
+          expired: "OTP expired",
+          exhausted: "Too many failed attempts",
+          invalid: "Invalid or expired OTP",
+        }[verification];
+        return res.status(400).json({ success: false, error: message });
       }
 
       const encryptedPhone = encryptPII(phoneNumber);
@@ -721,9 +638,6 @@ router.post(
         throw err;
       }
 
-      // Clear OTP
-      await deleteFromStore(otpKey);
-
       // Phone linked — clear brute-force counters for this number.
       await clearLoginAttempts(phoneAttemptKey(phoneNumber));
 
@@ -736,55 +650,156 @@ router.post(
 );
 
 // ========== Helper Functions ==========
-// Resolved per-call so a Redis connection that becomes available after
-// startup is used, and a dead global.redis reference is never consulted.
+// Resolve the backend once per request. Never fall back mid-verification,
+// reset a challenge's expiration, or consume a fresh replacement challenge.
+const MAX_OTP_ATTEMPTS = 3;
+const MAX_CAS_RETRIES = 8;
+const OTP_SEND_LIMIT = 3;
+const OTP_SEND_WINDOW_SECONDS = 3600;
 
-async function getFromStore(key) {
-  const store = resolveOtpStore();
-  if (!store) return null;
-  if (store.type === "redis") {
-    return await store.client.get(key);
+// ioredis runs this entirely inside Redis. JavaScript does the timing-safe
+// comparison; Redis guards mutation against the exact observed challenge.
+// KEEPTTL preserves the original expiry even after an invalid attempt.
+const COMPARE_AND_SWAP_OTP = `
+  if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+  if ARGV[2] == 'delete' then
+    redis.call('DEL', KEYS[1])
+  else
+    redis.call('SET', KEYS[1], ARGV[3], 'KEEPTTL')
+  end
+  return 1
+`;
+
+const RESERVE_OTP_SEND = `
+  local value = redis.call('GET', KEYS[1])
+  if not value then
+    redis.call('SET', KEYS[1], '1', 'EX', ARGV[2])
+    return 1
+  end
+  local count = tonumber(value)
+  if not count or count < 0 or count >= tonumber(ARGV[1]) then
+    return 0
+  end
+  redis.call('INCR', KEYS[1])
+  redis.call('EXPIRE', KEYS[1], ARGV[2])
+  return 1
+`;
+
+function getDevEntry(map, key) {
+  const entry = map.get(key);
+  if (!entry || entry.expiresAt <= Date.now()) {
+    map.delete(key);
+    return null;
   }
-  return store.map.get(key);
+  return entry;
 }
 
-async function setInStore(key, value, ttl = 600) {
-  const store = resolveOtpStore();
-  if (!store) return;
+function setDevEntry(map, key, value, ttl) {
+  if (!map.has(key) && map.size >= MAX_DEV_OTP_STORE_SIZE) {
+    map.delete(map.keys().next().value);
+  }
+  map.set(key, { value, expiresAt: Date.now() + ttl * 1000 });
+}
+
+async function setInStore(store, key, value, ttl) {
   if (store.type === "redis") {
-    if (ttl) {
-      await store.client.setex(key, ttl, value);
-    } else {
-      await store.client.set(key, value);
-    }
+    await store.client.setex(key, ttl, value);
     return;
   }
-  // In-memory dev fallback
-  const map = store.map;
-  // FIX 2.7: Enforce size limit on dev-mode Map to prevent memory leaks
-  if (map.size >= MAX_DEV_OTP_STORE_SIZE) {
-    const firstKey = map.keys().next().value;
-    map.delete(firstKey);
-    logger.warn(
-      `[OTP Store] Dev map exceeded ${MAX_DEV_OTP_STORE_SIZE} entries, evicted oldest.`,
-    );
-  }
-  map.set(key, value);
-  // Auto-expire in non-Redis mode (dev only)
-  if (ttl) {
-    const timer = setTimeout(() => map.delete(key), ttl * 1000);
-    timer.unref?.();
-  }
+  setDevEntry(store.map, key, value, ttl);
 }
 
-async function deleteFromStore(key) {
-  const store = resolveOtpStore();
-  if (!store) return;
+async function reserveOtpSend(store, key) {
   if (store.type === "redis") {
-    await store.client.del(key);
-  } else {
-    store.map.delete(key);
+    const reserved = await store.client.eval(
+      RESERVE_OTP_SEND,
+      1,
+      key,
+      OTP_SEND_LIMIT,
+      OTP_SEND_WINDOW_SECONDS,
+    );
+    return Number(reserved) === 1;
   }
+  // No awaits inside the dev store mutation: same-process operations cannot
+  // interleave. Preserve the existing one-hour cooldown from the latest
+  // allowed send, with no refresh for rejected requests.
+  const entry = getDevEntry(store.map, key);
+  if (!entry) {
+    setDevEntry(store.map, key, "1", OTP_SEND_WINDOW_SECONDS);
+    return true;
+  }
+  const count = Number(entry.value);
+  if (!Number.isInteger(count) || count < 0 || count >= OTP_SEND_LIMIT) {
+    return false;
+  }
+  entry.value = String(count + 1);
+  entry.expiresAt = Date.now() + OTP_SEND_WINDOW_SECONDS * 1000;
+  return true;
+}
+
+async function verifyAndConsumeOtp(store, key, input) {
+  for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
+    const raw =
+      store.type === "redis"
+        ? await store.client.get(key)
+        : getDevEntry(store.map, key)?.value;
+    if (!raw) return "missing";
+
+    let outcome = "expired";
+    let updated = null;
+    try {
+      const data = JSON.parse(raw);
+      const attempts = data.attempts ?? 0;
+      if (
+        typeof data.otp === "string" &&
+        Number.isFinite(data.expiresAt) &&
+        data.expiresAt > Date.now() &&
+        Number.isInteger(attempts) &&
+        attempts >= 0
+      ) {
+        if (attempts >= MAX_OTP_ATTEMPTS) {
+          outcome = "exhausted";
+        } else {
+          const otpBuf = Buffer.from(data.otp, "utf8");
+          const inputBuf = Buffer.from(String(input), "utf8");
+          if (
+            otpBuf.length === inputBuf.length &&
+            crypto.timingSafeEqual(otpBuf, inputBuf)
+          ) {
+            outcome = "verified";
+          } else if (attempts + 1 >= MAX_OTP_ATTEMPTS) {
+            outcome = "exhausted";
+          } else {
+            outcome = "invalid";
+            updated = JSON.stringify({ ...data, attempts: attempts + 1 });
+          }
+        }
+      }
+    } catch {
+      // Malformed challenges fail closed and are removed conditionally.
+    }
+
+    if (store.type === "redis") {
+      const applied = await store.client.eval(
+        COMPARE_AND_SWAP_OTP,
+        1,
+        key,
+        raw,
+        updated === null ? "delete" : "replace",
+        updated ?? "",
+      );
+      if (Number(applied) === 1) return outcome;
+    } else {
+      const current = getDevEntry(store.map, key);
+      if (current?.value !== raw) continue;
+      if (updated === null) store.map.delete(key);
+      else current.value = updated;
+      return outcome;
+    }
+    // A concurrent attempt (or resend) changed the value. Re-read before
+    // checking the supplied code; never accept or overwrite stale evidence.
+  }
+  return "busy";
 }
 
 export default router;

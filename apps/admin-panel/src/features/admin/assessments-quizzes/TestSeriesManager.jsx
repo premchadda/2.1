@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
@@ -229,6 +230,8 @@ export default function TestSeriesManager() {
   } = useExamCategories();
   const [series, setSeries] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [seriesSaving, setSeriesSaving] = useState(false);
+  const seriesSavingRef = useRef(false);
   const [seriesError, setSeriesError] = useState(null);
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState(null);
@@ -242,6 +245,8 @@ export default function TestSeriesManager() {
   const [showOrphanModal, setShowOrphanModal] = useState(false);
   const [reassignSelections, setReassignSelections] = useState({});
   const [deletingOrphanId, setDeletingOrphanId] = useState(null);
+  const [reassigningOrphanId, setReassigningOrphanId] = useState(null);
+  const orphanBusy = Boolean(deletingOrphanId || reassigningOrphanId);
   const [slugManuallyEdited, setSlugManuallyEdited] = useState(false);
   const manualExamFilterRef = useRef(false);
 
@@ -603,25 +608,9 @@ export default function TestSeriesManager() {
   }, [activeTab, resolveExamCategoryId]);
 
   // Modal keyboard listener & body scroll lock
-  useEffect(() => {
-    if (!showForm && !showOrphanModal) return;
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape") {
-        if (showForm) resetForm();
-        if (showOrphanModal) setShowOrphanModal(false);
-      }
-    };
-    document.addEventListener("keydown", handleKeyDown);
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.removeEventListener("keydown", handleKeyDown);
-      document.body.style.overflow = prevOverflow;
-    };
-  }, [showForm, showOrphanModal, resetForm]);
-
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (seriesSavingRef.current) return;
     // Price must be a valid number (backend now accepts float). Coerce empty/invalid to 0.
     const rawPrice = formData.price;
     const parsedPrice =
@@ -675,6 +664,8 @@ export default function TestSeriesManager() {
           : 0,
     };
 
+    seriesSavingRef.current = true;
+    setSeriesSaving(true);
     try {
       let response;
       if (editingId) {
@@ -694,6 +685,9 @@ export default function TestSeriesManager() {
         error.response?.data?.message ||
         (editingId ? "Failed to update series" : "Failed to create series");
       toast.error(errorMsg);
+    } finally {
+      seriesSavingRef.current = false;
+      setSeriesSaving(false);
     }
   };
 
@@ -948,7 +942,8 @@ export default function TestSeriesManager() {
     getStagesForExam(item.examId ?? item.exam_id);
 
   const handleReassignOrphan = async (testId, targetSeriesId) => {
-    if (!targetSeriesId) return;
+    if (!targetSeriesId || orphanBusy) return;
+    setReassigningOrphanId(testId);
     try {
       const response = await adminAPI.apiClient.put(
         `/admin/tests/${testId}/reassign`,
@@ -967,10 +962,13 @@ export default function TestSeriesManager() {
     } catch (error) {
       logger.error("Failed to reassign test:", error);
       toast.error(error.response?.data?.message || "Failed to reassign test");
+    } finally {
+      setReassigningOrphanId(null);
     }
   };
 
   const handleDeleteOrphan = async (test) => {
+    if (orphanBusy) return;
     const testId = test.id || test._id;
     const confirmed = await confirmOnce({
       title: "Delete Orphaned Test",
@@ -1812,18 +1810,16 @@ export default function TestSeriesManager() {
       {showForm &&
         typeof document !== "undefined" &&
         createPortal(
-          <div
-            onClick={(e) => {
-              if (e.target === e.currentTarget) resetForm();
-            }}
+          <DialogSurface
+            labelledBy="series-modal-title"
+            onDismiss={resetForm}
+            dismissDisabled={seriesSaving}
+            aria-busy={seriesSaving}
+            closeOnBackdrop
+
             className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[9999] p-4 animate-fade-in"
           >
-            <div
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="series-modal-title"
-              className="bg-white dark:bg-gray-800 rounded-2xl w-full max-w-xl shadow-2xl max-h-[90vh] overflow-hidden flex flex-col border border-gray-100 dark:border-gray-700 animate-modal-pop"
-            >
+            <div className="bg-white dark:bg-gray-800 rounded-2xl w-full max-w-xl shadow-2xl max-h-[90vh] overflow-hidden flex flex-col border border-gray-100 dark:border-gray-700 animate-modal-pop">
               <div className="bg-gradient-to-r from-indigo-600 to-purple-600 px-6 py-4 shrink-0">
                 <div className="flex items-center justify-between">
                   <h2
@@ -1833,8 +1829,11 @@ export default function TestSeriesManager() {
                     {editingId ? "Edit Test Series" : "Create Test Series"}
                   </h2>
                   <button
+                    disabled={seriesSaving}
                     type="button"
-                    onClick={resetForm}
+                    onClick={(event) => {
+                      if (!seriesSaving) resetForm(event);
+                    }}
                     className="p-1 hover:bg-white/20 rounded-lg transition-colors"
                     aria-label="Close modal"
                   >
@@ -2193,14 +2192,18 @@ export default function TestSeriesManager() {
                 {/* Sticky Footer */}
                 <div className="p-3.5 sm:p-4 bg-gray-50 dark:bg-gray-800/90 border-t border-gray-100 dark:border-gray-700 flex gap-3 shrink-0">
                   <button
+                    disabled={seriesSaving}
                     type="button"
-                    onClick={resetForm}
+                    onClick={(event) => {
+                      if (!seriesSaving) resetForm(event);
+                    }}
                     className="flex-1 px-4 py-2.5 border border-gray-200 dark:border-gray-700 rounded-xl hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 font-semibold transition-colors text-sm"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
+                    disabled={seriesSaving}
                     className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 bg-gradient-to-r from-indigo-600 to-purple-600 text-white rounded-xl hover:shadow-lg font-semibold transition-all text-sm"
                   >
                     <Save className="w-4 h-4" />
@@ -2209,7 +2212,7 @@ export default function TestSeriesManager() {
                 </div>
               </form>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
 
@@ -2217,24 +2220,26 @@ export default function TestSeriesManager() {
       {showOrphanModal &&
         typeof document !== "undefined" &&
         createPortal(
-          <div
-            onClick={(e) => {
-              if (e.target === e.currentTarget) setShowOrphanModal(false);
-            }}
+          <DialogSurface
+            label="Orphaned Tests Resolution"
+            onDismiss={() => setShowOrphanModal(false)}
+            dismissDisabled={orphanBusy}
+            aria-busy={orphanBusy}
+            closeOnBackdrop
+
             className="fixed inset-0 bg-black/60 backdrop-blur-xs z-[9999] flex items-center justify-center p-4 animate-fade-in"
           >
-            <div
-              role="dialog"
-              aria-modal="true"
-              className="bg-white dark:bg-gray-800 rounded-2xl max-w-3xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl border border-gray-100 dark:border-gray-700 animate-modal-pop"
-            >
+            <div className="bg-white dark:bg-gray-800 rounded-2xl max-w-3xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl border border-gray-100 dark:border-gray-700 animate-modal-pop">
               <div className="p-4 border-b border-gray-100 dark:border-gray-700 flex justify-between items-center bg-gray-50 dark:bg-gray-900">
                 <h2 className="text-xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
                   <span className="text-2xl">⚠️</span> Orphaned Tests Resolution
                 </h2>
                 <button
+                  disabled={orphanBusy}
                   type="button"
-                  onClick={() => setShowOrphanModal(false)}
+                  onClick={(event) => {
+                    if (!orphanBusy) (() => setShowOrphanModal(false))(event);
+                  }}
                   className="p-2 hover:bg-gray-200 dark:hover:bg-gray-700 rounded-lg transition"
                   aria-label="Close modal"
                 >
@@ -2317,7 +2322,10 @@ export default function TestSeriesManager() {
                         </select>
                         <button
                           type="button"
-                          disabled={!reassignSelections[test.id || test._id]}
+                          disabled={
+                            orphanBusy ||
+                            !reassignSelections[test.id || test._id]
+                          }
                           onClick={() =>
                             handleReassignOrphan(
                               test.id || test._id,
@@ -2330,7 +2338,7 @@ export default function TestSeriesManager() {
                         </button>
                         <button
                           type="button"
-                          disabled={deletingOrphanId === (test.id || test._id)}
+                          disabled={orphanBusy}
                           onClick={() => handleDeleteOrphan(test)}
                           className="px-3 py-1.5 rounded-lg bg-rose-600 text-white text-sm font-medium hover:bg-rose-700 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1"
                         >
@@ -2354,7 +2362,7 @@ export default function TestSeriesManager() {
                 </div>
               </div>
             </div>
-          </div>,
+          </DialogSurface>,
           document.body,
         )}
     </div>

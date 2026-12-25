@@ -1,3 +1,4 @@
+import { getActiveManagedDialog } from "@trstprep/shared-hooks/useAccessibleDialog.js";
 import { useState, useEffect, useMemo, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
 import { useParams, Link, useNavigate } from "react-router-dom";
@@ -517,6 +518,7 @@ export default function VideoDetail() {
       }
     };
     const onKeyDown = (e) => {
+      if (e.defaultPrevented || getActiveManagedDialog(document)) return;
       if (e.key === "Escape") setSourceMenuOpen(false);
     };
     document.addEventListener("mousedown", onPointerDown);

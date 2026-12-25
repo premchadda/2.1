@@ -92,7 +92,7 @@ describe("Worker M8 Security Remediation Verifications", () => {
       await validateCsrfToken(req, res, next);
       // Because no valid CSRF token is provided, it should NOT skip validation
       expect(nextCalled).toBe(false);
-      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.status).toHaveBeenCalledWith(401);
     });
 
     it("should exempt only verified webhook routes (e.g. /api/payments/webhook, /api/webhooks/razorpay)", async () => {

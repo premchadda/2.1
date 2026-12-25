@@ -1,3 +1,4 @@
+import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { logger } from "@trstprep/shared-config";
 
@@ -903,9 +904,11 @@ function SubjectLinkPanel({
   };
 
   return (
-    <div
+    <DialogSurface
+      labelledBy="admin-dialog-107-title"
+      onDismiss={onClose}
+      closeOnBackdrop
       className="fixed inset-0 bg-black/60 backdrop-blur-xs z-[9999] flex items-start justify-end animate-fade-in"
-      onClick={onClose}
     >
       <div
         className="bg-white dark:bg-gray-800 h-[100dvh] w-full sm:max-w-xl shadow-2xl overflow-y-auto overscroll-contain"
@@ -918,7 +921,10 @@ function SubjectLinkPanel({
               {(subject.title || subject.name || "S")[0].toUpperCase()}
             </div>
             <div className="min-w-0">
-              <h2 className="font-bold text-gray-900 dark:text-white truncate">
+              <h2
+                id="admin-dialog-107-title"
+                className="font-bold text-gray-900 dark:text-white truncate"
+              >
                 {subject.title || subject.name}
               </h2>
               <p className="text-[11px] sm:text-xs text-gray-400 dark:text-gray-500 truncate">
@@ -927,6 +933,7 @@ function SubjectLinkPanel({
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
             className="min-w-10 min-h-10 p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-xl shrink-0"
             aria-label="Close subject relations"
@@ -1182,7 +1189,7 @@ function SubjectLinkPanel({
         onClose={() => setPreviewPdf(null)}
         pdfData={previewPdf}
       />
-    </div>
+    </DialogSurface>
   );
 }
 

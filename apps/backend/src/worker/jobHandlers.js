@@ -85,6 +85,9 @@ export const handlersByQueue = {
     if (job.name === "notifications.scheduled-reminders") {
       const result = await notificationService.sendScheduledReminders({
         inactivityHours: Number(payload.inactivityHours || 24),
+        scheduledAt: Number(
+          job.opts?.prevMillis ?? job.timestamp ?? Date.now(),
+        ),
       });
       return defaultResult({
         action: "notifications-scheduled-reminders",

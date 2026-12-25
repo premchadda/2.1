@@ -1,3 +1,4 @@
+import { getActiveManagedDialog } from "@trstprep/shared-hooks/useAccessibleDialog.js";
 import React, {
   useState,
   useEffect,
@@ -284,6 +285,7 @@ function CurriculumBuilder({ initialTab = "chapters" }) {
       }
     };
     const handleEsc = (e) => {
+      if (e.defaultPrevented || getActiveManagedDialog(document)) return;
       if (e.key === "Escape") setSubjectDropdownOpen(false);
     };
     if (subjectDropdownOpen) {
@@ -921,18 +923,6 @@ function CurriculumBuilder({ initialTab = "chapters" }) {
       showToast("Reorder synchronization failed", "error");
     }
   };
-
-  useEffect(() => {
-    if (!chapterView.open) return;
-    const onKeyDown = (event) => {
-      if (event.key === "Escape") {
-        chapterResourceRequestRef.current?.abort();
-        setChapterView((prev) => ({ ...prev, open: false }));
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [chapterView.open]);
 
   // Handle form actions
   const handleAction = (

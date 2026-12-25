@@ -1,3 +1,4 @@
+import { getActiveManagedDialog } from "@trstprep/shared-hooks/useAccessibleDialog.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
@@ -207,6 +208,7 @@ export default function TestMobileSolutionsCard({
       }
     };
     const handleEsc = (e) => {
+      if (e.defaultPrevented || getActiveManagedDialog(document)) return;
       if (e.key === "Escape") setFilterOpen(false);
     };
     document.addEventListener("mousedown", handleOutside);
