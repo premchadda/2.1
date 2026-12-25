@@ -9,7 +9,6 @@ import {
   protect,
   admin,
   invalidateUserCache,
-  invalidateSessionCache,
 } from "../../middleware/auth.middleware.js";
 import { invalidateAdminPermissionsCache } from "../../middleware/admin-permission.middleware.js";
 import logger from "../../infrastructure/logger/logger.js";
@@ -25,13 +24,12 @@ async function revokeUserAuthState(userId, { revokeSessions = false } = {}) {
   invalidateAdminPermissionsCache(String(numericId));
   if (revokeSessions) {
     const { rows: revoked } = await pool.query(
-      `UPDATE user_sessions SET is_active = false WHERE user_id = $1 AND is_active = true RETURNING id`,
+      `UPDATE user_sessions SET is_active = false WHERE user_id = $1 AND is_active = true RETURNING id, session_id, user_id`,
       [numericId],
     );
+    const { notifySessionRevocation } = await import("../../services/SessionCaptureService.js");
     for (const row of revoked) {
-      if (row?.id) {
-        await invalidateSessionCache(row.id);
-      }
+      await notifySessionRevocation(row, "system:account-state");
     }
   }
 }

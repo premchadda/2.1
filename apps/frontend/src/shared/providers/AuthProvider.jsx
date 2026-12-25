@@ -24,6 +24,7 @@ import { QueryClientContext } from "@tanstack/react-query";
 import api from "../lib/api";
 import {
   setSessionActive,
+  invalidateGetFlights,
   apiClient,
   getErrorMessage,
   getErrorStatus,
@@ -127,6 +128,7 @@ export function AuthProvider({ children }) {
     async (keepGuestPublicSettings = false) => {
       // 1) React Query cache + module-level DataService cache — prevent cross-account leaks.
       try {
+        invalidateGetFlights();
         clearDataServiceCache();
       } catch {
         // never block logout on a cache failure

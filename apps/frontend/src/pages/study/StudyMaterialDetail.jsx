@@ -3,7 +3,10 @@ import { useState, useEffect, useCallback } from "react";
 import { logger } from "@trstprep/shared-config";
 import { useParams, Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../shared/providers/AuthContext";
-import { getAccountStorageKey } from "../../shared/lib/accountStorage";
+import {
+  getAccountStorageKey,
+  getStudyViewerScope,
+} from "../../shared/lib/accountStorage";
 import { getStudyMaterialById } from "../../shared/lib/dataService";
 import Breadcrumb from "../../shared/components/common/Breadcrumb";
 import VideoPlayer from "../../shared/components/common/VideoPlayer";
@@ -14,6 +17,7 @@ import {
   getChapterResources,
   getChapterIdentifier,
   getStudyProgressMap,
+  readStudyStorage,
 } from "./studyMaterialUtils";
 import {
   Play,
@@ -115,6 +119,14 @@ function AssetAccessBadge({ item, kind, subjectLocked }) {
 
 function StudyMaterialDetail() {
   const { user } = useAuth();
+  const viewerScope = getStudyViewerScope(user);
+  return (
+    <StudyMaterialDetailContent key={viewerScope} viewerScope={viewerScope} />
+  );
+}
+
+function StudyMaterialDetailContent({ viewerScope }) {
+  const { user } = useAuth();
   const accountId = user?.id || user?._id || user?.email || null;
   const { subjectId } = useParams();
   const [subject, setSubject] = useState(null);
@@ -188,7 +200,9 @@ function StudyMaterialDetail() {
         setLoading(true);
         setLoadError(false);
         setSubject(null);
-        const subjectData = await getStudyMaterialById(subjectId);
+        const subjectData = await getStudyMaterialById(subjectId, {
+          viewerScope,
+        });
         if (controller.signal.aborted) return;
         setSubject(subjectData);
       } catch (error) {
@@ -203,7 +217,7 @@ function StudyMaterialDetail() {
 
     fetchSubject();
     return () => controller.abort();
-  }, [subjectId]);
+  }, [subjectId, viewerScope]);
 
   useEffect(() => {
     if (!subject?.parts?.length) {
@@ -230,7 +244,7 @@ function StudyMaterialDetail() {
       if (typeof chap.progress === "number") return chap.progress;
       const keys = [chap.slug, chap._id, chap.id].filter(Boolean);
       for (const k of keys) {
-        const stored = localStorage.getItem(
+        const stored = readStudyStorage(
           getAccountStorageKey(`chapter-scroll-${k}`, user),
         );
         if (stored) {
@@ -238,7 +252,7 @@ function StudyMaterialDetail() {
           if (!isNaN(num)) return Math.min(100, Math.round(num));
         }
       }
-      if (subjectRecord?.completedChapters) {
+      if (Array.isArray(subjectRecord?.completedChapters)) {
         const isDone = keys.some((k) =>
           subjectRecord.completedChapters.includes(String(k)),
         );
@@ -247,7 +261,7 @@ function StudyMaterialDetail() {
       if (chap.isCompleted) return 100;
       return null;
     },
-    [subjectRecord],
+    [subjectRecord, user],
   );
 
   // Loading state

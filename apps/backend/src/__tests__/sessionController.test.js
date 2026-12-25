@@ -101,12 +101,12 @@ describe("Session Controller", () => {
     await sessionController.revokeAllSessions(req, res);
 
     expect(mockPoolQuery).toHaveBeenCalledWith(
-      expect.stringContaining("SELECT session_id FROM user_sessions"),
+      expect.stringContaining("SELECT COALESCE(session_id, id) AS session_id FROM user_sessions"),
       ["42", "current_session_123"],
     );
     expect(mockInvalidateSession).toHaveBeenCalledTimes(2);
-    expect(mockInvalidateSession).toHaveBeenCalledWith("other_session_1", "42");
-    expect(mockInvalidateSession).toHaveBeenCalledWith("other_session_2", "42");
+    expect(mockInvalidateSession).toHaveBeenCalledWith("other_session_1", "42", { expectedUserId: "42" });
+    expect(mockInvalidateSession).toHaveBeenCalledWith("other_session_2", "42", { expectedUserId: "42" });
     expect(res.json).toHaveBeenCalledWith(
       expect.objectContaining({
         success: true,

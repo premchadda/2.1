@@ -118,6 +118,8 @@ export default function StageConfiguration() {
 
   // Test series state (Series & Categories tab)
   const [allSeries, setAllSeries] = useState([]);
+  const [seriesLoading, setSeriesLoading] = useState(true);
+  const [seriesLoadError, setSeriesLoadError] = useState(false);
   const [linkSeriesId, setLinkSeriesId] = useState("");
   const [linkingSeries, setLinkingSeries] = useState(false);
 
@@ -184,6 +186,8 @@ export default function StageConfiguration() {
   }, [activeVersion, stageId]);
 
   const [templates, setTemplates] = useState([]);
+  const [templatesLoading, setTemplatesLoading] = useState(true);
+  const [templatesLoadError, setTemplatesLoadError] = useState(false);
   const [syllabusForm, setSyllabusForm] = useState({
     subject: "",
     year: String(new Date().getFullYear()),
@@ -192,15 +196,22 @@ export default function StageConfiguration() {
   });
 
   const loadTemplates = useCallback(async () => {
+    setTemplatesLoading(true);
+    setTemplatesLoadError(false);
     try {
       const response = await apiClient.get("/admin/test-categories/templates");
+      if (!response.data?.success) throw new Error("Failed to load templates");
       setTemplates(response.data?.data || []);
     } catch {
-      setTemplates([]);
+      setTemplatesLoadError(true);
+    } finally {
+      setTemplatesLoading(false);
     }
   }, []);
 
   const loadAllSeries = useCallback(async () => {
+    setSeriesLoading(true);
+    setSeriesLoadError(false);
     try {
       const response =
         typeof adminAPI.getTestSeries === "function"
@@ -208,9 +219,13 @@ export default function StageConfiguration() {
           : await apiClient.get("/admin/test-series", {
               params: { includeInactive: true },
             });
+      if (!response.data?.success)
+        throw new Error("Failed to load test series");
       setAllSeries(response.data?.data || []);
     } catch {
-      setAllSeries([]);
+      setSeriesLoadError(true);
+    } finally {
+      setSeriesLoading(false);
     }
   }, []);
 
@@ -227,10 +242,17 @@ export default function StageConfiguration() {
     }
   }, []);
 
+  // Overview, syllabus, and versions already have all data in stage config.
+  // The full catalogue and category templates are only needed by linking tabs.
+  const needsSeries =
+    Boolean(stageId) && (tab === "series" || tab === "sections");
+  const needsTemplates = Boolean(stageId) && tab === "series";
   useEffect(() => {
-    loadTemplates();
-    loadAllSeries();
-  }, [loadTemplates, loadAllSeries]);
+    if (needsTemplates) loadTemplates();
+  }, [needsTemplates, loadTemplates]);
+  useEffect(() => {
+    if (needsSeries) loadAllSeries();
+  }, [needsSeries, loadAllSeries]);
 
   useEffect(() => {
     let cancelled = false;
@@ -971,36 +993,53 @@ export default function StageConfiguration() {
                     </EmptyState>
                   )}
 
-                  {unlinkedSeries.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-dashed border-slate-300 dark:border-gray-600 p-3">
-                      <select
-                        aria-label="Link test series"
-                        value={linkSeriesId}
-                        onChange={(e) => setLinkSeriesId(e.target.value)}
-                        className="flex-1 min-w-[200px] px-2.5 py-1.5 text-sm rounded-lg border border-slate-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-slate-900 dark:text-white"
-                      >
-                        <option value="">
-                          Select a test series to link to {config.stage.name}…
-                        </option>
-                        {unlinkedSeries.map((series) => {
-                          const sid = getEntityId(series);
-                          return (
-                            <option key={sid} value={sid}>
-                              {series.title || series.name}
-                            </option>
-                          );
-                        })}
-                      </select>
+                  {seriesLoading ? (
+                    <p role="status" className="text-sm text-slate-500">
+                      Loading test series…
+                    </p>
+                  ) : seriesLoadError ? (
+                    <p role="alert" className="text-sm">
+                      Could not load test series.{" "}
                       <button
                         type="button"
-                        disabled={!linkSeriesId || linkingSeries}
-                        onClick={handleLinkSeriesToStage}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700 disabled:opacity-50"
+                        className="text-indigo-600 underline"
+                        onClick={loadAllSeries}
                       >
-                        <Link2 className="w-3.5 h-3.5" />
-                        Link series
+                        Retry
                       </button>
-                    </div>
+                    </p>
+                  ) : (
+                    unlinkedSeries.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-dashed border-slate-300 dark:border-gray-600 p-3">
+                        <select
+                          aria-label="Link test series"
+                          value={linkSeriesId}
+                          onChange={(e) => setLinkSeriesId(e.target.value)}
+                          className="flex-1 min-w-[200px] px-2.5 py-1.5 text-sm rounded-lg border border-slate-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-slate-900 dark:text-white"
+                        >
+                          <option value="">
+                            Select a test series to link to {config.stage.name}…
+                          </option>
+                          {unlinkedSeries.map((series) => {
+                            const sid = getEntityId(series);
+                            return (
+                              <option key={sid} value={sid}>
+                                {series.title || series.name}
+                              </option>
+                            );
+                          })}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={!linkSeriesId || linkingSeries}
+                          onClick={handleLinkSeriesToStage}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700 disabled:opacity-50"
+                        >
+                          <Link2 className="w-3.5 h-3.5" />
+                          Link series
+                        </button>
+                      </div>
+                    )
                   )}
                 </div>
 
@@ -1080,7 +1119,22 @@ export default function StageConfiguration() {
                       Save stage tree as template
                     </button>
                   </div>
-                  {templates.length ? (
+                  {templatesLoading ? (
+                    <p role="status" className="text-xs text-slate-500">
+                      Loading templates…
+                    </p>
+                  ) : templatesLoadError ? (
+                    <p role="alert" className="text-xs">
+                      Could not load templates.{" "}
+                      <button
+                        type="button"
+                        className="text-indigo-600 underline"
+                        onClick={loadTemplates}
+                      >
+                        Retry
+                      </button>
+                    </p>
+                  ) : templates.length ? (
                     <ul className="space-y-1.5">
                       {templates.map((template) => (
                         <li

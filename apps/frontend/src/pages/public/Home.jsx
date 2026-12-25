@@ -1,3 +1,4 @@
+import { getStudyViewerScope } from "../../shared/lib/accountStorage";
 import { useState, useEffect, useMemo, lazy, Suspense } from "react";
 import { useQueries } from "@tanstack/react-query";
 import { useNavigate, useLocation } from "react-router-dom";
@@ -185,8 +186,12 @@ function Home() {
         ...homeQueryDefaults,
       },
       {
-        queryKey: ["home-catalog", "materials", isAuthenticated],
-        queryFn: () => getStudyMaterials({ retries: 1 }),
+        queryKey: ["home-catalog", "materials", getStudyViewerScope(user)],
+        queryFn: () =>
+          getStudyMaterials({
+            retries: 1,
+            viewerScope: getStudyViewerScope(user),
+          }),
         ...homeQueryDefaults,
       },
       {

@@ -12,16 +12,23 @@
 
 import { Server } from "socket.io";
 import { runWithRequestIdentity } from "../../../config/database-replicas.js";
-import { eventBus } from "../events/eventBus.js";
+import {
+  eventBus,
+  registerWebSocketTransport,
+} from "../events/eventBus.js";
 import jwt from "jsonwebtoken";
 import { getRedisClient } from "../cache/redisClient.js";
 import logger from "../logger/logger.js";
 import { authorizeLiveRoom } from "./liveRoomAccess.js";
+import { sessionRoomKey } from "./sessionRoom.js";
 
 let io = null;
 let redisPubClient = null;
 let redisSubClient = null;
 let stopParticipantFlush = null;
+let unregisterWebSocketTransport = null;
+const clusterTransportReady = () =>
+  Boolean(io && redisPubClient?.status === "ready" && redisSubClient?.status === "ready");
 
 // Rate limiting configuration for socket events
 const SOCKET_RATE_LIMIT = {
@@ -252,7 +259,13 @@ export const initWebSocket = async (server) => {
       const { pool } = await import("../database/postgres-helpers.js");
       const session = await runWithRequestIdentity({ userId: decoded.id }, () =>
         pool.query(
-          "SELECT is_active FROM user_sessions WHERE session_id = $1 AND user_id = $2",
+          `SELECT s.id, s.session_id, s.is_active, u.role
+           FROM user_sessions s JOIN users u ON u.id = s.user_id
+           WHERE (s.session_id = $1 OR s.id = $1) AND s.user_id = $2
+             AND NOT COALESCE(s.is_deleted, false)
+             AND (s.expires_at IS NULL OR s.expires_at > timezone('UTC', now()))
+             AND u.is_active = true AND NOT COALESCE(u.is_deleted, false)
+           ORDER BY CASE WHEN s.session_id = $1 THEN 0 ELSE 1 END LIMIT 1`,
           [String(decoded.sessionId), Number(decoded.id)],
         ),
       );
@@ -261,13 +274,16 @@ export const initWebSocket = async (server) => {
       }
       socket.isAuthenticated = true;
       socket.userId = decoded.id;
-      socket.userRole = decoded.role;
-      socket.sessionId = decoded.sessionId;
+      // Database role is current; an old signed admin claim must not grant
+      // an admin monitoring room after demotion.
+      socket.userRole = session.rows[0].role;
+      socket.sessionId = session.rows[0].session_id || String(decoded.sessionId);
+      socket.sessionAliases = [socket.sessionId, session.rows[0].id];
 
       // Attach minimal user info to socket
       socket.user = {
         id: decoded.id,
-        role: decoded.role,
+        role: socket.userRole,
       };
 
       next();
@@ -362,6 +378,10 @@ export const initWebSocket = async (server) => {
     // Auto-join user-specific room if authenticated
     if (socket.isAuthenticated && socket.userId) {
       socket.join(`user:${socket.userId}`);
+      for (const alias of new Set(socket.sessionAliases || [socket.sessionId])) {
+        const room = sessionRoomKey(socket.userId, alias);
+        if (room) socket.join(room);
+      }
     }
 
     // Authentication challenge-response for privileged operations
@@ -687,7 +707,8 @@ export const initWebSocket = async (server) => {
     socket.emit("live-leaderboard:ready");
   });
 
-  // Setup event bus listeners for real-time data push
+  // Setup event bus listeners for real-time data push.
+  unregisterWebSocketTransport = registerWebSocketTransport(clusterTransportReady);
   setupEventBusListeners();
 
   logger.info(
@@ -712,6 +733,9 @@ const wsBusHandlers = [];
 const setupEventBusListeners = () => {
   if (!io) return;
 
+  const deliveryTarget = (data) =>
+    data?.wsDelivery === "local" ? io.local : io;
+
   // Test result ready - notify specific user
   const onResultReady = (data) => {
     try {
@@ -723,7 +747,7 @@ const setupEventBusListeners = () => {
         return;
       }
 
-      io.to(`user:${userId}`).emit("notification:new", {
+      deliveryTarget(data).to(`user:${userId}`).emit("notification:new", {
         type: "test:result_ready",
         message: "Your test result is ready!",
         timestamp: new Date().toISOString(),
@@ -734,7 +758,7 @@ const setupEventBusListeners = () => {
         },
       });
 
-      io.to(`user:${userId}`).emit("test:result_ready", {
+      deliveryTarget(data).to(`user:${userId}`).emit("test:result_ready", {
         testId: resultData.testId,
         attemptId: resultData.attemptId,
         score: resultData.score,
@@ -765,7 +789,7 @@ const setupEventBusListeners = () => {
       // converge on one `test:<id>` room) so publishers never emit to a room
       // no socket joined.
       const leaderboardRoom = normalizeTestRoom(testId) || `test:${testId}`;
-      io.to(leaderboardRoom).emit("leaderboard:updated", {
+      deliveryTarget(data).to(leaderboardRoom).emit("leaderboard:updated", {
         testId,
         type: leaderboardData.type || "leaderboard",
         entries: leaderboardData.entries || [],
@@ -787,7 +811,7 @@ const setupEventBusListeners = () => {
       const userId = notificationData?.userId;
 
       if (userId) {
-        io.to(`user:${userId}`).emit("notification:new", {
+        deliveryTarget(data).to(`user:${userId}`).emit("notification:new", {
           ...notificationData,
           deliveredAt: new Date().toISOString(),
         });
@@ -804,7 +828,7 @@ const setupEventBusListeners = () => {
   // Series updated - broadcast to all
   const onSeries = (data) => {
     try {
-      io.emit("series:updated", {
+      deliveryTarget(data).emit("series:updated", {
         ...(data?.payload || data),
         timestamp: new Date().toISOString(),
       });
@@ -832,14 +856,7 @@ const setupEventBusListeners = () => {
         // Normalized room (see join/leave): publishers must emit to the same
         // `test:<id>` room sockets actually joined.
         const liveRoom = normalizeTestRoom(testId) || `test:${testId}`;
-        io.to(liveRoom).emit("leaderboard:updated", {
-          testId,
-          type: "live-test",
-          updatedAt: new Date().toISOString(),
-          participantCount: submissionData.participantCount || 0,
-        });
-
-        io.to("admin:live-tests").emit("leaderboard:updated", {
+        deliveryTarget(data).to([liveRoom, "admin:live-tests"]).emit("leaderboard:updated", {
           testId,
           type: "live-test",
           updatedAt: new Date().toISOString(),
@@ -848,17 +865,9 @@ const setupEventBusListeners = () => {
       }
 
       const submittedRoom = normalizeTestRoom(testId) || `test:${testId}`;
-      io.to(submittedRoom).emit("live-test:attempt_submitted", {
-        testId,
-        submittedAt: new Date().toISOString(),
-      });
-
-      // Also notify the admin live-test monitor room (same room the
-      // presence events in attempt.routes.js emit to via
-      // 'admin:live-tests:subscribe' → socket.join('admin:live-tests')),
-      // so LiveTestMonitor receives submission updates without joining
-      // each individual test room.
-      io.to("admin:live-tests").emit("live-test:attempt_submitted", {
+      // Union room delivery ensures a socket subscribed to both receives
+      // one (not two) attempt-submitted events.
+      deliveryTarget(data).to([submittedRoom, "admin:live-tests"]).emit("live-test:attempt_submitted", {
         testId,
         submittedAt: new Date().toISOString(),
       });
@@ -887,8 +896,14 @@ const setupEventBusListeners = () => {
     .then(({ messageBroker }) => {
       for (const evt of WS_BRIDGE_EVENTS) {
         try {
-          const maybeUnsub = messageBroker.subscribe(evt, (payload) => {
-            eventBus.emit(evt, { payload });
+          const maybeUnsub = messageBroker.subscribe(evt, (payload, transport) => {
+            // If the publishing node already used the healthy Redis adapter,
+            // our local clients receive that same packet directly. The broker
+            // bridge is only a fallback for an adapter-degraded replica.
+            if (transport?.adapterFanout && clusterTransportReady()) return;
+            // No adapter broadcast on a broker bridge: it has already crossed
+            // the process boundary and every sibling gets its own local copy.
+            eventBus.emit(evt, { payload, wsDelivery: "local" });
           });
           if (typeof maybeUnsub === "function") wsBridgeUnsubs.push(maybeUnsub);
         } catch {
@@ -1016,6 +1031,8 @@ export const closeWebSocket = async () => {
         /* ignore */
       }
     }
+    unregisterWebSocketTransport?.();
+    unregisterWebSocketTransport = null;
     stopParticipantFlush?.();
     stopParticipantFlush = null;
     if (io) {

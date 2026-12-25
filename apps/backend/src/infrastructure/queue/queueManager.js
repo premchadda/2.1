@@ -76,7 +76,8 @@ export const initQueues = () => {
   return true;
 };
 
-export const isQueueEnabled = () => queueEnabled;
+// Boot initialization is not a live broker health check.
+export const isQueueEnabled = () => queueEnabled && isRedisReady();
 
 export const getQueue = (queueName) => queueMap.get(queueName);
 
@@ -87,8 +88,8 @@ export const addJob = async (
   options = {},
 ) => {
   const { outboxReplay = false, ...jobOptions } = options;
-  if (!queueEnabled) {
-    // This event already has a durable outbox row; its poller owns retries.
+  if (!isQueueEnabled()) {
+    // A domain-dispatch coordinator (or claimed row's poller) owns retries.
     if (outboxReplay) return null;
     // Fallback: persist DOMAIN EVENT envelopes to outbox_events so the
     // event is not silently dropped when Redis is down; the outbox poller

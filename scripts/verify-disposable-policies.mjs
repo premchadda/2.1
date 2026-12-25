@@ -3,8 +3,10 @@
 // the disposable server; never use a tunnel or existing application instance.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import pg from "pg";
 import { requireDisposableDatabaseUrl } from "./disposable-database.mjs";
+import { buildTextSearchQuery, FTS_CANDIDATE_CAP } from "../apps/backend/src/data/models/search/questionSearchTextQuery.js";
 
 if (process.env.TRSTPREP_DB_POLICY_REHEARSAL !== "1")
   throw new Error("Explicit disposable policy rehearsal opt-in required.");
@@ -104,6 +106,41 @@ try {
   assert.deepEqual(candidateIds.map(String).sort(),visibleIds.rows.map(r=>String(r.id)).sort());
   assert.equal(candidateIds.length,1);
   console.log("Migration 206 actual restricted candidate ACL/ID equality passed.");
+  // Bounded common-term fallback gate on the real planner: 130 synthetic,
+  // entitled rows exceed the candidate cap, whereas the Hindi hit is rare.
+  // Test semantic equality and skipped plan branches, not unstable timing.
+  await role("postgres",owner);
+  await query(`WITH fixture AS (
+    INSERT INTO public.questions(question_number,question_text,options,correct_option,category,is_practice,is_active,is_deleted,status,tags,language)
+    SELECT i,'Synthetic common question',ARRAY['A','B'],0,'practice',true,true,false,'active',ARRAY['practice'],'en'
+    FROM generate_series(1001,1000+$1::integer) i RETURNING id
+  )
+  INSERT INTO public.question_search_index(question_id,search_text,language,is_indexed)
+  SELECT id,'wavefivecommontoken','en',true FROM fixture`,[FTS_CANDIDATE_CAP+2]);
+  await role("trstprep_app",owner);
+  const capped=await one("SELECT cardinality(public.question_fts_candidate_ids('wavefivecommontoken','simple')) AS count");
+  assert.equal(capped.count,FTS_CANDIDATE_CAP+1);
+  for(const [term,offset,expected] of [["नदी",0,1],["wavefivecommontoken",10,20]]) {
+    const options={limit:20,offset,isAdmin:false,canAccessPro:false};
+    const original=buildTextSearchQuery("simple",term,options,false);
+    const accelerated=buildTextSearchQuery("simple",term,options,true);
+    const a=await query(original.sql,original.pageParams);
+    const b=await query(accelerated.sql,accelerated.pageParams);
+    assert.equal(a.rowCount,expected);
+    assert.deepEqual(b.rows,a.rows);
+    const result=await one("EXPLAIN (ANALYZE,FORMAT JSON) "+accelerated.sql,accelerated.pageParams);
+    const rootPlan=result["QUERY PLAN"][0];
+    const scans=[];
+    const walk=(node)=>{
+      if(node["Relation Name"]==="question_search_index")scans.push(node);
+      for(const child of node.Plans||[])walk(child);
+    };
+    walk(rootPlan.Plan);
+    assert.equal(scans.filter(scan=>scan["Actual Loops"]>0).length,1,`Only selected search branch may scan index (${term})`);
+    assert.ok(scans.some(scan=>scan["Actual Loops"]===0),`Unused search branch not gated (${term})`);
+    console.log(`Migration 206 ${offset===0?"rare":"common overflow"} exact page + single executed scan plan passed`);
+  }
+
   // RLS is a security barrier: the non-leakproof FTS operator may not be
   // pushed ahead of policy evaluation. Verify owner index capability, NOT
   // an unsupported restricted-role speed claim.
@@ -142,6 +179,47 @@ try {
   const candidateAcl=await query("SELECT rolname,has_function_privilege(rolname,'public.question_fts_candidate_ids(text,text)','EXECUTE') AS granted FROM pg_roles WHERE rolname IN ('anon','authenticated','service_role','trstprep_app') ORDER BY rolname");
   assert.deepEqual(candidateAcl.rows,[{rolname:"anon",granted:false},{rolname:"authenticated",granted:false},{rolname:"service_role",granted:false},{rolname:"trstprep_app",granted:true}]);
   console.log("Migration 205 direct adaptive reads and nonowner TRUNCATE/TRIGGER protection passed.");
+
+  // 207 application-only catalog and real role checks. No direct destructive
+  // action is ever attempted outside this caller-owned rollback fixture.
+  const migration207=await readFile(new URL("../apps/backend/src/infrastructure/database/migrations/207_browser_nonrow_acl_and_invoker_views.sql",import.meta.url),"utf8");
+  const inventory=migration207.match(/app_relations constant text\[\] := ARRAY\[([\s\S]*?)\];/)[1];
+  const names=[...inventory.matchAll(/'([a-z0-9_]+)'/g)].map(m=>m[1]);
+  assert.ok(names.length>180);
+  const browserNonrow=await query(`SELECT r.rolname,c.relname
+    FROM pg_roles r CROSS JOIN pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+    WHERE r.rolname IN ('anon','authenticated') AND n.nspname='public'
+      AND c.relname=ANY($1::text[]) AND c.relkind IN ('r','p','v','m','f')
+      AND has_table_privilege(r.rolname,c.oid,'TRUNCATE,TRIGGER,MAINTAIN')`,[names]);
+  assert.deepEqual(browserNonrow.rows,[]);
+  const views=await query(`SELECT c.relname,c.reloptions FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+      WHERE n.nspname='public' AND c.relkind='v' AND c.relname IN ('ai_logs','study_material_stats','v_group_messages')`);
+  assert.equal(views.rowCount,3);
+  for(const view of views.rows) assert.ok(view.reloptions.includes("security_invoker=true"),view.relname);
+  const loginMarker=`policy-login-${token}@example.invalid`;
+  await query("INSERT INTO login_attempts(email,ip_address,successful) VALUES($1,'192.0.2.1',false)",[loginMarker]);
+  const logMarker=`synthetic-207-${token.slice(0,12)}`;
+  const logId=(await one("INSERT INTO ai_generation_logs(entity_type,prompt) VALUES($1,'synthetic protected fixture') RETURNING id",[logMarker])).id;
+  for(const directRole of ["anon","authenticated"]) {
+    await role(directRole,owner);
+    await denied("TRUNCATE public.login_attempts");
+    await denied("CREATE TRIGGER synthetic_policy_probe BEFORE UPDATE ON public.login_attempts FOR EACH ROW EXECUTE FUNCTION pg_catalog.suppress_redundant_updates_trigger()");
+    await denied("SELECT id FROM public.ai_logs WHERE id=$1",[logId]);
+  }
+  await role("trstprep_app",owner);
+  await denied("SELECT id FROM public.ai_logs WHERE id=$1",[logId]);
+  // A real backend admin identity still reads the protected view and its base
+  // relation consistently; privilege on the runtime role is not revoked.
+  await query("SELECT set_config('app.is_admin','true',true)");
+  const baseLog=await query("SELECT id,prompt FROM public.ai_generation_logs WHERE id=$1",[logId]);
+  const viewLog=await query("SELECT id,prompt FROM public.ai_logs WHERE id=$1",[logId]);
+  assert.equal(baseLog.rowCount,1);
+  assert.deepEqual(viewLog.rows,baseLog.rows);
+  await role("postgres",owner);
+  assert.equal((await query("SELECT id FROM login_attempts WHERE email=$1",[loginMarker])).rowCount,1);
+  const serviceStill=await one("SELECT has_table_privilege('service_role','public.login_attempts','TRUNCATE') AS truncate, has_table_privilege('service_role','public.login_attempts','TRIGGER') AS trigger, has_table_privilege('service_role','public.login_attempts','MAINTAIN') AS maintain");
+  assert.deepEqual(serviceStill,{truncate:true,trigger:true,maintain:true});
+  console.log("Migration 207 browser nonrow ACL and security-invoker compatibility view checks passed.");
 } finally {
   try {
     await query("ROLLBACK");

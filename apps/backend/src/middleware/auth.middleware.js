@@ -55,9 +55,47 @@ const localSessionCache = new Map();
 const SESSION_CACHE_TTL = 300_000;
 const SESSION_CACHE_MAX = 2000;
 
-async function getCachedSession(sessionId) {
-  // 1. When Redis is ready, treat it as the authoritative session cache so
-  // revocations on any instance take effect immediately across all instances.
+// Revocation is a short negative tombstone, not a DEL. A DB read started
+// before revocation may finish afterwards on another replica; its delayed
+// positive cache write must never overwrite the tombstone.
+const SESSION_CACHE_SET_LUA = `
+  local prior = redis.call("GET", KEYS[1])
+  if prior then
+    local ok, value = pcall(cjson.decode, prior)
+    if ok and type(value) == "table" and value.revoked == true then return 0 end
+  end
+  redis.call("SET", KEYS[1], ARGV[1], "EX", ARGV[2])
+  return 1
+`;
+const SESSION_CACHE_INVALIDATE_LUA = `
+  local prior = redis.call("GET", KEYS[1])
+  if prior then
+    local ok, value = pcall(cjson.decode, prior)
+    if ok and type(value) == "table" and value.revoked == true then return 0 end
+  end
+  return redis.call("DEL", KEYS[1])
+`;
+
+function rememberSession(sessionId, session, ttlMs) {
+  if (localSessionCache.size >= SESSION_CACHE_MAX) {
+    localSessionCache.delete(localSessionCache.keys().next().value);
+  }
+  localSessionCache.set(String(sessionId), {
+    session,
+    expiresAt: Date.now() + ttlMs,
+  });
+}
+
+const sessionMatchesOwner = (session, userId) =>
+  session && (
+    session.revoked === true ||
+    (session.isActive === false && session.userId == null) ||
+    String(session.userId) === String(userId)
+  );
+
+async function getCachedSession(sessionId, userId) {
+  const local = getLocalSessionEntry(sessionId);
+  if (local?.revoked) return local;
   if (typeof isRedisReady === "function" && isRedisReady()) {
     const redis = getRedisClient();
     if (redis) {
@@ -65,13 +103,13 @@ async function getCachedSession(sessionId) {
         const cached = await redis.get(`session:${sessionId}`);
         if (cached) {
           const session = JSON.parse(cached);
-          localSessionCache.set(String(sessionId), {
-            session,
-            expiresAt: Date.now() + SESSION_CACHE_TTL,
-          });
-          return session;
+          if (sessionMatchesOwner(session, userId)) {
+            rememberSession(sessionId, session, SESSION_CACHE_TTL);
+            return session;
+          }
+          // Legacy positive entries without a verified owner are misses.
+          return null;
         }
-        // Authoritative miss in Redis: evict any stale L1 entry and fall back to DB.
         localSessionCache.delete(String(sessionId));
         return null;
       } catch (err) {
@@ -80,16 +118,11 @@ async function getCachedSession(sessionId) {
     }
   }
 
-  // 2. Fallback to L1 in-memory cache only when Redis is unavailable
-  const entry = localSessionCache.get(String(sessionId));
-  if (entry) {
-    if (Date.now() <= entry.expiresAt) {
-      return entry.session;
-    }
-    localSessionCache.delete(String(sessionId));
-  }
-
-  return null;
+  // During a distributed cache outage, an active L1 entry may predate
+  // revocation by another API replica. Production falls back to the DB
+  // instead of authenticating from stale positive state.
+  if (process.env.NODE_ENV === "production" && local?.isActive) return null;
+  return sessionMatchesOwner(local, userId) ? local : null;
 }
 
 export async function setCachedSession(
@@ -97,45 +130,82 @@ export async function setCachedSession(
   session,
   ttlMs = SESSION_CACHE_TTL,
 ) {
-  // 1. Immediately store in L1 in-memory cache
-  if (localSessionCache.size >= SESSION_CACHE_MAX) {
-    const firstKey = localSessionCache.keys().next().value;
-    localSessionCache.delete(firstKey);
-  }
-  localSessionCache.set(String(sessionId), {
-    session,
-    expiresAt: Date.now() + ttlMs,
-  });
-
-  // 2. Asynchronously update L2 Redis without blocking HTTP response
+  if (getLocalSessionEntry(sessionId)?.revoked) return false;
   if (typeof isRedisReady === "function" && isRedisReady()) {
     const redis = getRedisClient();
     if (redis) {
-      redis
-        .set(
-          `session:${sessionId}`,
-          JSON.stringify(session),
-          "EX",
-          Math.max(60, Math.round(ttlMs / 1000)),
-        )
-        .catch((err) => {
-          logger.warn("[Auth] Redis setCachedSession error:", err.message);
-        });
+      try {
+        const accepted = await redis.eval(
+          SESSION_CACHE_SET_LUA, 1, `session:${sessionId}`,
+          JSON.stringify(session), Math.max(1, Math.ceil(ttlMs / 1000)),
+        );
+        if (Number(accepted) === 0) {
+          rememberSession(sessionId, { isActive: false, revoked: true }, SESSION_CACHE_TTL);
+          return false;
+        }
+      } catch (err) {
+        logger.warn("[Auth] Redis setCachedSession error:", err.message);
+      }
     }
   }
+  // Revocation may have arrived on this process during the Redis roundtrip.
+  if (getLocalSessionEntry(sessionId)?.revoked) return false;
+  rememberSession(sessionId, session, ttlMs);
+  return true;
 }
 
-export async function invalidateSessionCache(sessionId) {
-  localSessionCache.delete(String(sessionId));
+export async function invalidateSessionCache(sessionId, { revoked = false } = {}) {
+  const key = String(sessionId);
+  if (revoked) {
+    rememberSession(sessionId, { isActive: false, revoked: true }, SESSION_CACHE_TTL);
+  } else if (!getLocalSessionEntry(sessionId)?.revoked) {
+    localSessionCache.delete(key);
+  }
   idleActivityCache.delete(getIdleActivityKey(sessionId));
   if (typeof isRedisReady === "function" && isRedisReady()) {
     const redis = getRedisClient();
     if (redis) {
-      await redis.del(`session:${sessionId}`).catch((err) => {
+      try {
+        if (revoked) {
+          await redis.set(`session:${sessionId}`, JSON.stringify({ isActive: false, revoked: true }), "EX", Math.ceil(SESSION_CACHE_TTL / 1000));
+        } else {
+          // A routine logout/refresh cache clear must not erase a confirmed
+          // tombstone written by another replica.
+          await redis.eval(SESSION_CACHE_INVALIDATE_LUA, 1, `session:${sessionId}`);
+        }
+      } catch (err) {
         logger.warn("[Auth] Redis invalidateSessionCache error:", err.message);
-      });
+      }
     }
   }
+}
+
+async function lookupOwnedSession(decoded) {
+  const { rows } = await runWithRequestIdentity(
+    { userId: decoded.id },
+    () => dbHelpers.pool.query(
+      `SELECT is_active, created_at, last_active, last_activity
+       FROM user_sessions
+       WHERE (session_id = $1 OR id::text = $1) AND user_id = $2
+         AND NOT COALESCE(is_deleted, false)
+         AND (expires_at IS NULL OR expires_at > timezone('UTC', now()))
+       ORDER BY CASE WHEN session_id = $1 THEN 0 ELSE 1 END LIMIT 1`,
+      [String(decoded.sessionId), Number(decoded.id)],
+    ),
+  );
+  return rows[0] || null;
+}
+
+async function verifyAuxiliarySession(decoded) {
+  const cached = await getCachedSession(decoded.sessionId, decoded.id);
+  if (cached !== null) return cached.isActive === true;
+  const row = await lookupOwnedSession(decoded);
+  const active = row?.is_active === true;
+  const accepted = await setCachedSession(decoded.sessionId, {
+    isActive: active,
+    userId: decoded.id,
+  }, active ? SESSION_CACHE_TTL : 60_000);
+  return active && accepted !== false;
 }
 
 function getLocalSessionEntry(sessionId) {
@@ -659,7 +729,7 @@ export const protect = async (req, res, next) => {
     // SESSION-SEC: Verify session is still active if token contains sessionId
     // (sessionId is embedded in JWT at login via auth.controller.js)
     if (decoded.sessionId) {
-      const session = await getCachedSession(decoded.sessionId);
+      const session = await getCachedSession(decoded.sessionId, decoded.id);
       if (session !== null) {
         if (!session.isActive) {
           return res.status(401).json({
@@ -670,22 +740,12 @@ export const protect = async (req, res, next) => {
       } else {
         // Cache miss — fall back to DB and hydrate cache.
         try {
-          const sessionIdStr = String(decoded.sessionId);
-          const isNumericSessionId = /^\d+$/.test(sessionIdStr);
-          const sessionSql = isNumericSessionId
-            ? "SELECT is_active, created_at, last_active, last_activity FROM user_sessions WHERE session_id = $1 OR id = $2 LIMIT 1"
-            : "SELECT is_active, created_at, last_active, last_activity FROM user_sessions WHERE session_id = $1 LIMIT 1";
-          const sessionParams = isNumericSessionId
-            ? [sessionIdStr, Number(sessionIdStr)]
-            : [sessionIdStr];
-          const sessionCheck = await runWithRequestIdentity(
-            { userId: decoded.id },
-            () => dbHelpers.pool.query(sessionSql, sessionParams),
-          );
+          const sessionRow = await lookupOwnedSession(decoded);
+          const sessionCheck = { rows: sessionRow ? [sessionRow] : [] };
           if (sessionCheck.rows.length === 0) {
             await setCachedSession(
               decoded.sessionId,
-              { isActive: false },
+              { isActive: false, userId: decoded.id },
               60_000,
             );
             return res.status(401).json({
@@ -694,7 +754,7 @@ export const protect = async (req, res, next) => {
                 "Your session has expired or been revoked. Please log in again.",
             });
           } else if (!sessionCheck.rows[0].is_active) {
-            await setCachedSession(decoded.sessionId, { isActive: false });
+            await setCachedSession(decoded.sessionId, { isActive: false, userId: decoded.id });
             return res.status(401).json({
               success: false,
               message: "Your session has been revoked. Please log in again.",
@@ -702,7 +762,12 @@ export const protect = async (req, res, next) => {
           } else {
             const sRow = sessionCheck.rows[0];
             // Cache session for 5 minutes to amortize future lookups.
-            await setCachedSession(decoded.sessionId, { isActive: true });
+            if (!(await setCachedSession(decoded.sessionId, { isActive: true, userId: decoded.id }))) {
+              return res.status(401).json({
+                success: false,
+                message: "Your session has been revoked. Please log in again.",
+              });
+            }
             // Pre-hydrate idle activity cache so enforceSessionExpiry does not perform a duplicate DB query
             const sNow = Date.now();
             const sKey = String(decoded.sessionId);
@@ -742,7 +807,7 @@ export const protect = async (req, res, next) => {
             );
             await setCachedSession(
               decoded.sessionId,
-              { isActive: true, provisional: true },
+              { isActive: true, provisional: true, userId: decoded.id },
               60_000,
             );
           } else if (isTransientDbError(sessionErr)) {
@@ -966,70 +1031,21 @@ export const requireImageAuth = async (req, res, next) => {
       });
     }
 
-    // Validate the session is still active when one is attached to the token.
-    if (decoded.sessionId) {
-      const redis = getRedisClient();
-      let cached = null;
-      if (redis) {
-        try {
-          cached = await redis.get(`session:${decoded.sessionId}`);
-        } catch {
-          /* fall through to DB */
-        }
+    try {
+      if (!(await verifyAuxiliarySession(decoded))) {
+        return res.status(401).json({ success: false, message: "Session revoked" });
       }
-      if (cached !== null) {
-        if (!JSON.parse(cached).isActive) {
-          return res
-            .status(401)
-            .json({ success: false, message: "Session revoked" });
-        }
+    } catch (sessionErr) {
+      if (sessionErr.code === "42P01" && process.env.NODE_ENV !== "production") {
+        logger.warn("[ImageAuth] user_sessions table missing in development");
+      } else if (isTransientDbError(sessionErr) || sessionErr.code === "42P01") {
+        return res.status(503).json({
+          success: false,
+          code: "SERVICE_UNAVAILABLE",
+          message: "Service temporarily unavailable. Please try again.",
+        });
       } else {
-        try {
-          const sessionCheck = await runWithRequestIdentity(
-            { userId: decoded.id },
-            () =>
-              dbHelpers.pool.query(
-                "SELECT is_active FROM user_sessions WHERE session_id = $1 OR id::text = $1",
-                [String(decoded.sessionId)],
-              ),
-          );
-          if (
-            sessionCheck.rows.length === 0 ||
-            !sessionCheck.rows[0].is_active
-          ) {
-            return res
-              .status(401)
-              .json({ success: false, message: "Session revoked" });
-          }
-        } catch (sessionErr) {
-          // Fail-closed: missing table (fresh install) warns + allows, but any
-          // other DB failure rejects the asset request instead of serving exam
-          // imagery to a potentially revoked session. Transient infra blips
-          // get 503 (retryable); definitive errors get 401.
-          if (sessionErr.code === "42P01") {
-            logger.warn(
-              "[ImageAuth] user_sessions table missing, skipping session check",
-            );
-          } else if (isTransientDbError(sessionErr)) {
-            logger.warn(
-              "[ImageAuth] session check temporarily unavailable:",
-              sessionErr.message,
-            );
-            return res.status(503).json({
-              success: false,
-              code: "SERVICE_UNAVAILABLE",
-              message: "Service temporarily unavailable. Please try again.",
-            });
-          } else {
-            logger.error(
-              "[ImageAuth] session check failed (fail-closed):",
-              sessionErr.message,
-            );
-            return res
-              .status(401)
-              .json({ success: false, message: "Session revoked" });
-          }
-        }
+        return res.status(401).json({ success: false, message: "Session revoked" });
       }
     }
 
@@ -1118,45 +1134,18 @@ export const optionalAuth = async (req, res, next) => {
         return next();
       }
 
-      // SESSION-SEC: Verify session is still active for optional auth too
-      let sessionValid = true;
-      if (decoded.sessionId) {
-        const redis = getRedisClient();
-        let cached = null;
-        if (redis) {
-          cached = await redis.get(`session:${decoded.sessionId}`);
-        }
-        if (cached !== null) {
-          const session = JSON.parse(cached);
-          if (!session.isActive) sessionValid = false;
+      // Use the same owner-bound, revocation-aware cache as protect and
+      // hydrate a verified DB miss. Public routes remain anonymous on auth
+      // failure, never silently authenticate when the session table is down.
+      let sessionValid;
+      try {
+        sessionValid = await verifyAuxiliarySession(decoded);
+      } catch (sessionErr) {
+        if (sessionErr.code === "42P01" && process.env.NODE_ENV !== "production") {
+          sessionValid = true;
         } else {
-          try {
-            const sessionCheck = await runWithRequestIdentity(
-              { userId: decoded.id },
-              () =>
-                dbHelpers.pool.query(
-                  "SELECT is_active FROM user_sessions WHERE session_id = $1 OR id::text = $1",
-                  [String(decoded.sessionId)],
-                ),
-            );
-            if (
-              sessionCheck.rows.length === 0 ||
-              !sessionCheck.rows[0].is_active
-            ) {
-              sessionValid = false;
-            }
-          } catch (sessionErr) {
-            // Graceful degradation ONLY when the table is missing (Postgres code 42P01).
-            if (sessionErr.code === "42P01") {
-              // skip session validation, treat as authenticated if JWT is valid
-            } else {
-              logger.error(
-                "[Auth] Session validation query failed (fatal):",
-                sessionErr.message,
-              );
-              throw sessionErr;
-            }
-          }
+          logger.error("[Auth] Session validation query failed:", sessionErr.message);
+          throw sessionErr;
         }
       }
 

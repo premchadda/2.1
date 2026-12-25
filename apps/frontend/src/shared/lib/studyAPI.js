@@ -1,18 +1,19 @@
 import { apiClient, ValidationError } from "./apiClient.js";
 
 export const studyAPI = {
-  getAll: () => apiClient.get("/api/study"),
+  getAll: (config) => apiClient.get("/api/study", config),
 
   getBySlug: (slug) => {
     if (!slug) throw new ValidationError("Study material slug is required");
     return apiClient.get(`/api/study/${slug}`);
   },
 
-  getById: (slugOrId, { chapter } = {}) => {
+  getById: (slugOrId, { chapter, dedup } = {}) => {
     if (!slugOrId)
       throw new ValidationError("Study material slug or ID is required");
     return apiClient.get(`/api/study/${encodeURIComponent(slugOrId)}`, {
       params: chapter == null ? { hierarchy: "references" } : { chapter },
+      ...(dedup === false ? { dedup: false } : {}),
     });
   },
 

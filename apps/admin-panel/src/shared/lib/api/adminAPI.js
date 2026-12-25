@@ -316,8 +316,8 @@ export const adminAPI = {
 
   // Payments & Monetization
   getPaymentStats: () => apiClient.get("/admin/payments/stats"),
-  getTransactions: (params) =>
-    apiClient.get("/admin/payments/transactions", { params }),
+  getTransactions: (params, config = {}) =>
+    apiClient.get("/admin/payments/transactions", { ...config, params }),
   refundPayment: (id) =>
     apiClient.post(`/admin/payments/${requireId(id, "id")}/refund`),
 

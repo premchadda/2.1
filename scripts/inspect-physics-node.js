@@ -74,7 +74,7 @@ function buildTree(lines) {
   return root;
 }
 
-const fileContent = fs.readFileSync(path.join(__dirname, "../docs/reference-data/Master Syllabus.txt"), "utf8");
+const fileContent = fs.readFileSync(path.join(__dirname, "../content-pipeline/raw-sources/reference-data/Master Syllabus.txt"), "utf8");
 const rawTree = buildTree(fileContent.split('\n'));
 
 function findNodeByName(node, targetName) {

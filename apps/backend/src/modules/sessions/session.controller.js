@@ -289,7 +289,9 @@ const sessionController = {
       const { sessionId } = req.params;
       const userId = String(req.user.id);
       const check = await pool.query(
-        `SELECT user_id FROM user_sessions WHERE (session_id = $1 OR id::text = $1) AND is_active = true`,
+        `SELECT user_id, session_id, id FROM user_sessions
+         WHERE (session_id = $1 OR id::text = $1) AND is_active = true
+         ORDER BY CASE WHEN session_id = $1 THEN 0 ELSE 1 END LIMIT 1`,
         [sessionId],
       );
       if (!check.rows.length) {
@@ -306,7 +308,12 @@ const sessionController = {
           .json({ success: false, message: "Not authorized" });
       }
       // Delegate to SessionCaptureService (handles WebSocket events)
-      await invalidateSession(sessionId, userId);
+      const revoked = await invalidateSession(
+        check.rows[0].session_id || check.rows[0].id,
+        userId,
+        { expectedUserId: req.user.role === "admin" ? null : userId },
+      );
+      if (!revoked) return res.status(404).json({ success: false, message: "Active session not found" });
       logAuditEvent({
         action: "session_revoked",
         resource: "auth",
@@ -342,15 +349,15 @@ const sessionController = {
       let sessionsToRevoke;
       if (currentSessionId) {
         sessionsToRevoke = await pool.query(
-          `SELECT session_id FROM user_sessions
+          `SELECT COALESCE(session_id, id) AS session_id FROM user_sessions
            WHERE user_id = $1 AND is_active = true
-             AND session_id != $2 AND id::text != $2`,
+             AND COALESCE(session_id, '') != $2 AND id::text != $2`,
           [userId, currentSessionId],
         );
       } else {
         // Fallback: keep the most recently active session as current, revoke older ones
         const allActive = await pool.query(
-          `SELECT session_id FROM user_sessions
+          `SELECT COALESCE(session_id, id) AS session_id FROM user_sessions
            WHERE user_id = $1 AND is_active = true
            ORDER BY last_active DESC, created_at DESC`,
           [userId],
@@ -363,8 +370,9 @@ const sessionController = {
 
       let revokedCount = 0;
       for (const row of sessionsToRevoke.rows) {
-        await invalidateSession(row.session_id, userId);
-        revokedCount++;
+        if (await invalidateSession(row.session_id, userId, { expectedUserId: userId })) {
+          revokedCount++;
+        }
       }
 
       logAuditEvent({
@@ -502,7 +510,8 @@ const sessionController = {
     try {
       const { sessionId } = req.params;
       // Use SessionCaptureService for WebSocket notifications
-      await invalidateSession(sessionId, String(req.user.id));
+      const revoked = await invalidateSession(sessionId, String(req.user.id));
+      if (!revoked) return res.status(404).json({ success: false, message: "Active session not found" });
       res.json({ success: true, message: "Session revoked" });
     } catch (error) {
       logger.error("[Sessions] revokeAnySession error:", error);
@@ -529,14 +538,15 @@ const sessionController = {
 
       // Get all active sessions for this user
       const sessions = await pool.query(
-        `SELECT session_id FROM user_sessions WHERE user_id = $1 AND is_active = true`,
+        `SELECT COALESCE(session_id, id) AS session_id FROM user_sessions WHERE user_id = $1 AND is_active = true`,
         [internalUserId],
       );
       // Invalidate each (triggers WebSocket events per session)
       let revoked = 0;
       for (const row of sessions.rows) {
-        await invalidateSession(row.session_id, String(req.user.id));
-        revoked++;
+        if (await invalidateSession(row.session_id, String(req.user.id), { expectedUserId: internalUserId })) {
+          revoked++;
+        }
       }
       res.json({ success: true, message: `Revoked ${revoked} session(s)` });
     } catch (error) {

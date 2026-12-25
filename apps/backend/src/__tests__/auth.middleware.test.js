@@ -15,6 +15,7 @@ const mockFindById = jest.fn();
 const mockPoolQuery = jest.fn();
 const mockRedisGet = jest.fn();
 const mockRedisSet = jest.fn();
+const mockRedisEval = jest.fn().mockResolvedValue(1);
 const mockRedisDel = jest.fn().mockResolvedValue(1);
 
 jest.unstable_mockModule(
@@ -38,6 +39,7 @@ jest.unstable_mockModule("../infrastructure/cache/redisClient.js", () => ({
     get: (...args) => mockRedisGet(...args),
     set: (...args) => mockRedisSet(...args),
     del: (...args) => mockRedisDel(...args),
+    eval: (...args) => mockRedisEval(...args),
   }),
   isRedisReady: () => true,
 }));

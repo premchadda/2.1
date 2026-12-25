@@ -47,7 +47,10 @@ import {
   X,
 } from "lucide-react";
 import { useAuth } from "../../shared/providers/AuthContext";
-import { getAccountStorageKey } from "../../shared/lib/accountStorage";
+import {
+  getAccountStorageKey,
+  getStudyViewerScope,
+} from "../../shared/lib/accountStorage";
 import {
   apiClient,
   getStudyMaterialById,
@@ -63,7 +66,9 @@ const BlockNotesReader = lazy(
 import {
   getChapterPath,
   getChapterResources,
-  matchesChapterIdentifier,
+  findChapterIndex,
+  readStudyStorage,
+  writeStudyStorage,
   recordChapterVisit,
 } from "./studyMaterialUtils";
 
@@ -157,6 +162,14 @@ const getTopicDetails = (topic, index) => {
 };
 
 export default function StudyMaterialChapter() {
+  const { user } = useAuth();
+  const viewerScope = getStudyViewerScope(user);
+  return (
+    <StudyMaterialChapterContent key={viewerScope} viewerScope={viewerScope} />
+  );
+}
+
+function StudyMaterialChapterContent({ viewerScope }) {
   const { subjectId, chapterId } = useParams();
   const navigate = useNavigate();
   const { confirm, ConfirmDialog } = useConfirm();
@@ -210,8 +223,9 @@ export default function StudyMaterialChapter() {
   const scope = `${subjectId}/${chapterId}`;
   const subject = loaded?.scope === scope ? loaded.subject : null;
   const chapters = subject?.chapters || [];
-  const chapterIndex = chapters.findIndex((item, index) =>
-    matchesChapterIdentifier(item, chapterId, chapters, index),
+  const chapterIndex = useMemo(
+    () => findChapterIndex(chapters, chapterId),
+    [chapters, chapterId],
   );
   const chapter = chapterIndex >= 0 ? chapters[chapterIndex] : null;
   const [forumRef, forumNear] = useNearViewport(
@@ -263,7 +277,7 @@ export default function StudyMaterialChapter() {
           `chapter-scroll-${item._id || item.id || item.slug}`,
           currentUser,
         );
-        const stored = localStorage.getItem(key);
+        const stored = readStudyStorage(key);
         return stored && parseFloat(stored) >= 80;
       }).length,
     [chapters, currentUser],
@@ -274,7 +288,7 @@ export default function StudyMaterialChapter() {
       : 0;
   const storedChapterProgress = (() => {
     if (!chapterIdKey) return null;
-    const stored = localStorage.getItem(chapterIdKey);
+    const stored = readStudyStorage(chapterIdKey);
     return stored ? Math.min(100, Math.round(parseFloat(stored))) : null;
   })();
   const chapterProgress =
@@ -404,11 +418,12 @@ export default function StudyMaterialChapter() {
         setError(null);
         const subjectData = await getStudyMaterialById(subjectId, {
           chapter: chapterId,
+          viewerScope,
         });
         if (controller.signal.aborted) return;
         setLoaded({ scope, subject: subjectData });
       } catch (err) {
-        if (err.name !== "AbortError") {
+        if (!controller.signal.aborted && err.name !== "AbortError") {
           logger.error("Failed to fetch subject content:", err?.message ?? err);
           setError("Failed to load subject content");
         }
@@ -421,7 +436,7 @@ export default function StudyMaterialChapter() {
       fetchSubjectContent();
     }
     return () => controller.abort();
-  }, [subjectId, chapterId, scope]);
+  }, [subjectId, chapterId, scope, viewerScope]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -451,10 +466,7 @@ export default function StudyMaterialChapter() {
   }, [chapter?._id, chapter?.id, subject?.title, forumNear]);
 
   // #20 FIX: initialize bookmark state from server when chapter changes
-  const isNumericChapterParam = /^[1-9]\d*$/.test(String(chapterId || ""));
-  const bookmarkItemId = isNumericChapterParam
-    ? String(chapterId)
-    : chapter?._id || chapter?.id || chapterId;
+  const bookmarkItemId = chapter?._id || chapter?.id || chapter?.slug;
   useEffect(() => {
     const controller = new AbortController();
     setIsBookmarked(false);
@@ -531,7 +543,7 @@ export default function StudyMaterialChapter() {
     if (!subject || !chapter) return;
     const subKey = subject.slug || subject.id || subject._id || subjectId;
     const chapKey = chapter.slug || chapter._id || chapter.id || chapterId;
-    const stored = chapterIdKey ? localStorage.getItem(chapterIdKey) : null;
+    const stored = chapterIdKey ? readStudyStorage(chapterIdKey) : null;
     const pct = stored ? parseFloat(stored) : 0;
     recordChapterVisit(
       subKey,
@@ -551,7 +563,7 @@ export default function StudyMaterialChapter() {
 
   useEffect(() => {
     if (!chapterIdKey) return;
-    const stored = localStorage.getItem(chapterIdKey);
+    const stored = readStudyStorage(chapterIdKey);
     if (stored && !dismissed) {
       const pct = parseFloat(stored);
       if (!isNaN(pct) && pct > 2 && pct < 95) {
@@ -597,7 +609,7 @@ export default function StudyMaterialChapter() {
             return;
           }
           lastRecordedPct = pct;
-          localStorage.setItem(chapterIdKey, String(pct));
+          writeStudyStorage(chapterIdKey, String(pct));
           if (subject && chapter) {
             const subKey =
               subject.slug || subject.id || subject._id || subjectId;
@@ -632,7 +644,7 @@ export default function StudyMaterialChapter() {
   }, [chapterIdKey]);
 
   const handleResume = useCallback(() => {
-    const stored = localStorage.getItem(chapterIdKey);
+    const stored = readStudyStorage(chapterIdKey);
     if (stored) {
       const pct = parseFloat(stored);
       const docHeight =

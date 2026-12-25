@@ -391,6 +391,8 @@ describe("attemptService", () => {
           userId: 1,
           testId: 10,
           attemptId: 777,
+          score: 1.5,
+          totalMarks: 4,
         }),
       );
     });

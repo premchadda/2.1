@@ -121,6 +121,68 @@ describe("AttemptedTests page tabs and actions", () => {
       </HelmetProvider>,
     );
 
+  it("bounds rendered history, navigates every page and searches all attempts", async () => {
+    const records = Array.from({ length: 55 }, (_, i) => ({
+      ...mockAttempts[0],
+      id: `history-${i}`,
+      testId: `test-${i}`,
+      title: `Historical Mock ${i}`,
+    }));
+    apiClient.get.mockResolvedValueOnce({ data: { data: records } });
+    renderComponent();
+    expect(await screen.findByText("Historical Mock 0")).toBeInTheDocument();
+    expect(screen.queryByText("Historical Mock 54")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("navigation", { name: "Attempt history pages" }),
+    ).toHaveTextContent("1–24 of 55");
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(screen.getByText("Historical Mock 24")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(screen.getByText("Historical Mock 54")).toBeInTheDocument();
+    const searchInput = screen.getByRole("textbox");
+    fireEvent.change(searchInput, { target: { value: "Historical Mock 0" } });
+    expect(screen.getByText("Historical Mock 0")).toBeInTheDocument();
+    expect(screen.queryByText("Historical Mock 54")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("navigation", { name: "Attempt history pages" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("exposes server history beyond the default first page and preserves old attempts", async () => {
+    const first = {
+      ...mockAttempts[0],
+      id: "first-page",
+      title: "Recent record",
+    };
+    const older = {
+      ...mockAttempts[0],
+      id: "second-page",
+      title: "Older record",
+    };
+    apiClient.get
+      .mockResolvedValueOnce({
+        data: { data: [first], pagination: { total: 2, totalPages: 2 } },
+      })
+      .mockResolvedValueOnce({
+        data: { data: [older], pagination: { total: 2, totalPages: 2 } },
+      });
+    renderComponent();
+    expect(await screen.findByText("Recent record")).toBeInTheDocument();
+    expect(screen.getByText(/1 of 2 attempts loaded/)).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Load older attempts" }),
+    );
+    expect(await screen.findByText("Older record")).toBeInTheDocument();
+    expect(screen.getByText("Recent record")).toBeInTheDocument();
+    expect(apiClient.get.mock.calls.at(-1)[1].params).toEqual({
+      page: 2,
+      limit: 50,
+    });
+    expect(
+      screen.queryByRole("button", { name: "Load older attempts" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("renders all 4 tabs with correct counts including Live Tests/Quizzes", async () => {
     renderComponent();
 

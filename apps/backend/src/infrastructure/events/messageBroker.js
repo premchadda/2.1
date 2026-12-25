@@ -10,12 +10,11 @@ class MessageBroker {
     this.publisherClient = null;
     this.channel = "trstprep:events";
     this.initialized = false;
-    // Unique per process (INSTANCE_ID is shared by a scaled service replica set
-    // only when explicitly configured — default includes pid+random suffix so
-    // self-published messages can be recognized on loopback).
+    // A deployment can set the same INSTANCE_ID on every replica. Always
+    // append a process-unique suffix so broker loopback filtering never
+    // mistakes a sibling publication for our own.
     this.instanceId =
-      process.env.INSTANCE_ID ||
-      `backend-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+      `${process.env.INSTANCE_ID || "backend"}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
   }
 
   /**
@@ -212,16 +211,22 @@ class MessageBroker {
    * @param {Object} payload
    * @returns {Promise<boolean>} true when handed to Redis
    */
-  async publishRemote(eventName, payload = {}) {
-    if (!this.initialized || !this.publisherClient) return false;
+  async publishRemote(eventName, payload = {}, { adapterFanout = false } = {}) {
+    // Publishing does not require a subscriber. A worker-only process has
+    // an initialized Redis client but no local WS server or broker subscriber.
+    const publisher = this.publisherClient?.status === "ready"
+      ? this.publisherClient
+      : isRedisReady() ? getRedisClient() : null;
+    if (!publisher) return false;
     try {
-      await this.publisherClient.publish(
+      await publisher.publish(
         this.channel,
         JSON.stringify({
           name: eventName,
           payload,
           publishedAt: new Date().toISOString(),
           publisherId: this.instanceId,
+          adapterFanout: adapterFanout === true,
         }),
       );
       return true;
@@ -249,7 +254,9 @@ class MessageBroker {
         return;
       }
 
-      this.triggerLocalSubscribers(envelope.name, envelope.payload, true);
+      this.triggerLocalSubscribers(envelope.name, envelope.payload, true, {
+        adapterFanout: envelope.adapterFanout === true,
+      });
     } catch (err) {
       logger.error(
         "[MessageBroker] Failed to parse inbound event message:",
@@ -261,13 +268,18 @@ class MessageBroker {
   /**
    * Trigger local registered subscribers
    */
-  async triggerLocalSubscribers(eventName, payload, isExternalSource = false) {
+  async triggerLocalSubscribers(
+    eventName,
+    payload,
+    isExternalSource = false,
+    transport = {},
+  ) {
     const handlers = this.subscribers.get(eventName) || [];
     if (handlers.length === 0) return;
 
     const promises = handlers.map(async (handler) => {
       try {
-        await handler(payload, { isExternalSource });
+        await handler(payload, { isExternalSource, ...transport });
       } catch (err) {
         logger.error(
           `[MessageBroker] Error in subscriber for event "${eventName}":`,

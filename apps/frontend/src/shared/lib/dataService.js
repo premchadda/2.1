@@ -154,6 +154,7 @@ class DataService {
   constructor() {
     this.cache = new CacheService();
     this.inFlight = new Map();
+    this.cacheGeneration = 0;
     this.retryAttempts = new Map();
     this.maxRetries = 3;
   }
@@ -178,11 +179,19 @@ class DataService {
       return this.inFlight.get(key);
     }
 
+    const generation = this.cacheGeneration;
+    const assertCurrentGeneration = () => {
+      if (generation !== this.cacheGeneration) {
+        throw new DOMException("Session cache was reset", "AbortError");
+      }
+    };
     const promise = (async () => {
       let lastError;
       for (let attempt = 1; attempt <= retries; attempt++) {
         try {
+          assertCurrentGeneration();
           const data = await fetchFn();
+          assertCurrentGeneration();
 
           if (useCache) {
             this.cache.set(key, data, ttl);
@@ -191,6 +200,13 @@ class DataService {
           this.retryAttempts.delete(key);
           return data;
         } catch (error) {
+          assertCurrentGeneration();
+          if (
+            error?.name === "AbortError" ||
+            error?.name === "CanceledError" ||
+            error?.code === "ERR_CANCELED"
+          )
+            throw error;
           lastError = error;
           logger.error(`Fetch attempt ${attempt} failed for ${key}:`, error);
 
@@ -230,7 +246,7 @@ class DataService {
     try {
       return await promise;
     } finally {
-      this.inFlight.delete(key);
+      if (this.inFlight.get(key) === promise) this.inFlight.delete(key);
     }
   }
 
@@ -245,7 +261,10 @@ class DataService {
   }
 
   clearCache() {
+    ++this.cacheGeneration;
     this.cache.clear();
+    this.inFlight.clear();
+    this.retryAttempts.clear();
   }
 
   async getTestSeries(options = {}) {
@@ -316,16 +335,21 @@ class DataService {
   }
 
   async getStudyMaterials(options = {}) {
-    const key = this.cache.generateKey("/study");
+    const { viewerScope, ...cacheOptions } = options;
+    const key = this.cache.generateKey("/study", {
+      viewer: encodeURIComponent(viewerScope ?? "unscoped"),
+    });
     return this.fetchWithCache(
       key,
       async () => {
-        const response = await studyAPI.getAll();
+        const response = await studyAPI.getAll(
+          viewerScope == null ? undefined : { dedup: false },
+        );
         return response.data?.data || response.data || [];
       },
       {
         ttl: this.cache.longTTL,
-        ...options,
+        ...cacheOptions,
       },
     );
   }
@@ -376,14 +400,20 @@ class DataService {
   }
 
   async search(query, type = "all", options = {}) {
-    const { signal, ...cacheOptions } = options;
-    const key = this.cache.generateKey("/search", { q: query, type });
+    const { signal, limit, ...cacheOptions } = options;
+    const params = { q: query, type, ...(limit == null ? {} : { limit }) };
+    // An abortable palette request has one owner. Sharing its outer promise
+    // would make a rapid close/reopen join the previously cancelled request.
+    if (signal) {
+      const response = await apiClient.get("/api/search", { params, signal });
+      return response.data?.data || response.data || [];
+    }
+    const key = this.cache.generateKey("/search", params);
     return this.fetchWithCache(
       key,
       async () => {
         const response = await apiClient.get("/api/search", {
-          params: { q: query, type },
-          signal,
+          params,
         });
         return response.data?.data || response.data || [];
       },
@@ -526,12 +556,18 @@ class DataService {
   async getStudyMaterialById(id, options = {}) {
     if (!id) throw new ValidationError("Study material ID is required");
 
-    const { chapter, ...cacheOptions } = options;
-    const key = this.cache.generateKey(`/study/${id}`, { chapter });
+    const { chapter, viewerScope, ...cacheOptions } = options;
+    const key = this.cache.generateKey(`/study/${id}`, {
+      chapter: encodeURIComponent(chapter ?? ""),
+      viewer: encodeURIComponent(viewerScope ?? "unscoped"),
+    });
     return this.fetchWithCache(
       key,
       async () => {
-        const response = await studyAPI.getById(id, { chapter });
+        const response = await studyAPI.getById(id, {
+          chapter,
+          ...(viewerScope == null ? {} : { dedup: false }),
+        });
         return decodeStudyHierarchy(
           response.data?.data || response.data || null,
         );

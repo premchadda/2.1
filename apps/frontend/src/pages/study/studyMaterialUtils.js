@@ -68,6 +68,41 @@ export function getChapterPath(
   return `/study/${subjectId}/${getChapterIdentifier(chapter, chapters, fallbackIndex)}`;
 }
 
+// Resolve explicit chapter IDs/slugs across the entire subject BEFORE considering
+// legacy zero-based positional links. Previously an earlier chapter at index 2
+// could shadow a real chapter with id "2", and each candidate rescanned the list.
+export function findChapterIndex(chapters, identifier) {
+  if (!Array.isArray(chapters) || identifier == null) return -1;
+  const target = String(identifier);
+  const exact = chapters.findIndex((chapter) =>
+    [chapter?.slug, chapter?._id, chapter?.id].some(
+      (value) => value != null && value !== "" && String(value) === target,
+    ),
+  );
+  if (exact >= 0) return exact;
+  if (!/^(0|[1-9]\d*)$/.test(target)) return -1;
+  const index = Number(target);
+  return Number.isSafeInteger(index) && index < chapters.length ? index : -1;
+}
+
+export function readStudyStorage(key) {
+  if (!key) return null;
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+export function writeStudyStorage(key, value) {
+  if (!key) return;
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Browsers may deny persistence; study content and reading remain usable.
+  }
+}
+
 export function matchesChapterIdentifier(
   chapter,
   targetIdentifier,
@@ -121,7 +156,10 @@ export function getStudyProgressMap(accountId) {
         ? getAccountStorageKey(STUDY_PROGRESS_KEY, { id: accountId })
         : STUDY_PROGRESS_KEY,
     );
-    return raw ? JSON.parse(raw) : {};
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? parsed
+      : {};
   } catch {
     return {};
   }

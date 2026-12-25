@@ -1,6 +1,7 @@
 import { randomUUID, createHash, timingSafeEqual } from "crypto";
 import { pool } from "../infrastructure/database/postgres-helpers.js";
 import { getIO } from "../infrastructure/websocket/websocketManager.js";
+import { sessionRoomKey } from "../infrastructure/websocket/sessionRoom.js";
 import { getRedisClient } from "../infrastructure/cache/redisClient.js";
 import logger from "../infrastructure/logger/logger.js";
 import { getClientIp } from "../shared/utils/clientIp.js";
@@ -488,68 +489,66 @@ export const updateSessionActivity = async (sessionId) => {
   }
 };
 
-export const invalidateSession = async (sessionId, revokedBy = null) => {
-  try {
-    if (!sessionId) return;
-
-    // Get session details before invalidation for WebSocket notification
-    const sessionResult = await pool.query(
-      "SELECT user_id FROM user_sessions WHERE session_id = $1",
-      [sessionId],
-    );
-    const session = sessionResult.rows[0];
-
-    await pool.query(
-      "UPDATE user_sessions SET is_active = false WHERE session_id = $1",
-      [sessionId],
-    );
-
-    // Invalidate both L1 in-memory caches and L2 Redis immediately
+// Called only after a successful committed UPDATE. Revoke both aliases in
+// the auth cache and disconnect only this device on all Socket.IO replicas.
+// Other sessions of the same account still receive the advisory event, but
+// their transport remains connected.
+export const notifySessionRevocation = async (session, revokedBy = null) => {
+  const aliases = [...new Set([session.session_id, session.id].filter(Boolean).map(String))];
+  for (const alias of aliases) {
     try {
-      const { invalidateSessionCache } =
-        await import("../middleware/auth.middleware.js");
-      await invalidateSessionCache(sessionId);
+      const { invalidateSessionCache } = await import("../middleware/auth.middleware.js");
+      await invalidateSessionCache(alias, { revoked: true });
     } catch {
-      // Fallback: invalidate Redis directly if auth.middleware cannot be loaded (e.g. partial test mocks)
       try {
         const redis = getRedisClient();
-        if (redis && redis.status === "ready") {
-          await redis.del(`session:${sessionId}`);
+        if (redis?.status === "ready") {
+          await redis.set(`session:${alias}`, JSON.stringify({ isActive: false, revoked: true }), "EX", 300);
         }
-      } catch {
-        // Redis invalidation is best-effort
-      }
+      } catch { /* database remains authoritative */ }
     }
-
-    logger.info(`[SessionCapture] Session invalidated: ${sessionId}`);
-
-    // Emit WebSocket event
-    if (session) {
-      try {
-        const io = getIO();
-        const payload = {
-          sessionId,
-          userId: session.user_id,
-          revokedBy: revokedBy,
-          revokedAt: new Date().toISOString(),
-        };
-        // Notify user that their session was revoked
-        io.to(`user:${session.user_id}`).emit("session:revoked", payload);
-        // Notify admins monitoring sessions
-        io.to("admin:sessions").emit("session:revoked", payload);
-      } catch (error) {
-        logger.error(
-          "[WebSocket] Failed to emit session:revoked:",
-          error.message,
-        );
-      }
-    }
-  } catch (error) {
-    logger.error(
-      "[SessionCapture] Failed to invalidate session:",
-      error.message,
-    );
   }
+
+  const sessionId = session.session_id || session.id;
+  try {
+    const io = getIO();
+    if (!io) return;
+    const payload = {
+      sessionId,
+      userId: session.user_id,
+      revokedBy: typeof revokedBy === "object" ? (revokedBy?.id == null ? null : String(revokedBy.id)) : revokedBy,
+      revokedAt: new Date().toISOString(),
+    };
+    io.to(`user:${session.user_id}`).emit("session:revoked", payload);
+    io.to("admin:sessions").emit("session:revoked", payload);
+    const rooms = aliases.map((alias) => sessionRoomKey(session.user_id, alias)).filter(Boolean);
+    if (rooms.length) io.in(rooms).disconnectSockets?.(true);
+  } catch (error) {
+    logger.warn("[WebSocket] Failed to notify or disconnect revoked session:", error.message);
+  }
+};
+
+export const invalidateSession = async (sessionId, revokedBy = null, { expectedUserId = null } = {}) => {
+  if (!sessionId) return false;
+  const result = await pool.query(
+    `WITH target AS (
+       SELECT id FROM user_sessions
+       WHERE (session_id = $1 OR id = $1) AND is_active = true
+         AND ($2::integer IS NULL OR user_id = $2)
+       ORDER BY CASE WHEN session_id = $1 THEN 0 ELSE 1 END
+       LIMIT 1
+     )
+     UPDATE user_sessions s SET is_active = false
+     FROM target WHERE s.id = target.id AND s.is_active = true
+     RETURNING s.id, s.session_id, s.user_id`,
+    [String(sessionId), expectedUserId == null ? null : Number(expectedUserId)],
+  );
+  const session = result.rows[0];
+  if (!session) return false;
+  await notifySessionRevocation(session, revokedBy);
+  // Never log raw session credentials/aliases.
+  logger.info("[SessionCapture] Device session invalidated");
+  return true;
 };
 
 // ===== Per-device refresh token hashing =====

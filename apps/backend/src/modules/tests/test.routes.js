@@ -5,7 +5,7 @@ import {
   responseCache,
   invalidateResponseCache,
 } from "../../middleware/responseCache.middleware.js";
-import { checkAttemptLimit } from "../../shared/utils/attempt-limits.js";
+import { checkAttemptLimitFromCount } from "../../shared/utils/attempt-limits.js";
 import { isQueueEnabled } from "../../infrastructure/queue/queueManager.js";
 import {
   analyticsService,
@@ -275,8 +275,15 @@ router.get("/", responseCache("tests-list-v2", 60), async (req, res) => {
       return `$${params.length}`;
     };
 
-    if (seriesId)
-      conditions.push(`series_id::text = ${addParam(String(seriesId))}`);
+    if (seriesId) {
+      const raw = String(seriesId);
+      const numeric = Number(raw);
+      conditions.push(
+        /^[1-9][0-9]*$/.test(raw) && Number.isSafeInteger(numeric) && numeric <= 2147483647
+          ? `series_id = ${addParam(numeric)}`
+          : `series_id::text = ${addParam(raw)}`,
+      );
+    }
     if (category && category !== "all") {
       const categoryParam = addParam(String(category));
       conditions.push(`(
@@ -335,25 +342,51 @@ router.get("/", responseCache("tests-list-v2", 60), async (req, res) => {
 // trip. A left join distinguishes a real empty series (one null test row)
 // from an unresolved alias (no rows). Unresolved or unusual identifiers still
 // follow the legacy lookup below, including its case-insensitive fallback.
-const EXACT_SERIES_TESTS_SQL = `
-  SELECT t.*
-  FROM (
+const EXACT_SERIES_LOOKUP_SQL = `
     SELECT id FROM test_series
     WHERE ($1::int IS NOT NULL AND id = $1)
        OR ($2::text IS NOT NULL AND public_id = $2)
        OR ($3::text IS NOT NULL AND slug = $3 AND is_active = true)
     ORDER BY id ASC LIMIT 1
-  ) s
-  LEFT JOIN LATERAL (
-    SELECT * FROM tests
-    WHERE is_active = true
-      AND (status = 'published' OR status = 'active' OR status IS NULL)
-      AND series_id = s.id
-    OFFSET 0
-  ) t ON true
 `;
+const PUBLIC_SERIES_TESTS = `is_active = true
+  AND (status = 'published' OR status = 'active' OR status IS NULL)`;
 
-async function readExactSeriesTests(seriesId) {
+// Count and bounded page share the statement snapshot. The outer preserved
+// row carries the count even when the requested page is out of range.
+function seriesPageSql(fromSql, predicate, limitParam, offsetParam) {
+  return `
+    SELECT t.*, c._catalog_total
+    FROM ${fromSql}
+    CROSS JOIN LATERAL (
+      SELECT COUNT(*)::int AS _catalog_total FROM tests WHERE ${predicate}
+    ) c
+    LEFT JOIN LATERAL (
+      SELECT * FROM tests WHERE ${predicate}
+      ORDER BY id ASC LIMIT ${limitParam} OFFSET ${offsetParam}
+    ) t ON true
+    ORDER BY t.id ASC
+  `;
+}
+
+function parseSeriesPage(page, limit) {
+  if (!page || !limit) return null; // Keep existing unpaged callers intact.
+  const rawSize = parseInt(limit, 10);
+  const rawPage = parseInt(page, 10);
+  const size = Math.min(100, Math.max(1, Number.isSafeInteger(rawSize) && rawSize !== 0 ? rawSize : 20));
+  const current = Math.max(1, Number.isSafeInteger(rawPage) ? rawPage : 1);
+  return { size, offset: Math.min(Number.MAX_SAFE_INTEGER, (current - 1) * size) };
+}
+
+function seriesResult(rows, pagination) {
+  const total = pagination ? Number(rows[0]?._catalog_total ?? 0) : rows.length;
+  return {
+    total,
+    rows: rows.filter((row) => row.id != null).map(({ _catalog_total, ...row }) => row),
+  };
+}
+
+async function readExactSeriesTests(seriesId, pagination) {
   const identifier = String(seriesId).trim();
   const params = [null, null, null];
   if (PUBLIC_ID_PATTERNS.test_series.test(identifier)) {
@@ -365,17 +398,25 @@ async function readExactSeriesTests(seriesId) {
     if (!Number.isSafeInteger(numeric) || numeric > 2147483647) return null;
     params[0] = numeric;
   } else if (identifier) {
-    // findOne's primary exact slug lookup is active-only; its historical
-    // case-insensitive fallback remains in findSeriesByIdentifier.
     params[2] = identifier;
   } else {
     return null;
   }
+  const source = `(${EXACT_SERIES_LOOKUP_SQL}) s`;
+  const predicate = `${PUBLIC_SERIES_TESTS} AND series_id = s.id`;
   try {
-    const { rows } = await dbHelpers.pool.query(EXACT_SERIES_TESTS_SQL, params);
+    const sql = pagination
+      ? seriesPageSql(source, predicate, "$4", "$5")
+      : `SELECT t.* FROM ${source}
+         LEFT JOIN LATERAL (
+           SELECT * FROM tests WHERE ${predicate} ORDER BY id ASC OFFSET 0
+         ) t ON true ORDER BY t.id ASC`;
+    const { rows } = await dbHelpers.pool.query(sql, pagination ? [...params, pagination.size, pagination.offset] : params);
     if (!rows.length) return null;
-    return rows.filter((row) => row.id != null);
+    const result = seriesResult(rows.filter((row) => pagination || row.id != null), pagination);
+    return result;
   } catch (error) {
+    if (isTransientDbError(error)) throw error;
     logger.warn(
       { code: error?.code || "SERIES_CATALOG_LOOKUP_FAILED" },
       "Exact series catalog lookup deferred to legacy resolver",
@@ -394,43 +435,30 @@ router.get(
     try {
       const { seriesId } = req.params;
       const { page, limit } = req.query;
-      let rows = await readExactSeriesTests(seriesId);
-      if (rows === null) {
+      const pagination = parseSeriesPage(page, limit);
+      let result = await readExactSeriesTests(seriesId, pagination);
+      if (result === null) {
         const series = await findSeriesByIdentifier(seriesId);
         const resolvedSeriesId = getInternalId(series) ?? seriesId;
         const numSeriesId = Number.parseInt(resolvedSeriesId, 10);
-
-        let querySql;
-        let queryParams;
+        let predicate;
+        let params;
         if (!Number.isNaN(numSeriesId)) {
-          querySql = `SELECT * FROM tests
-            WHERE is_active = true
-              AND (status = 'published' OR status = 'active' OR status IS NULL)
-              AND series_id = $1`;
-          queryParams = [numSeriesId];
+          predicate = `${PUBLIC_SERIES_TESTS} AND series_id = $1`;
+          params = [numSeriesId];
         } else {
-          querySql = `SELECT * FROM tests
-            WHERE is_active = true
-              AND (status = 'published' OR status = 'active' OR status IS NULL)
-              AND (series_id::text = $1 OR series_id::text = $2 OR series_id::text = $3)`;
-          queryParams = [
-            String(resolvedSeriesId),
-            String(seriesId),
-            String(series?.slug || seriesId),
-          ];
+          predicate = `${PUBLIC_SERIES_TESTS} AND (series_id::text = $1 OR series_id::text = $2 OR series_id::text = $3)`;
+          params = [String(resolvedSeriesId), String(seriesId), String(series?.slug || seriesId)];
         }
-
-        ({ rows } = await dbHelpers.pool.query(querySql, queryParams));
+        const querySql = pagination
+          ? seriesPageSql("(SELECT 1) s", predicate, `$${params.length + 1}`, `$${params.length + 2}`)
+          : `SELECT * FROM tests WHERE ${predicate} ORDER BY id ASC`;
+        const { rows } = await dbHelpers.pool.query(querySql, pagination ? [...params, pagination.size, pagination.offset] : params);
+        result = seriesResult(rows, pagination);
       }
 
-      let allTests = rows.map((row) => dbHelpers.toCamel(row));
-      const totalCount = allTests.length;
-
-      if (page && limit) {
-        const p = Math.max(1, parseInt(page) || 1);
-        const l = Math.min(100, Math.max(1, parseInt(limit) || 20));
-        allTests = allTests.slice((p - 1) * l, p * l);
-      }
+      const allTests = result.rows.map((row) => dbHelpers.toCamel(row));
+      const totalCount = result.total;
 
       const enrichedTests = await enrichTestsWithBannerAssets(allTests);
       const publicTests = enrichedTests.map(toPublicTestDTO);
@@ -623,33 +651,45 @@ router.get(
 
 // Instruction/policy pages need only status/count for this one paper, not
 // every historical answer payload belonging to the learner.
+// The instruction policy and the locked start handler must count the same
+// completed attempts. In particular an abandoned/cancelled attempt marked
+// is_completed for cleanup is not a consumed free attempt.
+const COMPLETED_ATTEMPT_FOR_LIMIT_SQL = `(
+  (is_completed = true OR LOWER(COALESCE(status, '')) IN ('completed', 'submitted', 'auto_submitted'))
+  AND LOWER(COALESCE(status, '')) NOT IN ('not_started', 'cancelled', 'abandoned')
+)`;
+
 const getInstructionAttemptContext = async (user, test) => {
   if (!user) return { activeAttempt: null, completedAttemptsCount: 0 };
   const testId = getInternalId(test);
-  const attempts = await dbHelpers.find(
-    "attempts",
-    { userId: user.id, ...(testId != null ? { testId } : {}) },
-    null,
-    null,
-    ["id", "test_id", "status", "is_completed", "metadata"],
+  if (testId == null) return { activeAttempt: null, completedAttemptsCount: 0 };
+  // Preserve exact count for long histories and retrieve mode metadata only
+  // from possible resumptions. The count and active rows see the same snapshot.
+  const { rows } = await dbHelpers.pool.query(
+    `SELECT a.id, a.test_id, a.status, a.is_completed, a.metadata,
+       c.completed_count
+     FROM (
+       SELECT COUNT(*)::int AS completed_count FROM attempts
+       WHERE user_id = $1 AND test_id = $2 AND is_active = true
+         AND ${COMPLETED_ATTEMPT_FOR_LIMIT_SQL}
+     ) c
+     LEFT JOIN LATERAL (
+       SELECT id, test_id, status, is_completed, metadata FROM attempts
+       WHERE user_id = $1 AND test_id = $2 AND is_active = true
+         AND status = 'in_progress' AND is_completed IS NOT TRUE
+       ORDER BY id ASC
+     ) a ON true
+     ORDER BY a.id ASC`,
+    [user.id, testId],
   );
-  const matched = attempts.filter((a) =>
-    idsMatch(a.testId || a.test_id, testId),
-  );
+  const count = Number(rows[0]?.completed_count);
+  if (!Number.isSafeInteger(count) || count < 0) {
+    throw Object.assign(new Error("Attempt history unavailable"), { code: "DATABASE_BUSY" });
+  }
   return {
-    activeAttempt:
-      matched.find(
-        (a) =>
-          !isAdaptiveAttempt(a) &&
-          !(a.isCompleted ?? a.is_completed) &&
-          a.status === "in_progress",
-      ) || null,
-    completedAttemptsCount: matched.filter(
-      (a) =>
-        (a.isCompleted ?? a.is_completed) ||
-        a.status === "completed" ||
-        a.status === "submitted",
-    ).length,
+    activeAttempt: rows.find((a) => a.id != null && idsMatch(a.test_id, testId) &&
+      !isAdaptiveAttempt(a) && !a.is_completed && a.status === "in_progress") || null,
+    completedAttemptsCount: count,
   };
 };
 
@@ -1482,13 +1522,19 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
     const finalizeStartTxn = async (commit) => {
       if (startSettled) return;
       startSettled = true;
+      let releaseError;
       try {
         await startClient.query(commit ? "COMMIT" : "ROLLBACK");
+      } catch (error) {
+        releaseError = error;
+        throw error;
       } finally {
-        startClient.release();
+        if (releaseError) startClient.release(releaseError);
+        else startClient.release();
       }
     };
     let startEventPayload = null;
+    let attemptListChanged = false;
     let attempt = null;
     let wasResumed = false;
     let questionsPinned = false;
@@ -1668,6 +1714,7 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
           },
           startClient,
         );
+        attemptListChanged = true;
         attempt = null;
       }
 
@@ -1677,21 +1724,22 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
       let effectiveTest = test;
 
       if (!attempt) {
-        // Check attempt limits for non-pro users (per-test count — scoped query;
-        // checkAttemptLimit filters by test id in JS as a second pass).
-        const allUserAttempts = await dbHelpers.find(
-          "attempts",
-          {
-            userId: req.user.id,
-            testId: testIdPredicate,
-          },
-          null,
-          null,
-          ["id", "test_id", "status", "is_completed"],
-          startClient,
+        // Count active history under the start lock, without the generic
+        // helper's 1000-row cap or transferring every prior attempt status.
+        // Do not let a failed read silently become an empty history.
+        const { rows: historyRows } = await startClient.query(
+          `SELECT COUNT(*)::int AS total,
+             COUNT(*) FILTER (WHERE ${COMPLETED_ATTEMPT_FOR_LIMIT_SQL})::int AS completed
+           FROM attempts WHERE user_id = $1 AND test_id = $2 AND is_active = true`,
+          [req.user.id, canonicalTestId],
         );
+        const history = historyRows[0];
+        if (!history || !Number.isSafeInteger(Number(history.total)) ||
+            !Number.isSafeInteger(Number(history.completed))) {
+          throw Object.assign(new Error("Attempt history unavailable"), { code: "DATABASE_BUSY" });
+        }
         req.assessmentTrace?.mark("attemptLimitReadMs");
-        const limitCheck = checkAttemptLimit(req.user, allUserAttempts, test);
+        const limitCheck = checkAttemptLimitFromCount(req.user, Number(history.completed), test);
 
         if (limitCheck.hasReached) {
           await finalizeStartTxn(false);
@@ -1753,12 +1801,7 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
         }
 
         // Calculate attempt number (1 for 1st attempt, 2 for 2nd attempt, etc.)
-        const previousAttempts = allUserAttempts.filter(
-          (a) =>
-            idsMatch(a.testId, test._id || test.id) ||
-            idsMatch(a.test_id, test._id || test.id),
-        );
-        const attemptNumber = previousAttempts.length + 1;
+        const attemptNumber = Number(history.total) + 1;
         const nowIso = new Date().toISOString();
         const initialMeta = attemptRevisionMetadata(pinnedRevision);
 
@@ -1801,6 +1844,7 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
 
           // Emitted after COMMIT below (outside the txn) so a rolled-back
           // insert never publishes a phantom test_started event.
+          attemptListChanged = true;
           startEventPayload = {
             source: "tests",
             userId: req.user.id,
@@ -2076,10 +2120,12 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
         // Dispatch after commit without holding the start response on Redis/outbox RTT.
         void publishEvent("test_started", startEventPayload);
       }
-      Promise.allSettled([
-        invalidateResponseCache("user-attempts"),
-        invalidateResponseCache("user-incomplete-attempts"),
-      ]).catch(() => {});
+      if (attemptListChanged) {
+        Promise.allSettled([
+          invalidateResponseCache("user-attempts"),
+          invalidateResponseCache("user-incomplete-attempts"),
+        ]).catch(() => {});
+      }
 
       const currentAttemptNo =
         attempt.attemptNumber || attempt.attempt_number || 1;

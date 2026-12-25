@@ -646,6 +646,8 @@ export const attemptService = {
       userId,
       testId: test.id,
       attemptId: attempt.id,
+      score,
+      totalMarks,
       title: "Test Submitted",
       message: `Your ${test.title} result is ready`,
       source: test.isLive || test.is_live ? "live-tests" : undefined,
