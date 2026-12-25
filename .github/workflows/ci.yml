@@ -333,7 +333,9 @@ jobs:
           expected_image="supabase/postgres:17.6.1.063@sha256:178f0976b54a39237096bfa310c1a352dbc82fb1b08dda45cdb8acb5d40c1426"
           test "$(docker inspect --format '{{.Config.Image}}' "$TRSTPREP_CI_DB_CONTAINER")" = "$expected_image"
           provider_sql() {
-            docker exec "$TRSTPREP_CI_DB_CONTAINER" psql -X -U supabase_admin -d postgres -At -w -v ON_ERROR_STOP=1 -c "$1"
+            # The image initializes this disposable admin with POSTGRES_PASSWORD;
+            # local Unix sockets also require authentication after bootstrap.
+            PGPASSWORD="$CI_POSTGRES_PASSWORD" docker exec --env PGPASSWORD "$TRSTPREP_CI_DB_CONTAINER" psql -X -U supabase_admin -d postgres -At -w -v ON_ERROR_STOP=1 -c "$1"
           }
           test "$(provider_sql "SELECT current_user='supabase_admin' AND current_database()='postgres' AND rolsuper FROM pg_roles WHERE rolname=current_user")" = t
           member_snapshot="SELECT COALESCE(jsonb_agg(to_jsonb(m) ORDER BY grantor),'[]'::jsonb) FROM pg_auth_members m WHERE roleid='trstprep_app'::regrole AND member='postgres'::regrole"
