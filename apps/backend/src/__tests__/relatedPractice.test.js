@@ -35,6 +35,23 @@ describe("strict related practice selection", () => {
     expect(relatedParams).toEqual([7,10,"Original stem",false,null,20]);
   });
 
+  it.each([
+    [question.toUpperCase(), attempt.toUpperCase()],
+    [question.slice(4), attempt.slice(4)],
+  ])("normalizes valid case-insensitive or bare UUIDs", async (questionId, sourceAttemptId) => {
+    const db = {query: jest.fn()
+      .mockResolvedValueOnce({rows:[{id:10,topic_id:7,source_text:"Seed"}]})
+      .mockResolvedValueOnce({rows:[{id:11}]})};
+    await expect(findRelatedPracticeQuestions(db,{...input,questionId,sourceAttemptId})).resolves.toEqual({ids:[11],topicId:7});
+    expect(db.query.mock.calls[0][1]).toEqual([attempt,42,question]);
+  });
+
+  it.each([[attempt,attempt],[question,question],[`qst_${"a".repeat(40000)}`,attempt]])("rejects mismatched prefixes and oversized malformed IDs before querying", async (questionId, sourceAttemptId) => {
+    const db = {query: jest.fn()};
+    await expect(findRelatedPracticeQuestions(db,{...input,questionId,sourceAttemptId})).rejects.toMatchObject({status:400,code:"INVALID_RELATED_SOURCE"});
+    expect(db.query).not.toHaveBeenCalled();
+  });
+
   it("does not query candidates after an inaccessible or uncompleted attempt", async () => {
     const db={query:jest.fn().mockResolvedValue({rows:[]})};
     await expect(findRelatedPracticeQuestions(db,input)).rejects.toMatchObject({status:404,code:"RELATED_SOURCE_UNAVAILABLE"});

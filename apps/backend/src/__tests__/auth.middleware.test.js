@@ -7,6 +7,7 @@ import {
   afterEach,
 } from "@jest/globals";
 import jwt from "jsonwebtoken";
+import { randomBytes } from "node:crypto";
 
 // TEST-01: Comprehensive auth middleware tests covering all edge cases.
 
@@ -60,7 +61,7 @@ const {
   clearAuthCaches,
 } = await import("../middleware/auth.middleware.js");
 
-const JWT_SECRET = "test-secret-key-for-testing-only-1234567890!@#";
+const JWT_SECRET = randomBytes(32).toString("hex");
 
 function makeRes() {
   const res = {

@@ -1,7 +1,7 @@
 // An eligible topic drill is a real relation, not a random fallback. The
 // official family graph is admin-scoped; do not use privileged graph reads
 // to infer protected question content for a learner.
-const uuid = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function lookupId(raw, prefix) {
   const value = String(raw ?? "").trim();
@@ -9,9 +9,10 @@ function lookupId(raw, prefix) {
     const id = Number(value);
     if (Number.isSafeInteger(id) && id <= 2147483647) return { column: "id", value: id };
   }
-  if (new RegExp(`^${prefix}_${uuid}$`, "i").test(value))
+  const tag = `${prefix}_`;
+  if (value.slice(0, tag.length).toLowerCase() === tag && uuidPattern.test(value.slice(tag.length)))
     return { column: "public_id", value: value.toLowerCase() };
-  if (new RegExp(`^${uuid}$`, "i").test(value))
+  if (uuidPattern.test(value))
     return { column: "public_id", value: `${prefix}_${value.toLowerCase()}` };
   return null;
 }
