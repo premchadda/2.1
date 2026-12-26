@@ -569,6 +569,15 @@ export async function verifyRuntimeDatabaseRoles() {
       reports.push(await verifyRuntimeRole(pool));
     } catch (err) {
       if (err.code === "RLS_NOT_ENFORCED") throw err;
+      // A role-check failure is not evidence that the runtime is restricted.
+      // With strict enforcement enabled, do not start the listener or worker
+      // unless every runtime pool has positively passed the check.
+      if (requireRlsAppRole) {
+        throw Object.assign(
+          new Error("Could not verify restricted runtime database role"),
+          { code: "RLS_NOT_ENFORCED" },
+        );
+      }
       // A pool/query failure must not take startup down in warn-only mode.
       console.warn(
         "[DB][SECURITY][RLS] runtime role check could not complete:",
