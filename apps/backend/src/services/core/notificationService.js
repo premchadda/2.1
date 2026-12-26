@@ -56,25 +56,14 @@ export const sendEmailNotification = async (
   );
 };
 
-export const sendPushNotification = async (
-  user,
-  { title, message, metadata = {} } = {},
-) => {
-  // Push service integration point. Persist as in-app fallback while push infra is connected.
+export const sendPushNotification = async (user) => {
   if (!user?.id && !user?._id) {
     return { success: false, reason: "missing_user" };
   }
-
-  return {
-    success: true,
-    channel: "push",
-    payload: {
-      userId: user.id || user._id,
-      title,
-      message,
-      metadata,
-    },
-  };
+  // No delivery transport is configured in this application. The dispatcher
+  // already persists the in-app notification; generating a payload is not a
+  // successful push receipt and must not be presented as one.
+  return { success: false, skipped: true, channel: "push", reason: "push_transport_unconfigured" };
 };
 
 export function isWithinQuietHours(userPrefs = {}, date = new Date()) {
@@ -118,27 +107,12 @@ export const registerPushToken = async (
        RETURNING id, user_id, token, device_type`,
       [String(userId), token, deviceType, p256dh, auth],
     );
-    return { success: true, subscription: result.rows[0] };
-  } catch (err) {
-    // Fallback: update user's notification_preferences with the push token
-    try {
-      const user = await dbHelpers.findById("users", userId);
-      if (user) {
-        const prefs =
-          typeof user.notificationPreferences === "string"
-            ? JSON.parse(user.notificationPreferences)
-            : user.notificationPreferences || {};
-        prefs.pushToken = token;
-        prefs.deviceType = deviceType;
-        await dbHelpers.updateById("users", userId, {
-          notificationPreferences: prefs,
-        });
-        return { success: true, fallback: true };
-      }
-    } catch {
-      // ignore fallback error
-    }
-    return { success: false, reason: err.message };
+    if (!result.rows[0]) return { success: false, reason: "push_subscription_storage_unavailable" };
+    return { success: true, subscription: result.rows[0], deliveryAvailable: false };
+  } catch {
+    // Never store endpoint credentials in general-purpose profile JSON:
+    // there is no sender that reads that fallback and it can expose tokens.
+    return { success: false, reason: "push_subscription_storage_unavailable" };
   }
 };
 

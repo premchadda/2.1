@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import "../apps/backend/config/previewIsolation.js";
 /**
  * CLI entry point for the database migration runner.
  *

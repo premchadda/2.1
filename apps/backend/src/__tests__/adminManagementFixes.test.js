@@ -10,6 +10,7 @@ import {
 } from "@jest/globals";
 
 const mockPoolQuery = jest.fn();
+let actorPermissions = ["*"];
 const mockFindById = jest.fn();
 const mockFind = jest.fn();
 const mockInsertOne = jest.fn();
@@ -53,7 +54,7 @@ jest.unstable_mockModule("../middleware/auth.middleware.js", () => ({
       isAdmin: true,
       email: "admin@example.com",
       name: "Admin",
-      permissions: ["*"],
+      permissions: actorPermissions,
     };
     next();
   },
@@ -152,6 +153,7 @@ afterAll(async () => {
 });
 
 beforeEach(() => {
+  actorPermissions = ["*"];
   mockPoolQuery.mockReset();
   mockFindById.mockReset();
   mockFind.mockReset();
@@ -254,6 +256,7 @@ describe("admin-users fixes", () => {
     }
     expect(mockPoolQuery).not.toHaveBeenCalled();
 
+    mockPoolQuery.mockResolvedValue({ rows: [{ id: 22 }] });
     const clearRes = await fetch(
       `${baseUrl}/users-mgmt/users/22/session-limit`,
       {
@@ -266,6 +269,122 @@ describe("admin-users fixes", () => {
     expect(mockPoolQuery).toHaveBeenCalledWith(
       expect.stringContaining("SET session_limit = $1"),
       [null, 22],
+    );
+  });
+
+  const request = (path, method, body) =>
+    fetch(`${baseUrl}/users-mgmt${path}`, {
+      method,
+      headers: { "content-type": "application/json" },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    });
+
+  it("does not update a malformed or missing user session-limit target", async () => {
+    mockFindById.mockResolvedValue(null);
+    for (const id of ["22junk", "999999"]) {
+      expect(
+        (
+          await request(`/users/${id}/session-limit`, "PUT", {
+            sessionLimit: 2,
+          })
+        ).status,
+      ).toBe(404);
+    }
+    expect(mockPoolQuery).not.toHaveBeenCalled();
+    mockFindById.mockResolvedValue({ id: 22, role: "user" });
+    expect((await request("/users/22/session-limit", "PUT", {})).status).toBe(
+      400,
+    );
+    expect(
+      (
+        await request("/users/22/session-limit", "PUT", {
+          sessionLimit: 2147483648,
+        })
+      ).status,
+    ).toBe(400);
+    expect(mockPoolQuery).not.toHaveBeenCalled();
+    mockPoolQuery.mockResolvedValue({ rows: [] });
+    expect(
+      (await request("/users/22/session-limit", "PUT", { sessionLimit: 2 }))
+        .status,
+    ).toBe(404);
+    expect(mockInvalidateUserCache).not.toHaveBeenCalled();
+  });
+
+  it("uses canonical IDs for 2FA disable and blocks public-ID self bypass", async () => {
+    const publicId = "usr_11111111-1111-4111-8111-111111111111";
+    mockFindById.mockResolvedValue({ id: 10, role: "admin" });
+    expect(
+      (await request(`/users/${publicId}/2fa/disable`, "POST")).status,
+    ).toBe(400);
+    expect(mockPoolQuery).not.toHaveBeenCalled();
+    mockFindById.mockResolvedValue({ id: 22, role: "user" });
+    mockPoolQuery.mockResolvedValue({ rows: [] });
+    expect(
+      (await request(`/users/${publicId}/2fa/disable`, "POST")).status,
+    ).toBe(200);
+    expect(mockPoolQuery).toHaveBeenCalledWith(
+      "DELETE FROM two_factor_secrets WHERE user_id = $1",
+      [22],
+    );
+  });
+
+  it("prevents limited user administrators bypassing privileged account protections", async () => {
+    mockFindById.mockResolvedValue({ id: 22, role: "admin" });
+    actorPermissions = ["users:*"];
+    expect(
+      (await request("/users/22/status", "PUT", { isActive: false })).status,
+    ).toBe(403);
+    expect((await request("/users/22", "DELETE")).status).toBe(403);
+    expect((await request("/users/22/2fa/disable", "POST")).status).toBe(403);
+    expect(mockUpdateById).not.toHaveBeenCalled();
+    expect(mockSoftDelete).not.toHaveBeenCalled();
+    expect(mockPoolQuery).not.toHaveBeenCalled();
+    actorPermissions = ["users:*", "roles:edit"];
+    mockPoolQuery.mockResolvedValue({ rows: [{ id: 1 }] });
+    expect((await request("/users/22/2fa/disable", "POST")).status).toBe(403);
+    expect(mockPoolQuery).not.toHaveBeenCalledWith(
+      expect.stringContaining("DELETE FROM two_factor_secrets"),
+      expect.anything(),
+    );
+    actorPermissions = ["*"];
+    expect((await request("/users/22/2fa/disable", "POST")).status).toBe(200);
+    expect(mockPoolQuery).toHaveBeenCalledWith(
+      "DELETE FROM two_factor_secrets WHERE user_id = $1",
+      [22],
+    );
+  });
+
+  it("grants monthly pass for 30 days instead of one year, rejects string boolean", async () => {
+    mockFindById.mockResolvedValue({
+      id: 22,
+      role: "user",
+      isProUser: false,
+      passType: "free",
+      proExpiry: "2000-01-01",
+    });
+    mockUpdateById.mockResolvedValue({ id: 22, isProUser: true });
+    expect(
+      (await request("/users/22/pro-pass", "PUT", { isProUser: "false" }))
+        .status,
+    ).toBe(400);
+    expect(mockUpdateById).not.toHaveBeenCalled();
+    const started = Date.now();
+    expect(
+      (
+        await request("/users/22/pro-pass", "PUT", {
+          isProUser: true,
+          passType: "pro_monthly",
+        })
+      ).status,
+    ).toBe(200);
+    const update = mockUpdateById.mock.calls[0][2];
+    expect(update.pass_type).toBe("pro_monthly");
+    expect(Date.parse(update.pro_expiry)).toBeGreaterThanOrEqual(
+      started + 30 * 86400000,
+    );
+    expect(Date.parse(update.pro_expiry)).toBeLessThanOrEqual(
+      Date.now() + 30 * 86400000,
     );
   });
 

@@ -1,166 +1,123 @@
-import crypto from "crypto";
-import dotenv from "dotenv";
-import fs from "fs";
-import path from "path";
-import pg from "pg";
-import { fileURLToPath } from "url";
+// Historical CLI name retained; deliberately read-only. Never rotate roles,
+// infer a pooler username from an owner URL, print secrets, or edit env files.
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
-// Load env
-const backendEnvPath = path.join(__dirname, "../apps/backend/.env");
-const rootEnvPath = path.join(__dirname, "../.env");
-
-if (fs.existsSync(backendEnvPath)) {
-  dotenv.config({ path: backendEnvPath });
-} else if (fs.existsSync(rootEnvPath)) {
-  dotenv.config({ path: rootEnvPath });
-} else {
-  dotenv.config();
-}
-
-const ownerUrl = process.env.DATABASE_URL;
-if (!ownerUrl) {
-  console.error("❌ Error: DATABASE_URL is not set in environment.");
-  process.exit(1);
-}
-
-// Parse command line args
-const args = process.argv.slice(2);
-let passwordArg = null;
-let writeEnvFile = false;
-
-for (let i = 0; i < args.length; i++) {
-  if (args[i] === "--password" && args[i + 1]) {
-    passwordArg = args[i + 1];
-    i++;
-  } else if (args[i] === "--write-env") {
-    writeEnvFile = true;
-  }
-}
-
-const appPassword = passwordArg || crypto.randomBytes(24).toString("base64url");
-
-function buildAppUrl(rawOwnerUrl, user, pass) {
-  const parsed = new URL(rawOwnerUrl);
-  parsed.username = user;
-  parsed.password = pass;
-  return parsed.toString();
-}
-
-const appUrl = buildAppUrl(ownerUrl, "trstprep_app", appPassword);
-
-const sslConfig =
-  process.env.NODE_ENV === "production"
-    ? { rejectUnauthorized: true }
-    : { rejectUnauthorized: false };
-
-async function activate() {
-  console.log("=========================================");
-  console.log("🔒 TRSTPREP RLS ACTIVATION RUNBOOK (SEC-01)");
-  console.log("=========================================");
-
-  const ownerPool = new pg.Pool({ connectionString: ownerUrl, ssl: sslConfig });
-
+function safeConnection(raw, label) {
+  let url;
   try {
-    console.log("1. Connecting as database owner (DATABASE_URL)...");
-    const checkRole = await ownerPool.query(
-      "SELECT rolname, rolcanlogin, rolbypassrls FROM pg_roles WHERE rolname = 'trstprep_app'",
-    );
-
-    if (checkRole.rows.length === 0) {
-      console.error(
-        "❌ Role 'trstprep_app' does not exist! Migration 147 must be run first.",
-      );
-      process.exit(1);
-    }
-
-    console.log("   Found role:", checkRole.rows[0]);
-    console.log("2. Setting LOGIN and password for trstprep_app...");
-
-    // Escape single quotes in password for SQL statement
-    const escapedPassword = appPassword.replace(/'/g, "''");
-    await ownerPool.query(
-      `ALTER ROLE trstprep_app WITH LOGIN PASSWORD '${escapedPassword}'`,
-    );
-    console.log("✅ Successfully executed: ALTER ROLE trstprep_app WITH LOGIN");
-  } finally {
-    await ownerPool.end();
+    url = new URL(raw);
+  } catch {
+    throw new Error(`${label} must be supplied explicitly as a PostgreSQL URL`);
   }
+  if (
+    !["postgres:", "postgresql:"].includes(url.protocol) ||
+    !url.hostname ||
+    url.hash
+  ) {
+    throw new Error(`${label} is not a valid PostgreSQL URL`);
+  }
+  if (
+    [...url.searchParams.keys()].some(
+      (key) => !["sslmode", "application_name"].includes(key),
+    )
+  ) {
+    throw new Error(`${label} contains unsupported connection options`);
+  }
+  const local = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+  const mode = url.searchParams.get("sslmode");
+  if (!local && mode && !["require", "verify-ca", "verify-full"].includes(mode))
+    throw new Error(`${label} requests unsafe TLS`);
+  // pg connection URI sslmode can replace the SSL object; remove it and
+  // enforce TLS certificate validation for every non-loopback connection.
+  url.searchParams.delete("sslmode");
+  return {
+    connectionString: url.toString(),
+    ssl:
+      local && mode === "disable"
+        ? false
+        : {
+            rejectUnauthorized: true,
+            ...(process.env.PG_SSL_CA ? { ca: process.env.PG_SSL_CA } : {}),
+          },
+    connectionTimeoutMillis: 5000,
+    statement_timeout: 5000,
+  };
+}
 
+async function verifyRole(raw, label) {
+  const connection = safeConnection(raw, label);
+  const { default: pg } = await import("pg");
+  const client = new pg.Client(connection);
+  try {
+    await client.connect();
+    await client.query("BEGIN READ ONLY");
+    const { rows } = await client.query(`
+      SELECT current_user = 'trstprep_app' AND session_user = 'trstprep_app'
+        AND NOT rolbypassrls AND NOT rolsuper AND rolcanlogin
+        AND NOT EXISTS (
+          SELECT 1 FROM pg_class WHERE relnamespace = 'public'::regnamespace
+            AND relkind IN ('r','p') AND pg_has_role(relowner, 'USAGE')
+        ) AND NOT EXISTS (
+          SELECT 1 FROM pg_roles privileged WHERE privileged.rolname <> current_user
+            AND (privileged.rolsuper OR privileged.rolbypassrls)
+            AND pg_has_role(privileged.oid, 'MEMBER')
+        ) AS restricted,
+        has_table_privilege(current_user,'public.attempts','SELECT')
+          AND has_column_privilege(current_user,'public.attempts','time_spent','UPDATE')
+          AND has_function_privilege(current_user,'public.current_user_id_setting()','EXECUTE')
+          AND has_function_privilege(current_user,'public.doubt_accept_reply(integer,integer)','EXECUTE')
+          AND NOT has_any_column_privilege(current_user,'public.doubt_replies','UPDATE') AS expected_acl
+      FROM pg_roles WHERE rolname=current_user`);
+    if (rows.length !== 1 || !rows[0].restricted || !rows[0].expected_acl) {
+      throw new Error(
+        `${label} failed restricted-role or required grant checks`,
+      );
+    }
+    await client.query("ROLLBACK");
+    console.log(
+      `${label}: restricted login and core ACL verified (read-only).`,
+    );
+  } catch (error) {
+    // PostgreSQL error messages may contain host/user/connection details; do
+    // not echo them or connection strings to operational logs.
+    if (error.code)
+      throw new Error(
+        `${label} verification failed (database error ${/^[A-Z0-9]{5}$/.test(error.code) ? error.code : "connection"})`,
+      );
+    throw new Error(`${label} verification failed`);
+  } finally {
+    await client.end().catch(() => {});
+  }
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  if (args.length === 1 && args[0] === "--help") {
+    console.log(
+      "Read-only role verification. Supply DATABASE_APP_URL and optional DATABASE_APP_READ_URL explicitly via secure environment; no role/secret/config changes.",
+    );
+    return;
+  }
+  if (args.length)
+    throw new Error("No mutation or password arguments accepted; use --help.");
+  if (!process.env.DATABASE_APP_URL)
+    throw new Error(
+      "DATABASE_APP_URL must be explicitly supplied; owner URL is not accepted.",
+    );
+  await verifyRole(process.env.DATABASE_APP_URL, "DATABASE_APP_URL");
+  if (
+    process.env.DATABASE_APP_READ_URL &&
+    process.env.DATABASE_APP_READ_URL !== process.env.DATABASE_APP_URL
+  ) {
+    await verifyRole(
+      process.env.DATABASE_APP_READ_URL,
+      "DATABASE_APP_READ_URL",
+    );
+  }
   console.log(
-    "\n3. Testing connection with trstprep_app (DATABASE_APP_URL)...",
+    "Catalog checks passed. This does not activate a deployment or prove owner/nonowner HTTP workflow isolation.",
   );
-  const appPool = new pg.Pool({ connectionString: appUrl, ssl: sslConfig });
-
-  try {
-    const whoami = await appPool.query(
-      "SELECT current_user, session_user, (SELECT rolbypassrls FROM pg_roles WHERE rolname = current_user) as bypassrls",
-    );
-    console.log("   Connected identity:", whoami.rows[0]);
-
-    if (whoami.rows[0].bypassrls === true) {
-      console.error(
-        "❌ Unexpected: trstprep_app has rolbypassrls=true. RLS cannot be enforced.",
-      );
-      process.exit(1);
-    }
-    console.log(
-      "✅ Confirmed: trstprep_app rolbypassrls = false (RLS enforced)",
-    );
-
-    console.log("4. Verifying DML permissions on core tables...");
-    const tableCheck = await appPool.query(
-      "SELECT count(*) as user_count FROM users",
-    );
-    console.log(
-      `✅ Table read verified (users count: ${tableCheck.rows[0].user_count})`,
-    );
-
-    const attemptCheck = await appPool.query(
-      "SELECT count(*) as attempt_count FROM attempts",
-    );
-    console.log(
-      `✅ Table read verified (attempts count: ${attemptCheck.rows[0].attempt_count})`,
-    );
-
-    console.log("\n=========================================");
-    console.log("🎉 RLS APPLICATION ROLE IS ACTIVE & VERIFIED!");
-    console.log("=========================================");
-    console.log("\nTo enable full RLS enforcement in your runtime backend:");
-    console.log("\nSet the following environment variable:");
-    console.log(`DATABASE_APP_URL="${appUrl}"\n`);
-
-    if (writeEnvFile && fs.existsSync(backendEnvPath)) {
-      let content = fs.readFileSync(backendEnvPath, "utf-8");
-      if (content.includes("DATABASE_APP_URL=")) {
-        content = content.replace(
-          /DATABASE_APP_URL=.*/,
-          `DATABASE_APP_URL="${appUrl}"`,
-        );
-      } else {
-        content += `\n# Staged RLS enforcement role (SEC-01)\nDATABASE_APP_URL="${appUrl}"\n`;
-      }
-      fs.writeFileSync(backendEnvPath, content, "utf-8");
-      console.log(`✅ Updated ${backendEnvPath} with DATABASE_APP_URL`);
-    } else {
-      console.log(
-        "Note: To write directly to apps/backend/.env, pass the flag --write-env",
-      );
-    }
-  } catch (err) {
-    console.error(
-      "❌ Connection test failed with DATABASE_APP_URL:",
-      err.message,
-    );
-    process.exit(1);
-  } finally {
-    await appPool.end();
-  }
 }
-
-activate().catch((err) => {
-  console.error("Fatal error:", err);
-  process.exit(1);
+main().catch((error) => {
+  console.error(error.message);
+  process.exitCode = 1;
 });

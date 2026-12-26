@@ -1,6 +1,10 @@
 import { jest, describe, expect, it, beforeEach } from "@jest/globals";
 const query = jest.fn();
 const serviceQuery = jest.fn();
+const registerPushToken = jest.fn();
+jest.unstable_mockModule("../services/core/notificationService.js", () => ({
+  notificationService: { registerPushToken },
+}));
 jest.unstable_mockModule("../../config/database-replicas.js", () => ({
   getServicePool: () => ({ query: serviceQuery }),
 }));
@@ -35,7 +39,7 @@ async function invoke(method, path, overrides = {}) {
   await handler({ user: { id: 42 }, query: {}, params: {}, body: {}, ...overrides }, res);
   return { status, body };
 }
-beforeEach(() => { query.mockReset(); serviceQuery.mockReset(); });
+beforeEach(() => { query.mockReset(); serviceQuery.mockReset(); registerPushToken.mockReset(); });
 
 describe("notifications route schema compatibility", () => {
   it("mounts the notifications router after switching reads to action_url", () => {
@@ -126,5 +130,21 @@ describe("Owner-bound notification contracts", () => {
     expect(serviceQuery.mock.calls[0][0]).toContain("COALESCE($3, notification_preferences.push_notifications)");
     await expect(updateOwnNotificationPreferences(42, { email_notifications: "false" })).rejects.toThrow("must be a boolean");
     expect(serviceQuery).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Push registration capability", () => {
+  it("returns explicit unavailable instead of acknowledging missing storage", async () => {
+    registerPushToken.mockResolvedValue({ success: false, reason: "push_subscription_storage_unavailable" });
+    const result = await invoke("post", "/push-token", { body: { token: "fixture-token" } });
+    expect(result.status).toBe(503);
+    expect(result.body).toMatchObject({ success: false, code: "PUSH_UNAVAILABLE" });
+    expect(registerPushToken).toHaveBeenCalledWith(42, expect.objectContaining({ token: "fixture-token" }));
+  });
+  it("distinguishes saved token from actual transport availability", async () => {
+    registerPushToken.mockResolvedValue({ success: true, subscription: { id: 7 }, deliveryAvailable: false });
+    const result = await invoke("post", "/push-token", { body: { token: "fixture-token" } });
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({ success: true, data: { id: 7 }, deliveryAvailable: false });
   });
 });

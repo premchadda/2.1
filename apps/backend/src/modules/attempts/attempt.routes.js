@@ -195,7 +195,7 @@ const sanitizeRemainingTime = (clientValue, attempt) => {
   if (!Number.isFinite(parsed)) return null;
   const durationSeconds = (Number(attempt.duration) || 60) * 60;
   const clamped = Math.min(Math.max(parsed, 0), durationSeconds);
-  const stored = attempt.remainingTimeSeconds;
+  const stored = attempt.remaining_time_seconds ?? attempt.remainingTimeSeconds;
   if (
     stored !== null &&
     stored !== undefined &&
@@ -830,35 +830,14 @@ router.post("/save-progress", protect, async (req, res) => {
       });
     }
 
-    // Calculate total time spent (never advance while paused)
-    const isPaused = saveStatus === ATTEMPT_STATUS.PAUSED;
-    const previousTimeSpent = Number(
-      attempt.totalTimeSpent ?? attempt.total_time_spent ?? 0,
-    );
-    const timeSinceLastActivity =
-      !isPaused && attempt.lastActivityAt
-        ? Math.max(
-            0,
-            Math.floor((new Date() - new Date(attempt.lastActivityAt)) / 1000),
-          )
-        : 0;
-
-    // Update attempt
+    // Resolve client question identifiers before acquiring the row lock.
     const normalizedAnswers = await normalizeAttemptAnswers(answers);
     const normalizedQuestionTimers =
       await normalizeQuestionTimers(questionTimers);
 
-    const updateData = {
-      answers: JSON.stringify(normalizedAnswers),
-      remainingTimeSeconds: safeRemainingTime,
-      totalTimeSpent: previousTimeSpent + timeSinceLastActivity,
-      markedForReview: JSON.stringify(markedForReview || []),
-      lastActivityAt: new Date().toISOString(),
-    };
-
     const updated = await dbHelpers.withTransaction(async (client) => {
       const { rows } = await client.query(
-        "SELECT id, user_id, metadata, status, is_completed FROM attempts WHERE id = $1 FOR UPDATE",
+        "SELECT id, user_id, metadata, status, is_completed, duration, remaining_time_seconds, total_time_spent, last_activity_at FROM attempts WHERE id = $1 FOR UPDATE",
         [internalAttemptId],
       );
       const locked = rows[0];
@@ -887,6 +866,31 @@ router.post("/save-progress", protect, async (req, res) => {
           { statusCode: 409, code: "ATTEMPT_CLOSED" },
         );
       }
+      // A concurrent save or pause may have changed the timer after the
+      // initial read. Validate and account for elapsed time from this locked
+      // row, never from a stale snapshot.
+      const lockedRemaining = sanitizeRemainingTime(remainingTime, locked);
+      if (lockedRemaining === null) {
+        throw Object.assign(new Error("Invalid remaining time value"), {
+          statusCode: 400,
+        });
+      }
+      const now = new Date();
+      const activityMs = new Date(locked.last_activity_at ?? 0).getTime();
+      const elapsed =
+        normalizeStatus(locked.status) !== ATTEMPT_STATUS.PAUSED &&
+        locked.last_activity_at && Number.isFinite(activityMs)
+          ? Math.max(0, Math.floor((now.getTime() - activityMs) / 1000))
+          : 0;
+      const updateData = {
+        answers: JSON.stringify(normalizedAnswers),
+        ...(lockedRemaining !== undefined
+          ? { remainingTimeSeconds: lockedRemaining }
+          : {}),
+        totalTimeSpent: Number(locked.total_time_spent ?? 0) + elapsed,
+        markedForReview: JSON.stringify(markedForReview || []),
+        lastActivityAt: now.toISOString(),
+      };
       const updated = await dbHelpers.updateById(
         "attempts",
         internalAttemptId,

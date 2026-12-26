@@ -128,14 +128,12 @@ describe("NotificationService", () => {
       );
     });
 
-    it("generates push notification payload for active user", async () => {
+    it("does not falsely acknowledge an unconfigured push transport", async () => {
       const res = await notificationService.sendPushNotification(
         { id: 42 },
         { title: "Live Contest", message: "Starts in 10 mins" },
       );
-      expect(res.success).toBe(true);
-      expect(res.channel).toBe("push");
-      expect(res.payload.userId).toBe(42);
+      expect(res).toEqual({ success: false, skipped: true, channel: "push", reason: "push_transport_unconfigured" });
     });
   });
 
@@ -180,7 +178,7 @@ describe("NotificationService", () => {
 
       expect(res.inApp).toBeDefined();
       expect(res.email.success).toBe(true);
-      expect(res.push.success).toBe(true);
+      expect(res.push).toMatchObject({ success: false, reason: "push_transport_unconfigured" });
     });
 
     it("respects persisted external channel opt-outs while preserving in-app delivery", async () => {
@@ -291,7 +289,7 @@ describe("NotificationService", () => {
       let failedSecondPage = false;
       let injectFailure = true;
       mockServiceQuery.mockImplementation(async (sql, params) => {
-        if (sql.includes("SELECT COALESCE(site_config")) {
+        if (sql.includes("SELECT site_config")) {
           return { rows: [{ policy: { notificationFrequency: "daily" } }] };
         }
         expect(sql).toContain("u.is_active = true");
@@ -303,6 +301,7 @@ describe("NotificationService", () => {
         expect(sql).toContain("ON CONFLICT (id) DO NOTHING");
         expect(sql).toContain("FROM marked");
         expect(sql).toContain("INSERT INTO notifications");
+        expect(sql).toContain("'test_reminder', 'in_app'");
         const [cursor, pageSize, hours, slot, sendEmail, days] = params;
         expect(pageSize).toBe(200);
         expect(hours).toBe(24);

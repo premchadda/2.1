@@ -70,6 +70,29 @@ describe("Security Re-Audit Regression Suite", () => {
       expect(next).toHaveBeenCalledTimes(1);
     });
 
+    test("2FA disable is an edit operation, not a users:create grant", () => {
+      for (const [permission, allowed] of [
+        ["users:create", false],
+        ["users:edit", true],
+      ]) {
+        const req = {
+          path: "/users/22/2fa/disable",
+          method: "POST",
+          user: {
+            id: 42,
+            role: "admin",
+            isAdmin: true,
+            permissions: [permission],
+          },
+        };
+        const res = createMockRes();
+        const next = jest.fn();
+        requireAdminPermission(req, res, next);
+        expect(next.mock.calls.length).toBe(allowed ? 1 : 0);
+        if (!allowed) expect(res.body.requiredPermission).toBe("users:edit");
+      }
+    });
+
     function getPutRoleHandler() {
       const layer = adminRolesRouter.stack.find(
         (l) => l.route?.path === "/roles/:id" && l.route?.methods?.put,

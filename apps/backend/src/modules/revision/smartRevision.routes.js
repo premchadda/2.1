@@ -1,8 +1,8 @@
 import express from "express";
+import { EntitlementService } from "../../services/EntitlementService.js";
 import { protect } from "../../middleware/auth.middleware.js";
 import smartRevisionService from "./smartRevision.service.js";
 import {
-  responseCache,
   invalidateResponseCache,
 } from "../../middleware/responseCache.middleware.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
@@ -22,6 +22,7 @@ router.post("/generate-plan", protect, async (req, res) => {
       req.user.id,
       {
         days: parseInt(days) || 14,
+        isPro: EntitlementService.isPro(req.user),
       },
     );
     invalidateSmartRevisionCache();
@@ -46,6 +47,7 @@ router.post("/add", protect, async (req, res) => {
       req.user.id,
       questionId,
       priority || "medium",
+      EntitlementService.isPro(req.user),
     );
     invalidateSmartRevisionCache();
     res.json({ success: true, data: result });
@@ -59,10 +61,10 @@ router.post("/add", protect, async (req, res) => {
 router.get(
   "/due",
   protect,
-  responseCache("smart-revision-due", 60),
   async (req, res) => {
     try {
-      const questions = await smartRevisionService.getDueRevisions(req.user.id);
+      res.set("Cache-Control", "private, no-store");
+      const questions = await smartRevisionService.getDueRevisions(req.user.id, EntitlementService.isPro(req.user));
       res.json({ success: true, data: questions });
     } catch (error) {
       res
@@ -97,7 +99,7 @@ router.post("/complete", protect, async (req, res) => {
 
 router.get("/wrong-questions", protect, async (req, res) => {
   try {
-    const questions = await smartRevisionService.getWrongQuestions(req.user.id);
+    const questions = await smartRevisionService.getWrongQuestions(req.user.id, EntitlementService.isPro(req.user));
     res.json({ success: true, data: questions });
   } catch (error) {
     res
@@ -115,6 +117,7 @@ router.get("/mistakes/practice-session", protect, async (req, res) => {
         testId,
         subjectId,
         limit: parseInt(limit, 10) || 25,
+        isPro: EntitlementService.isPro(req.user),
       },
     );
     res.json({ success: true, data: questions, total: questions.length });

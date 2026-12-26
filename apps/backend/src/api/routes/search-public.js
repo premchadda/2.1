@@ -6,7 +6,7 @@ import {
 import { responseCache } from "../../middleware/responseCache.middleware.js";
 import { optionalAuth } from "../../middleware/auth.middleware.js";
 import { EntitlementService } from "../../services/EntitlementService.js";
-import { toPublicTestDTO } from "../../modules/tests/test.routes.js";
+import { toPublicTestDTO } from "../../modules/tests/test.helpers.js";
 import logger from "../../infrastructure/logger/logger.js";
 
 const router = express.Router();
@@ -27,16 +27,22 @@ router.get(
       const { q, type, limit = 20, page = 1 } = req.query;
       const searchType = type || "all";
 
-      if (!q || q.trim().length < 2) {
+      if (typeof q !== "string" || q.trim().length < 2 || q.trim().length > 256) {
         return res.status(400).json({
           success: false,
-          message: "Search query must be at least 2 characters",
+          message: "Search query must be 2–256 characters",
         });
       }
 
       const searchTerm = q.toLowerCase().trim();
-      const parsedLimit = Math.min(50, Math.max(1, parseInt(limit, 10) || 20));
-      const offset = (Math.max(1, parseInt(page, 10) || 1) - 1) * parsedLimit;
+      if (typeof searchType !== "string" || !["all", "tests", "series", "exams", "study"].includes(searchType))
+        return res.status(400).json({ success: false, message: "Invalid search type" });
+      const integer = (value, fallback, max) => {
+        const n = typeof value === "string" || typeof value === "number" ? Number(value) : NaN;
+        return Number.isSafeInteger(n) && n > 0 ? Math.min(max, n) : fallback;
+      };
+      const parsedLimit = integer(limit, 20, 50);
+      const offset = (integer(page, 1, 100000) - 1) * parsedLimit;
       const searchPattern = `%${searchTerm}%`;
 
       const results = {
@@ -79,9 +85,11 @@ router.get(
         try {
           const seriesRes = await pool.query(
             `
-          SELECT id, slug, title, category, description, image, thumbnail, icon, total_tests, free_tests, active_users, users_count, rating, tags, test_types, is_pro, price, difficulty, is_active, is_pinned
+          SELECT id, slug, title, category, description, image, thumbnail, icon, total_tests, free_tests, active_users, users_count, rating, tags, test_types, is_pro, price, difficulty, is_active, is_pinned, public_id, public_id_uuid
           FROM test_series 
-          WHERE is_active = true 
+          WHERE is_active = true
+          AND COALESCE(is_deleted, false) = false
+          AND COALESCE(_orphaned, false) = false
           AND (title ILIKE $1 OR description ILIKE $1)
           ORDER BY id DESC
           LIMIT $2 OFFSET $3

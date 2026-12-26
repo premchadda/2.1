@@ -153,7 +153,7 @@ jobs:
       - name: Check REPO_BRAIN freshness (staleness guard)
         run: node scripts/sync-repo-brain.mjs --check
       - name: Verify CI resource and scheduling contracts
-        run: node --test scripts/tests/ci-resource.test.mjs
+        run: node --test scripts/tests/ci-resource.test.mjs scripts/tests/preview-isolation.test.mjs
 
   # H28: Static Application Security Testing (SAST) with CodeQL
   sast-codeql:
