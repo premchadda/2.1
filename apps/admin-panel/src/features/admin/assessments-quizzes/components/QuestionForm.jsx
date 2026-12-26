@@ -1,6 +1,6 @@
 import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import SubtopicSelect from "./SubtopicSelect";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { toast } from "react-hot-toast";
 import {
@@ -70,6 +70,12 @@ export default function QuestionForm({
 }) {
   const [activeTab, setActiveTab] = useState("content");
   const [imageError, setImageError] = useState("");
+  const submitRef = useRef(false);
+  const [submitting, setSubmitting] = useState(false);
+  const pending = saving || submitting;
+  const close = (event) => {
+    if (!pending && !submitRef.current) onClose(event);
+  };
 
   useEffect(() => {
     if (isOpen) {
@@ -86,9 +92,9 @@ export default function QuestionForm({
     { id: "metadata", label: "Metadata", icon: Settings },
   ];
 
-  const handleSubmit = (event, status) => {
+  const handleSubmit = async (event, status) => {
     event.preventDefault();
-    if (saving) return;
+    if (pending || submitRef.current) return;
 
     const issue = validateQuestion(formData);
     if (issue) {
@@ -106,7 +112,20 @@ export default function QuestionForm({
               .filter(Boolean),
           }
         : formData;
-    onSubmit(question, status ?? (practice ? "active" : undefined));
+    submitRef.current = true;
+    try {
+      const result = onSubmit(
+        question,
+        status ?? (practice ? "active" : undefined),
+      );
+      if (result?.then) {
+        setSubmitting(true);
+        await result;
+      }
+    } finally {
+      submitRef.current = false;
+      setSubmitting(false);
+    }
   };
 
   const rawSubjectVal = String(
@@ -191,9 +210,9 @@ export default function QuestionForm({
   const modalContent = (
     <DialogSurface
       labelledBy="question-form-title"
-      onDismiss={onClose}
-      dismissDisabled={saving}
-      aria-busy={saving}
+      onDismiss={close}
+      dismissDisabled={pending}
+      aria-busy={pending}
       closeOnBackdrop
       className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-[9970] p-2 sm:p-4"
     >
@@ -220,9 +239,9 @@ export default function QuestionForm({
             </div>
           </div>
           <button
-            disabled={saving}
+            disabled={pending}
             onClick={(event) => {
-              if (!saving) onClose(event);
+              close(event);
             }}
             className="p-2 hover:bg-gray-100 rounded-lg transition-colors"
             aria-label="Close"
@@ -262,7 +281,10 @@ export default function QuestionForm({
 
         {/* Form Content */}
         <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto">
-          <div className="p-4 sm:p-6">
+          <fieldset
+            disabled={pending}
+            className="m-0 min-w-0 border-0 p-4 sm:p-6"
+          >
             {/* Content Tab */}
             {activeTab === "content" && (
               <div className="space-y-6">
@@ -986,7 +1008,7 @@ export default function QuestionForm({
                 </div>
               </div>
             )}
-          </div>
+          </fieldset>
         </form>
 
         {saveIssues.length > 0 && (
@@ -1005,9 +1027,9 @@ export default function QuestionForm({
           <button
             type="button"
             onClick={(event) => {
-              if (!saving) onClose(event);
+              close(event);
             }}
-            disabled={saving}
+            disabled={pending}
             className="px-4 py-2 border border-gray-300 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg hover:bg-gray-50 transition-colors disabled:opacity-50"
           >
             Cancel
@@ -1015,7 +1037,7 @@ export default function QuestionForm({
           {practice && (
             <button
               type="button"
-              disabled={saving}
+              disabled={pending}
               onClick={(event) => handleSubmit(event, "draft")}
               className="px-4 py-2 border border-gray-300 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 rounded-lg hover:bg-gray-50 disabled:opacity-50"
             >
@@ -1025,10 +1047,10 @@ export default function QuestionForm({
           <button
             type="button"
             onClick={(event) => handleSubmit(event)}
-            disabled={saving}
+            disabled={pending}
             className="flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            {saving ? (
+            {pending ? (
               <>
                 <div className="animate-spin rounded-full h-4 w-4 border-2 border-white border-t-transparent" />
                 Saving...

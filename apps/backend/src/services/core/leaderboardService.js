@@ -1,8 +1,10 @@
 import { pool } from "../../infrastructure/database/postgres-helpers.js";
+import { getServicePool } from "../../../config/database-replicas.js";
 import { idsMatch, safeNumber } from "./common.js";
 import logger from "../../infrastructure/logger/logger.js";
+import { getLeaderboardDateWindow } from "./leaderboardDateWindow.js";
 
-const getCompletedAttempts = async (filter = {}) => {
+const getCompletedAttempts = async (filter = {}, runner = pool, strict = false) => {
   // Build a targeted WHERE clause with parameterized bindings (SQLi-safe via $ placeholders).
   // `filter` accepts: { testId, seriesId, startDate, endDate }
   // Terminal non-completed statuses (cleaner/expiry/proctor revoke) must never
@@ -11,6 +13,7 @@ const getCompletedAttempts = async (filter = {}) => {
   // excluded from every ranking read and recalculation.
   const conditions = [
     "LOWER(COALESCE(a.status, '')) NOT IN ('abandoned', 'expired', 'revoked')",
+    "a.is_active IS NOT FALSE AND a.is_deleted IS NOT TRUE",
     "EXISTS (SELECT 1 FROM users u WHERE u.id=a.user_id AND u.is_active=true AND COALESCE(u.is_deleted,false)=false AND u.deleted_at IS NULL AND COALESCE(to_jsonb(u)->'privacy'->>'showOnLeaderboard','true') <> 'false')",
   ];
   const params = [];
@@ -29,13 +32,20 @@ const getCompletedAttempts = async (filter = {}) => {
     conditions.push(`t.series_id = $${paramIdx++}`);
     params.push(filter.seriesId);
   }
-  if (filter.startDate) {
-    conditions.push(`a.submitted_at >= $${paramIdx++}`);
-    params.push(filter.startDate);
+  // Bind actual timestamp strings, not epoch-millisecond numbers to a
+  // timestamptz column. Recalculation historically accepted legacy completed
+  // rows without a submit date via updated_at/created_at; preserve that fallback
+  // solely for those recalculation paths, not live ranking reads.
+  const submitted = filter.includeLegacyTimestamps
+    ? "COALESCE(a.submitted_at, a.updated_at, a.created_at)"
+    : "a.submitted_at";
+  if (filter.startDate != null) {
+    conditions.push(`${submitted} >= $${paramIdx++}`);
+    params.push(new Date(filter.startDate).toISOString());
   }
-  if (filter.endDate) {
-    conditions.push(`a.submitted_at <= $${paramIdx++}`);
-    params.push(filter.endDate);
+  if (filter.endExclusive != null) {
+    conditions.push(`${submitted} < $${paramIdx++}`);
+    params.push(new Date(filter.endExclusive).toISOString());
   }
 
   const whereClause =
@@ -60,7 +70,7 @@ const getCompletedAttempts = async (filter = {}) => {
   `;
 
   try {
-    const { rows } = await pool.query(query, params);
+    const { rows } = await runner.query(query, params);
     return rows.map((row) => ({
       ...row,
       userId: row.user_id,
@@ -75,6 +85,7 @@ const getCompletedAttempts = async (filter = {}) => {
     }));
   } catch (error) {
     logger.error("[getCompletedAttempts] Database error:", error.message);
+    if (strict) throw error; // background refresh must retry, not overwrite with empty state
     return [];
   }
 };
@@ -153,26 +164,6 @@ const getLocalDateParts = (date) => {
   };
 };
 
-const getLocalDayRange = (date = new Date()) => {
-  const { year, month, day } = getLocalDateParts(date);
-  return {
-    start: new Date(year, month, day, 0, 0, 0, 0).getTime(),
-    end: new Date(year, month, day, 23, 59, 59, 999).getTime(),
-  };
-};
-
-const getLocalWeekRange = (date = new Date()) => {
-  const reference = new Date(date);
-  const dayOfWeek = reference.getDay();
-  const monday = new Date(reference);
-  monday.setDate(reference.getDate() - ((dayOfWeek + 6) % 7));
-  monday.setHours(0, 0, 0, 0);
-  const sunday = new Date(monday);
-  sunday.setDate(monday.getDate() + 6);
-  sunday.setHours(23, 59, 59, 999);
-  return { start: monday.getTime(), end: sunday.getTime(), monday };
-};
-
 const aggregateAttemptsByUser = (attempts) => {
   const aggregateByUser = new Map();
   attempts.forEach((attempt) => {
@@ -229,24 +220,28 @@ const buildAttemptLeaderboard = ({
         : ranked;
 
   const total = sorted.length;
-  const rankedForDisplay = sorted.map((entry, index) => {
-    const rank = index + 1;
-    const percentile = total > 1 ? ((total - rank) / (total - 1)) * 100 : 100;
-    return {
-      ...entry,
-      rank,
-      percentile: Number(percentile.toFixed(2)),
-    };
-  });
   const offset = (page - 1) * limit;
+  const displayPage = sorted.slice(offset, offset + limit);
+  // Default score order already contains the exact rank+percentile. Other
+  // sort modes historically re-rank by displayed index; do that only for
+  // the requested page, retaining ranks, ties, and rounding unchanged.
+  const entries =
+    sorted === ranked
+      ? displayPage
+      : displayPage.map((entry, index) => {
+          const rank = Math.trunc(offset) + index + 1;
+          const percentile =
+            total > 1 ? ((total - rank) / (total - 1)) * 100 : 100;
+          return { ...entry, rank, percentile: Number(percentile.toFixed(2)) };
+        });
   return {
     type,
     scopeKey,
     batchDate,
     page,
     limit,
-    entries: rankedForDisplay.slice(offset, offset + limit),
-    total: rankedForDisplay.length,
+    entries,
+    total,
   };
 };
 
@@ -300,73 +295,91 @@ const withUserNames = async (leaderboard) => {
   };
 };
 
+// Recalculation necessarily reads cross-learner scores and writes a public
+// projection. Keep the trusted pool confined to these fixed, scope-limited
+// materializations; request-time reads retain their existing runtime identity.
+async function withLeaderboardProjection(scopeKey, task) {
+  const runner = await getServicePool().connect();
+  try {
+    await runner.query("BEGIN");
+    // Two queued submissions for the same scope must not race an older
+    // snapshot over a newer one. Locks are scoped to the projection key.
+    await runner.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+      `leaderboard-projection:${scopeKey}`,
+    ]);
+    const result = await task(runner);
+    await runner.query("COMMIT");
+    return result;
+  } catch (err) {
+    await runner.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    runner.release();
+  }
+}
+
+const entryArrays = (entries) => [
+  entries.map(e => Number(e.userId)),
+  entries.map(e => e.score),
+  entries.map(e => e.accuracy),
+  entries.map(e => e.timeSpentSeconds),
+  entries.map(e => e.rank),
+  entries.map(e => e.percentile),
+];
+
 const upsertLeaderboardEntries = async (
   entries,
   { type, scopeKey, batchDate, testId = null },
+  runner,
 ) => {
-  for (const entry of entries) {
-    await pool.query(
-      `
-      INSERT INTO leaderboard_entries
-        (leaderboard_type, scope_key, user_id, test_id, score, accuracy, time_spent_seconds, rank, percentile, batch_date, metadata, created_at, updated_at)
-      VALUES
-        ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, '{}'::jsonb, NOW(), NOW())
-      ON CONFLICT (leaderboard_type, scope_key, user_id, batch_date)
-      DO UPDATE SET
-        test_id = EXCLUDED.test_id,
-        score = EXCLUDED.score,
-        accuracy = EXCLUDED.accuracy,
-        time_spent_seconds = EXCLUDED.time_spent_seconds,
-        rank = EXCLUDED.rank,
-        percentile = EXCLUDED.percentile,
-        updated_at = NOW()
-      `,
-      [
-        type,
-        scopeKey,
-        entry.userId,
-        testId,
-        entry.score,
-        entry.accuracy,
-        entry.timeSpentSeconds,
-        entry.rank,
-        entry.percentile,
-        batchDate,
-      ],
-    );
-  }
+  const arrays = entryArrays(entries);
+  // Remove only stale materialized rows for this precise scope/batch — e.g.
+  // a former participant who opted out since the previous projection.
+  await runner.query(
+    `DELETE FROM leaderboard_entries WHERE leaderboard_type = $1
+       AND scope_key = $2 AND batch_date = $3 AND user_id IS NOT NULL
+       AND NOT (user_id = ANY($4::int[]))`,
+    [type, scopeKey, batchDate, arrays[0]],
+  );
+  if (!entries.length) return;
+  await runner.query(
+    `INSERT INTO leaderboard_entries
+       (leaderboard_type, scope_key, user_id, test_id, score, accuracy, time_spent_seconds, rank, percentile, batch_date, metadata, created_at, updated_at)
+     SELECT $1, $2, e.user_id, $4, e.score, e.accuracy, e.time_spent_seconds,
+            e.rank, e.percentile, $3, '{}'::jsonb, NOW(), NOW()
+     FROM unnest($5::int[], $6::numeric[], $7::numeric[], $8::int[], $9::int[], $10::numeric[])
+       AS e(user_id, score, accuracy, time_spent_seconds, rank, percentile)
+     ON CONFLICT (leaderboard_type, scope_key, user_id, batch_date)
+     DO UPDATE SET test_id = EXCLUDED.test_id, score = EXCLUDED.score,
+       accuracy = EXCLUDED.accuracy, time_spent_seconds = EXCLUDED.time_spent_seconds,
+       rank = EXCLUDED.rank, percentile = EXCLUDED.percentile, updated_at = NOW()`,
+    [type, scopeKey, batchDate, testId, ...arrays],
+  );
 };
 
-const syncLegacyLeaderboardTable = async (entries, { testId, batchDate }) => {
+const syncLegacyLeaderboardTable = async (entries, { testId, batchDate }, runner) => {
   if (!testId) return;
-  for (const entry of entries) {
-    await pool.query(
-      `
-      INSERT INTO leaderboards
-        (test_id, user_id, score, accuracy, time_spent_seconds, rank, percentile, batch_date, created_at, updated_at)
-      VALUES
-        ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())
-      ON CONFLICT (test_id, user_id, batch_date)
-      DO UPDATE SET
-        score = EXCLUDED.score,
-        accuracy = EXCLUDED.accuracy,
-        time_spent_seconds = EXCLUDED.time_spent_seconds,
-        rank = EXCLUDED.rank,
-        percentile = EXCLUDED.percentile,
-        updated_at = NOW()
-      `,
-      [
-        testId,
-        entry.userId,
-        entry.score,
-        entry.accuracy,
-        entry.timeSpentSeconds,
-        entry.rank,
-        entry.percentile,
-        batchDate,
-      ],
-    );
-  }
+  const arrays = entryArrays(entries);
+  // Do not touch admin-authored configuration rows (user_id IS NULL).
+  await runner.query(
+    `DELETE FROM leaderboards WHERE test_id = $1 AND batch_date = $2
+       AND user_id IS NOT NULL AND NOT (user_id = ANY($3::int[]))`,
+    [testId, batchDate, arrays[0]],
+  );
+  if (!entries.length) return;
+  await runner.query(
+    `INSERT INTO leaderboards
+       (test_id, user_id, score, accuracy, time_spent_seconds, rank, percentile, batch_date, created_at, updated_at)
+     SELECT $1, e.user_id, e.score, e.accuracy, e.time_spent_seconds,
+            e.rank, e.percentile, $2, NOW(), NOW()
+     FROM unnest($3::int[], $4::numeric[], $5::numeric[], $6::int[], $7::int[], $8::numeric[])
+       AS e(user_id, score, accuracy, time_spent_seconds, rank, percentile)
+     ON CONFLICT (test_id, user_id, batch_date)
+     DO UPDATE SET score = EXCLUDED.score, accuracy = EXCLUDED.accuracy,
+       time_spent_seconds = EXCLUDED.time_spent_seconds, rank = EXCLUDED.rank,
+       percentile = EXCLUDED.percentile, updated_at = NOW()`,
+    [testId, batchDate, ...arrays],
+  );
 };
 
 const toDateString = (date) => {
@@ -378,155 +391,156 @@ export const recalculateTestLeaderboard = async (
   testId,
   batchDate = toDateString(),
 ) => {
-  const completed = await getCompletedAttempts({ testId });
-  const attemptsForTest = completed.filter((attempt) =>
-    idsMatch(attempt.testId, testId),
-  );
-  const bestAttempts = getBestAttemptByUser(attemptsForTest);
-  const rankedEntries = rankEntries(
-    bestAttempts.map((attempt) => ({
-      userId: attempt.userId,
-      score: safeNumber(attempt.score),
-      accuracy: safeNumber(attempt.accuracy),
-      timeSpentSeconds: safeNumber(attempt.timeSpent),
-    })),
-  );
+  const numericTestId = Number(testId);
+  if (!Number.isInteger(numericTestId) || numericTestId <= 0 || numericTestId > 2147483647) {
+    throw new Error("Invalid leaderboard test identifier");
+  }
+  return withLeaderboardProjection(`test:${numericTestId}:${batchDate}`, async runner => {
+    const completed = await getCompletedAttempts({ testId: numericTestId }, runner, true);
+    const attemptsForTest = completed.filter((attempt) =>
+      idsMatch(attempt.testId, numericTestId),
+    );
+    const bestAttempts = getBestAttemptByUser(attemptsForTest);
+    const rankedEntries = rankEntries(
+      bestAttempts.map((attempt) => ({
+        userId: attempt.userId,
+        score: safeNumber(attempt.score),
+        accuracy: safeNumber(attempt.accuracy),
+        timeSpentSeconds: safeNumber(attempt.timeSpent),
+      })),
+    );
 
-  await upsertLeaderboardEntries(rankedEntries, {
-    type: "test",
-    scopeKey: `test:${testId}`,
-    batchDate,
-    testId,
+    await upsertLeaderboardEntries(rankedEntries, {
+      type: "test",
+      scopeKey: `test:${numericTestId}`,
+      batchDate,
+      testId: numericTestId,
+    }, runner);
+    await syncLegacyLeaderboardTable(rankedEntries, { testId: numericTestId, batchDate }, runner);
+
+    return {
+      type: "test",
+      scopeKey: `test:${numericTestId}`,
+      batchDate,
+      totalEntries: rankedEntries.length,
+    };
   });
-  await syncLegacyLeaderboardTable(rankedEntries, { testId, batchDate });
-
-  return {
-    type: "test",
-    scopeKey: `test:${testId}`,
-    batchDate,
-    totalEntries: rankedEntries.length,
-  };
 };
 
 export const recalculateDailyLeaderboard = async (date = new Date()) => {
-  const batchDate = toDateString(date);
-  const start = new Date(`${batchDate}T00:00:00.000Z`).getTime();
-  const end = new Date(`${batchDate}T23:59:59.999Z`).getTime();
+  const { batchDate, start, endExclusive } = getLeaderboardDateWindow(date);
+  return withLeaderboardProjection(`daily:${batchDate}`, async runner => {
+    const completed = await getCompletedAttempts({
+      startDate: start,
+      endExclusive,
+      includeLegacyTimestamps: true,
+    }, runner, true);
+    const dailyAttempts = completed.filter((attempt) => {
+      const submitted = attemptSubmittedAt(attempt);
+      return submitted >= start && submitted < endExclusive;
+    });
 
-  const completed = await getCompletedAttempts();
-  const dailyAttempts = completed.filter((attempt) => {
-    const submitted = new Date(
-      attempt.submittedAt || attempt.updatedAt || attempt.createdAt || 0,
-    ).getTime();
-    return submitted >= start && submitted <= end;
-  });
+    const aggregateByUser = new Map();
+    dailyAttempts.forEach((attempt) => {
+      const userId = String(attempt.userId);
+      const aggregate = aggregateByUser.get(userId) || {
+        userId,
+        score: 0,
+        accuracyTotal: 0,
+        entries: 0,
+        timeSpentSeconds: 0,
+      };
+      aggregate.score += safeNumber(attempt.score);
+      aggregate.accuracyTotal += safeNumber(attempt.accuracy);
+      aggregate.entries += 1;
+      aggregate.timeSpentSeconds += safeNumber(attempt.timeSpent);
+      aggregateByUser.set(userId, aggregate);
+    });
 
-  const aggregateByUser = new Map();
-  dailyAttempts.forEach((attempt) => {
-    const userId = String(attempt.userId);
-    const aggregate = aggregateByUser.get(userId) || {
-      userId,
-      score: 0,
-      accuracyTotal: 0,
-      entries: 0,
-      timeSpentSeconds: 0,
+    const rankedEntries = rankEntries(
+      Array.from(aggregateByUser.values()).map((entry) => ({
+        userId: Number(entry.userId),
+        score: Number(entry.score.toFixed(2)),
+        accuracy:
+          entry.entries > 0
+            ? Number((entry.accuracyTotal / entry.entries).toFixed(2))
+            : 0,
+        timeSpentSeconds: entry.timeSpentSeconds,
+      })),
+    );
+
+    await upsertLeaderboardEntries(rankedEntries, {
+      type: "daily",
+      scopeKey: `daily:${batchDate}`,
+      batchDate,
+    }, runner);
+
+    return {
+      type: "daily",
+      scopeKey: `daily:${batchDate}`,
+      batchDate,
+      totalEntries: rankedEntries.length,
     };
-    aggregate.score += safeNumber(attempt.score);
-    aggregate.accuracyTotal += safeNumber(attempt.accuracy);
-    aggregate.entries += 1;
-    aggregate.timeSpentSeconds += safeNumber(attempt.timeSpent);
-    aggregateByUser.set(userId, aggregate);
   });
-
-  const rankedEntries = rankEntries(
-    Array.from(aggregateByUser.values()).map((entry) => ({
-      userId: Number(entry.userId),
-      score: Number(entry.score.toFixed(2)),
-      accuracy:
-        entry.entries > 0
-          ? Number((entry.accuracyTotal / entry.entries).toFixed(2))
-          : 0,
-      timeSpentSeconds: entry.timeSpentSeconds,
-    })),
-  );
-
-  await upsertLeaderboardEntries(rankedEntries, {
-    type: "daily",
-    scopeKey: `daily:${batchDate}`,
-    batchDate,
-  });
-
-  return {
-    type: "daily",
-    scopeKey: `daily:${batchDate}`,
-    batchDate,
-    totalEntries: rankedEntries.length,
-  };
 };
 
 export const recalculateWeeklyLeaderboard = async (date = new Date()) => {
-  // Compute Monday 00:00:00.000 -> Sunday 23:59:59.999 in IST (UTC+05:30)
-  const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
-  const istNow = new Date(new Date(date).getTime() + IST_OFFSET_MS);
-  const dayOfWeek = istNow.getUTCDay();
-  const mondayIst = new Date(istNow);
-  mondayIst.setUTCDate(istNow.getUTCDate() - ((dayOfWeek + 6) % 7));
-  mondayIst.setUTCHours(0, 0, 0, 0);
-  const monday = new Date(mondayIst.getTime() - IST_OFFSET_MS);
-  const sunday = new Date(monday.getTime() + 7 * 24 * 60 * 60 * 1000 - 1);
+  const { batchDate, scopeDate, start, endExclusive } =
+    getLeaderboardDateWindow(date, true);
+  const scopeKey = `weekly:${scopeDate}`;
+  return withLeaderboardProjection(`${scopeKey}:${batchDate}`, async runner => {
+    const completed = await getCompletedAttempts({
+      startDate: start,
+      endExclusive,
+      includeLegacyTimestamps: true,
+    }, runner, true);
+    const weeklyAttempts = completed.filter((attempt) => {
+      const submitted = attemptSubmittedAt(attempt);
+      return submitted >= start && submitted < endExclusive;
+    });
 
-  const scopeKey = `weekly:${mondayIst.toISOString().slice(0, 10)}`;
-  const batchDate = toDateString(istNow);
-  const completed = await getCompletedAttempts();
+    const aggregateByUser = new Map();
+    weeklyAttempts.forEach((attempt) => {
+      const userId = String(attempt.userId);
+      const aggregate = aggregateByUser.get(userId) || {
+        userId,
+        score: 0,
+        accuracyTotal: 0,
+        entries: 0,
+        timeSpentSeconds: 0,
+      };
+      aggregate.score += safeNumber(attempt.score);
+      aggregate.accuracyTotal += safeNumber(attempt.accuracy);
+      aggregate.entries += 1;
+      aggregate.timeSpentSeconds += safeNumber(attempt.timeSpent);
+      aggregateByUser.set(userId, aggregate);
+    });
 
-  const weeklyAttempts = completed.filter((attempt) => {
-    const submitted = new Date(
-      attempt.submittedAt || attempt.updatedAt || attempt.createdAt || 0,
-    ).getTime();
-    return submitted >= monday.getTime() && submitted <= sunday.getTime();
-  });
+    const rankedEntries = rankEntries(
+      Array.from(aggregateByUser.values()).map((entry) => ({
+        userId: Number(entry.userId),
+        score: Number(entry.score.toFixed(2)),
+        accuracy:
+          entry.entries > 0
+            ? Number((entry.accuracyTotal / entry.entries).toFixed(2))
+            : 0,
+        timeSpentSeconds: entry.timeSpentSeconds,
+      })),
+    );
 
-  const aggregateByUser = new Map();
-  weeklyAttempts.forEach((attempt) => {
-    const userId = String(attempt.userId);
-    const aggregate = aggregateByUser.get(userId) || {
-      userId,
-      score: 0,
-      accuracyTotal: 0,
-      entries: 0,
-      timeSpentSeconds: 0,
+    await upsertLeaderboardEntries(rankedEntries, {
+      type: "weekly",
+      scopeKey,
+      batchDate,
+    }, runner);
+
+    return {
+      type: "weekly",
+      scopeKey,
+      batchDate,
+      totalEntries: rankedEntries.length,
     };
-    aggregate.score += safeNumber(attempt.score);
-    aggregate.accuracyTotal += safeNumber(attempt.accuracy);
-    aggregate.entries += 1;
-    aggregate.timeSpentSeconds += safeNumber(attempt.timeSpent);
-    aggregateByUser.set(userId, aggregate);
   });
-
-  const rankedEntries = rankEntries(
-    Array.from(aggregateByUser.values()).map((entry) => ({
-      userId: Number(entry.userId),
-      score: Number(entry.score.toFixed(2)),
-      accuracy:
-        entry.entries > 0
-          ? Number((entry.accuracyTotal / entry.entries).toFixed(2))
-          : 0,
-      timeSpentSeconds: entry.timeSpentSeconds,
-    })),
-  );
-
-  await upsertLeaderboardEntries(rankedEntries, {
-    type: "weekly",
-    scopeKey,
-    batchDate,
-  });
-
-  return {
-    type: "weekly",
-    scopeKey,
-    batchDate,
-    totalEntries: rankedEntries.length,
-  };
 };
 
 export const recalculateLeaderboards = async ({ testId = null } = {}) => {
@@ -589,28 +603,25 @@ export const getLeaderboard = async ({
   }
 
   if (normalizedType === "daily" || normalizedType === "weekly") {
-    const range =
-      normalizedType === "daily"
-        ? getLocalDayRange(referenceDate)
-        : getLocalWeekRange(referenceDate);
+    const range = getLeaderboardDateWindow(
+      referenceDate,
+      normalizedType === "weekly",
+    );
     const completed = await getCompletedAttempts({
       startDate: range.start,
-      endDate: range.end,
+      endExclusive: range.endExclusive,
     });
     const filtered = completed.filter((attempt) => {
       const submitted = attemptSubmittedAt(attempt);
-      return submitted >= range.start && submitted <= range.end;
+      return submitted >= range.start && submitted < range.endExclusive;
     });
 
     return withUserNames(
       buildAttemptLeaderboard({
         attempts: filtered,
         type: normalizedType,
-        scopeKey:
-          normalizedType === "daily"
-            ? `daily:${batchDate}`
-            : `weekly:${toDateString(range.monday)}`,
-        batchDate,
+        scopeKey: `${normalizedType}:${range.scopeDate}`,
+        batchDate: range.batchDate,
         page: normalizedPage,
         limit: normalizedLimit,
         sortBy,

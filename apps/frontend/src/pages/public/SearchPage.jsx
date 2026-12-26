@@ -10,42 +10,40 @@ import {
 } from "lucide-react";
 import { api } from "../../shared/lib/dataService.js";
 
-const buildResultPath = (categoryKey, item) => {
-  if (item?.path) return item.path;
-  const slugOrId = encodeURIComponent(String(item?.slug || item?.id || ""));
-  if (!slugOrId) return "#";
-  if (categoryKey === "series") return `/test-series/${slugOrId}`;
-  if (categoryKey === "tests") return `/test/${slugOrId}/instructions`;
-  if (categoryKey === "exams") return `/exams/${slugOrId}`;
-  if (categoryKey === "studyMaterials") return `/study-material/${slugOrId}`;
-  return "#";
-};
+import { searchResultPath } from "../../shared/utils/searchResultPath.js";
+
+const EMPTY_RESULTS = { tests: [], series: [], exams: [], studyMaterials: [] };
 
 export default function SearchPage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const query = searchParams.get("q") || "";
+  const query = (searchParams.get("q") || "").trim();
   const [searchQuery, setSearchQuery] = useState(query);
-  const [results, setResults] = useState({
-    tests: [],
-    series: [],
-    exams: [],
-    studyMaterials: [],
-  });
+  const [results, setResults] = useState(EMPTY_RESULTS);
   const [loading, setLoading] = useState(false);
+  const [retry, setRetry] = useState(0);
   const [searchError, setSearchError] = useState(null);
 
   useEffect(() => {
     setSearchQuery(query);
+    if (!query || query.length < 2) {
+      setResults(EMPTY_RESULTS);
+      setLoading(false);
+      setSearchError(
+        query ? "Search query must be at least 2 characters" : null,
+      );
+      return;
+    }
     if (query) {
       const controller = new AbortController();
       performSearch(query, controller.signal);
       return () => controller.abort();
     }
-  }, [query]);
+  }, [query, retry]);
 
   const performSearch = async (q, signal) => {
     if (!q.trim()) return;
     setLoading(true);
+    setResults(EMPTY_RESULTS);
     setSearchError(null);
     try {
       const response = await api.get(`/api/search?q=${encodeURIComponent(q)}`, {
@@ -80,8 +78,11 @@ export default function SearchPage() {
   const handleSearch = (e) => {
     e.preventDefault();
     const trimmed = searchQuery.trim();
-    if (!trimmed) return;
-    setSearchParams({ q: trimmed });
+    if (trimmed === query && searchError && trimmed.length >= 2) {
+      setRetry((prev) => prev + 1);
+    } else {
+      setSearchParams(trimmed ? { q: trimmed } : {});
+    }
   };
 
   const categories = [
@@ -111,7 +112,9 @@ export default function SearchPage() {
     },
   ];
 
-  const hasResults = Object.values(results).some((arr) => arr.length > 0);
+  const hasResults = Object.entries(results).some(([category, rows]) =>
+    rows.some((item) => searchResultPath(category, item)),
+  );
 
   return (
     <div className="min-h-screen bg-gray-50 py-8">
@@ -119,9 +122,9 @@ export default function SearchPage() {
         {/* Breadcrumb */}
         <div className="flex items-center gap-2 text-sm text-gray-500 mb-4">
           <User className="w-4 h-4" />
-          <a href="/" className="hover:text-indigo-600">
+          <Link to="/" className="hover:text-indigo-600">
             Home
-          </a>
+          </Link>
           <ArrowRight className="w-3 h-3" />
           <span className="text-gray-900 font-medium">Search</span>
         </div>
@@ -132,9 +135,9 @@ export default function SearchPage() {
             <div className="relative flex-1 min-w-0">
               <Search className="w-4 h-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400" />
               <input
-                aria-label="Search tests, study materials, videos"
+                aria-label="Search tests, exams, study materials"
                 type="text"
-                placeholder="Search tests, study materials, videos..."
+                placeholder="Search tests, exams, study materials..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && handleSearch(e)}
@@ -142,7 +145,11 @@ export default function SearchPage() {
               />
               {searchQuery && (
                 <button
-                  onClick={() => setSearchQuery("")}
+                  aria-label="Clear search"
+                  onClick={() => {
+                    setSearchQuery("");
+                    setSearchParams({});
+                  }}
                   className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 p-0.5 focus:outline-none focus:ring-2 focus:ring-indigo-500 rounded"
                 >
                   <span className="text-xs">✕</span>
@@ -249,7 +256,9 @@ export default function SearchPage() {
             )}
 
             {categories.map((cat) => {
-              const items = results[cat.key] || [];
+              const items = (results[cat.key] || []).filter((item) =>
+                searchResultPath(cat.key, item),
+              );
               if (items.length === 0) return null;
 
               return (
@@ -265,7 +274,7 @@ export default function SearchPage() {
                     {items.map((item, idx) => (
                       <Link
                         key={item.id || item.slug || idx}
-                        to={buildResultPath(cat.key, item)}
+                        to={searchResultPath(cat.key, item) || "/search"}
                         className="block bg-white p-4 rounded-lg shadow-sm hover:shadow-md transition-shadow border border-gray-100"
                       >
                         <div className="flex items-center justify-between">
@@ -299,24 +308,24 @@ export default function SearchPage() {
                   Try different keywords or browse our categories
                 </p>
                 <div className="mt-6 flex justify-center gap-4">
-                  <a
-                    href="/test-series"
+                  <Link
+                    to="/test-series"
                     className="px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700"
                   >
                     Test Series
-                  </a>
-                  <a
-                    href="/study"
+                  </Link>
+                  <Link
+                    to="/study"
                     className="px-4 py-2 border border-gray-300 rounded-lg hover:bg-gray-50"
                   >
                     Study Materials
-                  </a>
-                  <a
-                    href="/videos"
+                  </Link>
+                  <Link
+                    to="/videos"
                     className="px-4 py-2 border border-gray-300 rounded-lg hover:bg-gray-50"
                   >
                     Videos
-                  </a>
+                  </Link>
                 </div>
               </div>
             )}

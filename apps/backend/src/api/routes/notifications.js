@@ -8,7 +8,13 @@ import {
   dbHelpers,
   pool,
 } from "../../infrastructure/database/postgres-helpers.js";
-import { idsMatch } from "../../services/core/common.js";
+import {
+  normalizeNotificationType,
+  isResultNotification,
+  isReminderNotification,
+} from "../../services/core/notificationTypes.js";
+import { isTransientDbError } from "../../shared/utils/db-errors.js";
+import { updateOwnNotificationPreferences } from "../../services/core/notificationPreferences.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import logger from "../../infrastructure/logger/logger.js";
 
@@ -17,72 +23,65 @@ const router = express.Router();
 // @route   GET /api/notifications
 // @desc    Get notifications for logged in user
 // @access  Private
+const ACTIVE = "is_active = true AND NOT COALESCE(is_deleted, false)";
+const numericId = (value) => {
+  if (!/^\d+$/.test(String(value))) return null;
+  const number = Number(value);
+  return Number.isInteger(number) && number > 0 && number <= 2147483647 ? number : null;
+};
+const notificationId = (value) => {
+  const id = numericId(value);
+  return id != null ? [id, null] :
+    /^nfy_[0-9a-f-]{36}$/i.test(String(value)) ? [null, String(value)] : null;
+};
+const safeMetadata = (value) => {
+  try {
+    const parsed = typeof value === "string" ? JSON.parse(value) : value;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+};
+const routeFailure = (res, error) => res.status(isTransientDbError(error) ? 503 : 500).json({
+  success: false, message: sanitizeErrorMessage(error),
+});
+
 router.get("/", protect, async (req, res) => {
   try {
-    const { limit = 20, page = 1, unreadOnly = false } = req.query;
-    const offset = (parseInt(page) - 1) * parseInt(limit);
-
-    let notifications;
-    let total = 0;
-    let unreadCount = 0;
-
-    try {
-      const { pool } =
-        await import("../../infrastructure/database/postgres-helpers.js");
-
-      const isUnreadOnly = unreadOnly === "true";
-      const parsedLimit = Math.min(Math.max(parseInt(limit, 10) || 20, 1), 100);
-      const safeOffset = Math.max(0, offset || 0);
-      let whereClause = "WHERE user_id = $1 AND is_active = true";
-      const params = [String(req.user.id)];
-
-      if (isUnreadOnly) {
-        whereClause += " AND is_read = false";
-      }
-
-      const listPromise = pool.query(
-        `SELECT id, title, message, type, is_read, created_at,
-                action_url AS link_url, metadata,
-                COUNT(*) OVER()::int AS _total_count
-         FROM notifications
-         ${whereClause}
-         ORDER BY created_at DESC
-         LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
-        [...params, parsedLimit, safeOffset],
-      );
-
-      // Run paginated fetch + unread badge count concurrently (or reuse _total_count when unreadOnly=true)
-      const unreadPromise = isUnreadOnly
-        ? Promise.resolve(null)
-        : pool.query(
-            `SELECT COUNT(*)::int as count FROM notifications WHERE user_id = $1 AND is_active = true AND is_read = false`,
-            [String(req.user.id)],
-          );
-
-      const [{ rows }, unreadResult] = await Promise.all([
-        listPromise,
-        unreadPromise,
-      ]);
-
-      total = rows[0]?._total_count || 0;
-      notifications = rows.map(({ _total_count, ...row }) => row);
-      unreadCount = isUnreadOnly ? total : unreadResult?.rows[0]?.count || 0;
-    } catch (sqlError) {
-      logger.warn(
-        "Notifications raw SQL failed, falling back to ORM:",
-        sqlError.message,
-      );
-      const query = { userId: req.user.id, isActive: true };
-      if (unreadOnly === "true") query.isRead = false;
-      notifications = await dbHelpers.find("notifications", query);
-      total = notifications.length;
-      const unreadNotifications = await dbHelpers.find("notifications", {
-        userId: req.user.id,
-        isActive: true,
-        isRead: false,
-      });
-      unreadCount = unreadNotifications.length;
+    const { unreadOnly, readOnly } = req.query;
+    if (unreadOnly === "true" && readOnly === "true") {
+      return res.status(400).json({ success: false, message: "Choose one notification filter" });
     }
+    const filter = unreadOnly === "true" ? "unread" : readOnly === "true" ? "read" : "all";
+    const parsedLimit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 20));
+    const parsedPage = Math.min(1_000_000, Math.max(1, Number.parseInt(req.query.page, 10) || 1));
+    const offset = (parsedPage - 1) * parsedLimit;
+    const filtered = filter === "read" ? "is_read = true" : filter === "unread" ? "is_read = false" : "true";
+
+    // One owner-scoped statement returns exact counts even if the page is
+    // empty. Only the requested page reads message bodies/metadata. Keeping
+    // the totals separate prevents a window-count miss on out-of-range pages.
+    const { rows } = await pool.query(
+      `WITH counts AS (
+         SELECT COUNT(*) FILTER (WHERE ${filtered})::int AS _total_count,
+                COUNT(*) FILTER (WHERE is_read = false)::int AS _unread_count
+         FROM notifications WHERE user_id = $1 AND ${ACTIVE}
+       ), page_rows AS (
+         SELECT id, title, message, type, is_read, created_at,
+                action_url AS link_url, metadata
+         FROM notifications WHERE user_id = $1 AND ${ACTIVE} AND ${filtered}
+         ORDER BY created_at DESC NULLS LAST, id DESC LIMIT $2 OFFSET $3
+       )
+       SELECT page_rows.*, counts._total_count, counts._unread_count
+       FROM counts LEFT JOIN page_rows ON true
+       ORDER BY page_rows.created_at DESC NULLS LAST, page_rows.id DESC`,
+      [req.user.id, parsedLimit, offset],
+    );
+    const total = Number(rows[0]?._total_count) || 0;
+    const unreadCount = Number(rows[0]?._unread_count) || 0;
+    const notifications = rows.filter((row) => row.id != null).map(
+      ({ _total_count, _unread_count, ...row }) => row,
+    );
 
     // Resolve seriesSlug by testId via tests -> test_series lookup (no hardcoded fallback).
     // Precedence: metadata.seriesSlug/series_slug wins; otherwise resolve from DB.
@@ -91,16 +90,11 @@ router.get("/", protect, async (req, res) => {
       ...new Set(
         (notifications || [])
           .map((n) => {
-            let md = {};
-            try {
-              md =
-                typeof n.metadata === "string"
-                  ? JSON.parse(n.metadata)
-                  : n.metadata || {};
-            } catch {
-              md = {};
-            }
-            if (md.seriesSlug || md.series_slug) return null;
+            const md = safeMetadata(n.metadata);
+            if (
+              n.link_url || md.link || md.actionUrl || md.seriesSlug || md.series_slug ||
+              (!isResultNotification(n.type) && !isReminderNotification(n.type))
+            ) return null;
             return md.testId || md.test_id || n.test_id || n.testId || null;
           })
           .filter(Boolean)
@@ -111,8 +105,8 @@ router.get("/", protect, async (req, res) => {
     if (testsNeedingSlug.length > 0) {
       try {
         const numericIds = testsNeedingSlug
-          .filter((v) => /^\d+$/.test(v))
-          .map(Number);
+          .map(numericId)
+          .filter((v) => v != null);
         if (numericIds.length > 0) {
           const testsRes = await pool.query(
             `SELECT t.id AS test_id, ts.slug AS series_slug
@@ -134,10 +128,7 @@ router.get("/", protect, async (req, res) => {
     }
 
     const formattedNotifications = (notifications || []).map((n) => {
-      const metadata =
-        typeof n.metadata === "string"
-          ? JSON.parse(n.metadata)
-          : n.metadata || {};
+      const metadata = safeMetadata(n.metadata);
       const testId =
         metadata.testId || metadata.test_id || n.test_id || n.testId;
       // Explicit metadata slug wins; else DB-resolved slug; else null (no fabricated fallback).
@@ -155,8 +146,10 @@ router.get("/", protect, async (req, res) => {
         metadata.link ||
         metadata.actionUrl ||
         null;
-      if (!link && testId && seriesSlug) {
-        link = `/${seriesSlug}/tests/${testId}/result${attemptId ? `?attemptId=${attemptId}` : ""}`;
+      if (!link && testId && seriesSlug && isResultNotification(n.type)) {
+        link = `/${encodeURIComponent(seriesSlug)}/tests/${encodeURIComponent(testId)}/result${attemptId ? `?attemptId=${encodeURIComponent(attemptId)}` : ""}`;
+      } else if (!link && testId && seriesSlug && isReminderNotification(n.type)) {
+        link = `/${encodeURIComponent(seriesSlug)}/tests/${encodeURIComponent(testId)}/instructions`;
       }
 
       return {
@@ -180,17 +173,14 @@ router.get("/", protect, async (req, res) => {
       data: formattedNotifications,
       unreadCount,
       pagination: {
-        page: parseInt(page),
-        limit: parseInt(limit),
+        page: parsedPage,
+        limit: parsedLimit,
         total,
       },
     });
   } catch (error) {
     logger.error("Get notifications error:", error);
-    res.status(500).json({
-      success: false,
-      message: sanitizeErrorMessage(error),
-    });
+    return routeFailure(res, error);
   }
 });
 
@@ -215,208 +205,88 @@ function getTimeAgo(dateString) {
 // @access  Private
 router.get("/unread-count", protect, async (req, res) => {
   try {
-    const notifications = await dbHelpers.find("notifications", {
-      userId: req.user.id,
-      isActive: true,
-      isRead: false,
-    });
-
-    res.json({
-      success: true,
-      count: notifications.length,
-    });
-  } catch (error) {
-    logger.error("Get unread count error:", error);
-    res.status(500).json({
-      success: false,
-      message: sanitizeErrorMessage(error),
-    });
-  }
+    const { rows } = await pool.query(
+      `SELECT COUNT(*)::int AS count FROM notifications
+       WHERE user_id = $1 AND ${ACTIVE} AND is_read = false`,
+      [req.user.id],
+    );
+    res.json({ success: true, count: Number(rows[0]?.count) || 0 });
+  } catch (error) { return routeFailure(res, error); }
 });
 
-// @route   PUT /api/notifications/:id/read
-// @desc    Mark notification as read
-// @access  Private
 router.put("/:id/read", protect, async (req, res) => {
   try {
-    const notification = await dbHelpers.findById(
-      "notifications",
-      req.params.id,
+    const id = notificationId(req.params.id);
+    if (!id) return res.status(404).json({ success: false, message: "Notification not found" });
+    const { rows } = await pool.query(
+      `WITH target AS (
+         SELECT id, is_read FROM notifications
+         WHERE (id = $1 OR public_id = $2) AND user_id = $3 AND ${ACTIVE}
+         FOR UPDATE
+       )
+       UPDATE notifications n SET is_read = true, read_at = COALESCE(n.read_at, NOW()),
+         updated_at = CASE WHEN target.is_read THEN n.updated_at ELSE NOW() END
+       FROM target WHERE n.id = target.id AND n.user_id = $3
+       RETURNING n.id, n.is_read, n.read_at, NOT target.is_read AS changed`,
+      [...id, req.user.id],
     );
-
-    if (!notification || !idsMatch(notification.userId, req.user.id)) {
-      return res.status(404).json({
-        success: false,
-        message: "Notification not found",
-      });
-    }
-
-    const updated = await dbHelpers.updateById("notifications", req.params.id, {
-      isRead: true,
-      readAt: new Date().toISOString(),
-    });
-
+    if (!rows.length) return res.status(404).json({ success: false, message: "Notification not found" });
+    const row = rows[0];
     res.json({
-      success: true,
-      data: updated,
-      message: "Notification marked as read",
+      success: true, data: { id: row.id, _id: row.id, isRead: row.is_read, read: row.is_read, readAt: row.read_at },
+      changed: row.changed, count: row.changed ? 1 : 0, message: "Notification marked as read",
     });
-  } catch (error) {
-    logger.error("Mark read error:", error);
-    res.status(500).json({
-      success: false,
-      message: sanitizeErrorMessage(error),
-    });
-  }
+  } catch (error) { return routeFailure(res, error); }
 });
 
-// @route   PUT /api/notifications/read-all
-// @desc    Mark all notifications as read
-// @access  Private
 router.put("/read-all", protect, async (req, res) => {
   try {
-    const result = await dbHelpers.pool.query(
-      `UPDATE notifications 
-       SET is_read = true, updated_at = NOW() 
-       WHERE user_id = $1 AND is_active = true AND is_read = false`,
-      [String(req.user.id)],
+    const result = await pool.query(
+      `UPDATE notifications SET is_read = true, read_at = COALESCE(read_at, NOW()), updated_at = NOW()
+       WHERE user_id = $1 AND ${ACTIVE} AND is_read = false`,
+      [req.user.id],
     );
-
-    res.json({
-      success: true,
-      message: "All notifications marked as read",
-      count: result.rowCount || 0,
-    });
-  } catch (error) {
-    logger.error("Mark all read error:", error);
-    res.status(500).json({
-      success: false,
-      message: sanitizeErrorMessage(error),
-    });
-  }
+    res.json({ success: true, message: "All notifications marked as read", count: result.rowCount || 0 });
+  } catch (error) { return routeFailure(res, error); }
 });
 
-// @route   DELETE /api/notifications/clear-all
-// @desc    Clear (soft-delete) all notifications for the authenticated user
-// @access  Private
 router.delete("/clear-all", protect, async (req, res) => {
   try {
-    // Use the ORM so column-name mapping (camelCase <-> snake_case) is handled
-    // consistently with the single-delete route. Avoids raw SQL pitfalls where
-    // columns like `deleted_at` may not exist on the notifications table.
-    const notifications = await dbHelpers.find("notifications", {
-      userId: req.user.id,
-      isActive: true,
-    });
-
-    await Promise.all(
-      notifications.map((n) =>
-        dbHelpers.updateById("notifications", n._id || n.id, {
-          isActive: false,
-          updatedAt: new Date().toISOString(),
-        }),
-      ),
+    const result = await pool.query(
+      `UPDATE notifications SET is_active = false, deleted_at = COALESCE(deleted_at, NOW()), updated_at = NOW()
+       WHERE user_id = $1 AND ${ACTIVE}`,
+      [req.user.id],
     );
-
-    res.json({
-      success: true,
-      message: "All notifications cleared",
-      count: notifications.length,
-    });
-  } catch (error) {
-    logger.error("Clear all notifications error:", error);
-    res.status(500).json({
-      success: false,
-      message: sanitizeErrorMessage(error),
-    });
-  }
+    res.json({ success: true, message: "All notifications cleared", count: result.rowCount || 0 });
+  } catch (error) { return routeFailure(res, error); }
 });
 
-// @route   DELETE /api/notifications/:id
-// @desc    Delete notification
-// @access  Private
 router.delete("/:id", protect, async (req, res) => {
   try {
-    const notification = await dbHelpers.findById(
-      "notifications",
-      req.params.id,
+    const id = notificationId(req.params.id);
+    if (!id) return res.status(404).json({ success: false, message: "Notification not found" });
+    const result = await pool.query(
+      `UPDATE notifications SET is_active = false, deleted_at = COALESCE(deleted_at, NOW()), updated_at = NOW()
+       WHERE (id = $1 OR public_id = $2) AND user_id = $3 AND ${ACTIVE}`,
+      [...id, req.user.id],
     );
-
-    if (!notification || !idsMatch(notification.userId, req.user.id)) {
-      return res.status(404).json({
-        success: false,
-        message: "Notification not found",
-      });
-    }
-
-    await dbHelpers.updateById("notifications", req.params.id, {
-      isActive: false,
-      deletedAt: new Date().toISOString(),
-    });
-
-    res.json({
-      success: true,
-      message: "Notification deleted",
-    });
-  } catch (error) {
-    logger.error("Delete notification error:", error);
-    res.status(500).json({
-      success: false,
-      message: sanitizeErrorMessage(error),
-    });
-  }
+    if (!result.rowCount) return res.status(404).json({ success: false, message: "Notification not found" });
+    res.json({ success: true, count: result.rowCount, message: "Notification deleted" });
+  } catch (error) { return routeFailure(res, error); }
 });
 
-// @route   POST /api/notifications/subscribe
-// @desc    Subscribe email to notifications / coming soon alerts
-// @access  Public / Optional Auth
+// The existing feature-interest clients already require sign-in. There is
+// no anonymous subscription store or mail provider configured by this route.
 router.post("/subscribe", optionalAuth, async (req, res) => {
   try {
-    let email = req.body?.email;
-    const userId = req.user?.id;
-
-    if (!email && userId) {
-      if (req.user.email) {
-        email = req.user.email;
-      } else {
-        const userRow = await pool.query(
-          "SELECT email FROM users WHERE id = $1 LIMIT 1",
-          [userId],
-        );
-        email = userRow.rows[0]?.email;
-      }
-    }
-
-    if (!email && !userId) {
-      return res.status(400).json({
-        success: false,
-        message: "Email or authenticated session is required",
+    if (!req.user?.id) {
+      return res.status(401).json({
+        success: false, message: "Sign in to subscribe to notification updates",
       });
     }
-
-    // Persist notification preference for authenticated user
-    if (userId) {
-      try {
-        await pool.query(
-          `INSERT INTO notification_preferences (user_id, email_notifications, updated_at)
-           VALUES ($1, true, NOW())
-           ON CONFLICT (user_id) DO UPDATE SET email_notifications = true, updated_at = NOW()`,
-          [userId],
-        );
-      } catch {
-        // Non-fatal if table not migrated or user preferences column absent
-      }
-    }
-
-    res.json({
-      success: true,
-      message: "Successfully subscribed to notifications",
-    });
-  } catch (error) {
-    res
-      .status(500)
-      .json({ success: false, message: sanitizeErrorMessage(error) });
-  }
+    await updateOwnNotificationPreferences(req.user.id, { email_notifications: true });
+    res.json({ success: true, message: "Successfully subscribed to notifications" });
+  } catch (error) { return routeFailure(res, error); }
 });
 
 // @route   POST /api/notifications/push-token
@@ -472,20 +342,22 @@ router.post("/push-token", protect, async (req, res) => {
 router.post("/admin/send", protect, admin, async (req, res) => {
   try {
     const { userId, title, message, type = "general", link } = req.body;
-
-    if (!userId || !title || !message) {
+    const normalized = normalizeNotificationType(type, link ? { link } : {});
+    const recipient = numericId(userId);
+    if (!recipient || typeof title !== "string" || !title.trim() || title.length > 200 ||
+        typeof message !== "string" || !message.trim() || message.length > 1000 || !normalized) {
       return res.status(400).json({
         success: false,
-        message: "userId, title, and message are required",
+        message: "Valid userId, title, message and notification type are required",
       });
     }
 
     const notification = await dbHelpers.insertOne("notifications", {
-      userId,
+      userId: recipient,
       title,
       message,
-      type,
-      metadata: link ? { link } : {},
+      type: normalized.type,
+      metadata: normalized.metadata,
       isRead: false,
       isActive: true,
       createdAt: new Date().toISOString(),
@@ -510,117 +382,55 @@ router.post("/admin/send", protect, admin, async (req, res) => {
 // @access  Private/Admin
 router.post("/admin/broadcast", protect, admin, async (req, res) => {
   try {
-    const { title, message, type = "general", link, filter } = req.body;
-
-    if (!title || !message) {
+    const { title, message, type = "general", link, filter = {} } = req.body;
+    const normalized = normalizeNotificationType(type, { link: link || null });
+    if (typeof title !== "string" || !title.trim() || title.length > 200 ||
+        typeof message !== "string" || !message.trim() || message.length > 1000 ||
+        !normalized || !filter || typeof filter !== "object" || Array.isArray(filter) ||
+        (filter.role != null && typeof filter.role !== "string") ||
+        (filter.isPro != null && typeof filter.isPro !== "boolean")) {
+      return res.status(400).json({ success: false, message: "Invalid notification content, type or recipient filter" });
+    }
+    const maxRecipients = 10_000;
+    const params = [title, message, normalized.type, JSON.stringify(normalized.metadata), maxRecipients];
+    const conditions = ["is_active = true", "NOT COALESCE(is_deleted, false)"];
+    if (filter.role) {
+      params.push(filter.role);
+      conditions.push(`role = $${params.length}`);
+    }
+    if (filter.isPro != null) {
+      params.push(filter.isPro);
+      conditions.push(`COALESCE(is_pro_user, false) = $${params.length}`);
+    }
+    // Single transactional statement: read at most cap+1 integer IDs and
+    // insert all OR none. Never fetch user profiles or silently truncate an
+    // otherwise valid audience to the generic ORM's 1,000-row default.
+    const { rows } = await pool.query(
+      `WITH recipients AS MATERIALIZED (
+         SELECT id FROM users WHERE ${conditions.join(" AND ")}
+         ORDER BY id LIMIT ($5::integer + 1)
+       ), totals AS (SELECT COUNT(*)::int AS total FROM recipients),
+       inserted AS (
+         INSERT INTO notifications (user_id, title, message, type, metadata, is_read, is_active, created_at, updated_at)
+         SELECT recipients.id, $1, $2, $3, $4::jsonb, false, true, NOW(), NOW()
+         FROM recipients CROSS JOIN totals WHERE totals.total <= $5
+         RETURNING id
+       )
+       SELECT totals.total, (SELECT COUNT(*)::int FROM inserted) AS created FROM totals`,
+      params,
+    );
+    const total = Number(rows[0]?.total) || 0;
+    if (total > maxRecipients) {
       return res.status(400).json({
         success: false,
-        message: "title and message are required",
+        message: `More than ${maxRecipients} users match. Please narrow the audience.`,
       });
     }
-
-    // Validate title and message length
-    if (title.length > 200 || message.length > 1000) {
-      return res.status(400).json({
-        success: false,
-        message: "Title must be under 200 chars, message under 1000 chars",
-      });
-    }
-
-    // Get all active users (or filtered) with limit (Issue #41)
-    const MAX_BROADCAST_USERS = 10000; // Safety limit
-    const userQuery = { isActive: true };
-    if (filter?.role) {
-      userQuery.role = filter.role;
-    }
-    if (filter?.isPro) {
-      userQuery.isProUser = filter.isPro === true;
-    }
-
-    // COUNT-first guard: reject oversized broadcasts BEFORE loading rows
-    // so a large audience can't OOM the process on the find() below.
-    try {
-      const countParams = [];
-      let countWhere = "WHERE is_active = true";
-      if (filter?.role) {
-        countParams.push(filter.role);
-        countWhere += ` AND role = $${countParams.length}`;
-      }
-      if (filter?.isPro) {
-        countParams.push(filter.isPro === true);
-        countWhere += ` AND is_pro_user = $${countParams.length}`;
-      }
-      const countRes = await pool.query(
-        `SELECT COUNT(*)::int AS total FROM users ${countWhere}`,
-        countParams,
-      );
-      const totalUsers = countRes.rows[0]?.total ?? 0;
-      if (totalUsers > MAX_BROADCAST_USERS) {
-        return res.status(400).json({
-          success: false,
-          message: `Too many users (${totalUsers}). Maximum broadcast limit is ${MAX_BROADCAST_USERS}. Please use filters to narrow down the audience.`,
-        });
-      }
-    } catch (countErr) {
-      // Fail-open to the row-length check below if the COUNT probe fails.
-      logger.warn(
-        "Broadcast COUNT probe failed, falling back to row-length check:",
-        countErr.message,
-      );
-    }
-
-    const users = await dbHelpers.find("users", userQuery);
-
-    // Enforce maximum limit (Issue #41)
-    if (users.length > MAX_BROADCAST_USERS) {
-      return res.status(400).json({
-        success: false,
-        message: `Too many users (${users.length}). Maximum broadcast limit is ${MAX_BROADCAST_USERS}. Please use filters to narrow down the audience.`,
-      });
-    }
-
-    // Create notifications extremely fast via a single UNNEST INSERT mapping
-    let createdCount = 0;
-    const now = new Date().toISOString();
-
-    if (users.length > 0) {
-      const userIds = users.map((u) => String(u._id || u.id)).filter(Boolean);
-
-      const metadata = JSON.stringify({ link: link || null });
-
-      const insertQuery = `
-        INSERT INTO notifications (user_id, title, message, type, metadata, is_read, is_active, created_at, updated_at)
-        SELECT u.id, $1, $2, $3, $4, false, true, $5, $5
-        FROM UNNEST($6::text[]) as u(id)
-      `;
-
-      try {
-        const result = await dbHelpers.pool.query(insertQuery, [
-          title,
-          message,
-          type,
-          metadata,
-          now,
-          userIds,
-        ]);
-        createdCount = result.rowCount;
-      } catch (err) {
-        logger.error("Batch insert failed:", err);
-        throw err;
-      }
-    }
-
-    res.status(201).json({
-      success: true,
-      count: createdCount,
-      message: `Notification sent to ${createdCount} users`,
-    });
+    const count = Number(rows[0]?.created) || 0;
+    res.status(201).json({ success: true, count, message: `Notification sent to ${count} users` });
   } catch (error) {
     logger.error("Broadcast notification error:", error);
-    res.status(500).json({
-      success: false,
-      message: sanitizeErrorMessage(error),
-    });
+    return routeFailure(res, error);
   }
 });
 

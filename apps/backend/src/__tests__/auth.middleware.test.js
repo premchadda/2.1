@@ -7,6 +7,7 @@ import {
   afterEach,
 } from "@jest/globals";
 import jwt from "jsonwebtoken";
+import { randomBytes } from "node:crypto";
 
 // TEST-01: Comprehensive auth middleware tests covering all edge cases.
 
@@ -15,6 +16,7 @@ const mockFindById = jest.fn();
 const mockPoolQuery = jest.fn();
 const mockRedisGet = jest.fn();
 const mockRedisSet = jest.fn();
+const mockRedisEval = jest.fn().mockResolvedValue(1);
 const mockRedisDel = jest.fn().mockResolvedValue(1);
 
 jest.unstable_mockModule(
@@ -38,6 +40,7 @@ jest.unstable_mockModule("../infrastructure/cache/redisClient.js", () => ({
     get: (...args) => mockRedisGet(...args),
     set: (...args) => mockRedisSet(...args),
     del: (...args) => mockRedisDel(...args),
+    eval: (...args) => mockRedisEval(...args),
   }),
   isRedisReady: () => true,
 }));
@@ -46,6 +49,8 @@ jest.unstable_mockModule("../infrastructure/cache/redisClient.js", () => ({
 const {
   protect,
   optionalAuth,
+  requireImageAuth,
+  isSessionExpired,
   admin,
   isUserAdminRequest,
   authRateLimiter,
@@ -56,7 +61,7 @@ const {
   clearAuthCaches,
 } = await import("../middleware/auth.middleware.js");
 
-const JWT_SECRET = "test-secret-key-for-testing-only-1234567890!@#";
+const JWT_SECRET = randomBytes(32).toString("hex");
 
 function makeRes() {
   const res = {
@@ -318,6 +323,36 @@ describe("protect middleware", () => {
       else process.env.NODE_ENV = prevEnv;
     }
   });
+
+  it.each(["session", "user"])(
+    "returns retryable 503 for pool saturation during %s lookup",
+    async (source) => {
+      const token = signToken({ id: 1, sessionId: "sess-pool-busy" });
+      const busy = Object.assign(
+        new Error("Database busy. Please try again."),
+        { code: "DATABASE_BUSY", statusCode: 503 },
+      );
+      mockRedisGet.mockResolvedValue(null);
+      mockPoolQuery.mockResolvedValue({
+        rows: [
+          { is_active: true, created_at: new Date(), last_active: new Date() },
+        ],
+      });
+      mockFindById.mockResolvedValue({ id: 1, isActive: true, role: "user" });
+      if (source === "session") mockPoolQuery.mockRejectedValueOnce(busy);
+      else mockFindById.mockRejectedValueOnce(busy);
+      const res = makeRes(),
+        next = jest.fn();
+      await protect(
+        makeReq({ headers: { authorization: `Bearer ${token}` } }),
+        res,
+        next,
+      );
+      expect(res.statusCode).toBe(503);
+      expect(res.body.code).toBe("SERVICE_UNAVAILABLE");
+      expect(next).not.toHaveBeenCalled();
+    },
+  );
 
   it("allows a provisional pass outside production when the user_sessions table is missing (42P01)", async () => {
     const prevEnv = process.env.NODE_ENV;
@@ -670,10 +705,73 @@ describe("isUserAdminRequest (BE-06 fail-closed admin exemption)", () => {
     expect(isUserAdminRequest(req)).toBe(false);
 
     // Re-hydrate session, then invalidate user cache -> fails closed
-    await setCachedSession("sess-admin-42", { isActive: true });
+    await setCachedSession("sess-admin-42", { isActive: true, userId: 42 });
     expect(isUserAdminRequest(req)).toBe(true);
     await invalidateUserCache(42);
     expect(isUserAdminRequest(req)).toBe(false);
+  });
+
+  it("reuses only request-scoped signature proof, not admin/session state", async () => {
+    const token = signToken({
+      id: 42,
+      sessionId: "sess-proof",
+      role: "admin",
+      type: "session",
+    });
+    await setCachedSession("sess-proof", { isActive: true, userId: 42 });
+    await setCachedUser(42, { id: 42, isActive: true, role: "admin" });
+    const req = makeReq({ headers: { authorization: `Bearer ${token}` } });
+    const verify = jest.spyOn(jwt, "verify");
+    try {
+      expect(isUserAdminRequest(req)).toBe(true);
+      expect(isUserAdminRequest(req)).toBe(true);
+      expect(isUserAdminRequest(req)).toBe(true);
+      expect(verify).toHaveBeenCalledTimes(1);
+      await invalidateSessionCache("sess-proof");
+      expect(isUserAdminRequest(req)).toBe(false);
+      expect(verify).toHaveBeenCalledTimes(1);
+      await setCachedSession("sess-proof", { isActive: true, userId: 42 });
+      expect(isUserAdminRequest(req)).toBe(true);
+      const otherReq = makeReq({
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(isUserAdminRequest(otherReq)).toBe(true);
+      expect(verify).toHaveBeenCalledTimes(2);
+      req.headers.authorization = "Bearer invalid-token";
+      expect(isUserAdminRequest(req)).toBe(false);
+      expect(verify).toHaveBeenCalledTimes(3);
+    } finally {
+      verify.mockRestore();
+    }
+  });
+
+  it("re-verifies after the request proof's expiration or secret changes", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const clock = jest.spyOn(Date, "now").mockReturnValue(now * 1000);
+    const token = jwt.sign(
+      {
+        id: 42,
+        sessionId: "sess-proof-expiry",
+        role: "admin",
+        type: "session",
+        exp: now + 2,
+      },
+      JWT_SECRET,
+      { algorithm: "HS256" },
+    );
+    await setCachedSession("sess-proof-expiry", { isActive: true, userId: 42 });
+    await setCachedUser(42, { id: 42, isActive: true, role: "admin" });
+    const req = makeReq({ headers: { authorization: `Bearer ${token}` } });
+    try {
+      expect(isUserAdminRequest(req)).toBe(true);
+      process.env.JWT_SECRET = JWT_SECRET + "-rotated";
+      expect(isUserAdminRequest(req)).toBe(false);
+      process.env.JWT_SECRET = JWT_SECRET;
+      clock.mockReturnValue((now + 3) * 1000);
+      expect(isUserAdminRequest(req)).toBe(false);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("rejects deactivated req.user or non-session token types", async () => {
@@ -683,7 +781,7 @@ describe("isUserAdminRequest (BE-06 fail-closed admin exemption)", () => {
       ),
     ).toBe(false);
 
-    await setCachedSession("sess-2fa", { isActive: true });
+    await setCachedSession("sess-2fa", { isActive: true, userId: 42 });
     await setCachedUser(42, { id: 42, isActive: true, role: "admin" });
     const resetToken = signToken({
       id: 42,
@@ -698,5 +796,123 @@ describe("isUserAdminRequest (BE-06 fail-closed admin exemption)", () => {
       ),
     ).toBe(false);
     expect(authRateLimiter).toBeDefined();
+  });
+});
+
+describe("bounded, owner-verified auth cache", () => {
+  const store = new Map();
+  let clock;
+  let now;
+  let userRow;
+  let sessionExpiry;
+  const userId = 42;
+  const sessionId = "bounded-cache-session";
+  const base = () => ({ id: userId, isActive: true, isEmailVerified: true, role: "user" });
+  const request = async (middleware) => {
+    const req = makeReq({ headers: { authorization: "Bearer " + signToken({ id: userId, sessionId }) } });
+    const res = makeRes();
+    const next = jest.fn();
+    await middleware(req, res, next);
+    return { req, res, next };
+  };
+  beforeEach(() => {
+    jest.clearAllMocks();
+    clearAuthCaches();
+    store.clear();
+    process.env.JWT_SECRET = JWT_SECRET;
+    now = Date.now();
+    sessionExpiry = now + 3_600_000;
+    clock = jest.spyOn(Date, "now").mockImplementation(() => now);
+    userRow = { ...base(), email: "fixture@example.invalid", name: "Fixture", password: "hash-only-fixture", resetPasswordToken: "reset-fixture", twoFactorSecret: "secret-fixture", isProUser: false };
+    mockFindById.mockImplementation(async () => ({ ...userRow }));
+    mockRedisGet.mockImplementation(async (key) => store.get(key) ?? null);
+    mockRedisSet.mockImplementation(async (key, value) => {
+      store.set(key, value);
+      return "OK";
+    });
+    mockRedisEval.mockImplementation(async (script, _keyCount, key, value) => {
+      if (script.includes('redis.call("SET"')) {
+        store.set(key, value);
+        return 1;
+      }
+      return store.delete(key) ? 1 : 0;
+    });
+    mockPoolQuery.mockImplementation(async (sql) => {
+      if (sql.includes("SELECT id, is_active")) return { rows: now < sessionExpiry ? [{
+        id: "primary-row-id", is_active: true, expires_at_ms: sessionExpiry,
+        created_at: new Date(now - 1000), last_activity: new Date(now - 500),
+      }] : [] };
+      return { rows: [] };
+    });
+  });
+  afterEach(() => {
+    clock.mockRestore();
+    delete process.env.JWT_SECRET;
+    mockRedisEval.mockReset().mockResolvedValue(1);
+    mockRedisGet.mockReset().mockResolvedValue(null);
+    mockRedisSet.mockReset().mockResolvedValue("OK");
+    mockFindById.mockReset();
+    mockPoolQuery.mockReset();
+    clearAuthCaches();
+  });
+
+  it("fills once across protect, optional and image requests; retains profile and entitlement fields but strips credentials", async () => {
+    for (const middleware of [protect, optionalAuth, requireImageAuth, protect]) {
+      const { req, next } = await request(middleware);
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(req.user).toMatchObject({ id: userId, email: userRow.email, name: userRow.name, isProUser: false });
+      expect(req.user).not.toHaveProperty("password");
+      expect(req.user).not.toHaveProperty("resetPasswordToken");
+      expect(req.user).not.toHaveProperty("twoFactorSecret");
+    }
+    expect(mockFindById).toHaveBeenCalledTimes(1);
+    const writes = mockRedisSet.mock.calls.filter(([key]) => key === "user:cache:v2:42");
+    expect(writes).toHaveLength(1);
+    const cached = JSON.parse(writes[0][1]);
+    expect(cached.expiresAt).toBe(now + 60_000);
+    expect(cached.user).not.toHaveProperty("password");
+    expect(cached.user).not.toHaveProperty("resetPasswordToken");
+    expect(cached.user).not.toHaveProperty("twoFactorSecret");
+    const activity = mockPoolQuery.mock.calls.filter(([sql]) => sql.includes("UPDATE user_sessions SET last_active"));
+    expect(activity).toHaveLength(1);
+    expect(activity[0][0]).toContain("last_activity = NOW()");
+    expect(activity[0][0]).toContain("WHERE id = $1 AND user_id = $2");
+    expect(activity[0][1]).toEqual(["primary-row-id", userId]);
+  });
+
+  it("does not extend a user snapshot when Redis hydrates L1, and re-reads changed entitlement when its original expiry passes", async () => {
+    expect((await request(protect)).req.user.isProUser).toBe(false);
+    const original = JSON.parse(store.get("user:cache:v2:42"));
+    userRow.isProUser = true;
+    now += 59_000;
+    clearAuthCaches();
+    expect((await request(protect)).req.user.isProUser).toBe(false);
+    expect(mockFindById).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(store.get("user:cache:v2:42")).expiresAt).toBe(original.expiresAt);
+    now += 1001;
+    expect((await request(protect)).req.user.isProUser).toBe(true);
+    expect(mockFindById).toHaveBeenCalledTimes(2);
+  });
+
+  it("never allows a session cache hit to extend the actual DB expiry, including image and optional paths", async () => {
+    sessionExpiry = now + 1500;
+    expect((await request(protect)).next).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(store.get("session:" + sessionId)).validUntil).toBe(sessionExpiry);
+    now += 1501;
+    const guarded = await request(protect);
+    expect(guarded.res.statusCode).toBe(401);
+    expect(guarded.req.authVerified).not.toBe(true);
+    expect((await request(requireImageAuth)).res.statusCode).toBe(401);
+    const optional = await request(optionalAuth);
+    expect(optional.req.user).toBeUndefined();
+    expect(optional.req.authError).toBe("session_revoked");
+  });
+
+  it("uses the latest activity from either migrated or legacy column", () => {
+    expect(isSessionExpired({
+      created_at: new Date(now - 100_000),
+      last_activity: new Date(now - 10_000),
+      last_active: new Date(now - 100),
+    }, 1000, 1_000_000, now)).toEqual({ expired: false });
   });
 });

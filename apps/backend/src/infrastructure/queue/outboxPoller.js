@@ -116,9 +116,14 @@ async function dispatchClaimedEvent(row, stopRequested) {
       throw contractErr;
     }
     const targets = getEventQueueMap()[row.event_type] ?? [];
-    const ack = await emitDomainEvent(row.event_type, payload, {
-      jobId: `outbox-${row.id}`,
+    // A partly queued live event already delivered its best-effort realtime
+    // signal. Preserve its original BullMQ ID on replay and do not toast it
+    // again. Older transactional outbox rows use their existing identity.
+    const { _outboxJobId, _outboxRealtimePublished, ...domainPayload } = payload;
+    const ack = await emitDomainEvent(row.event_type, domainPayload, {
+      jobId: typeof _outboxJobId === "string" ? _outboxJobId : `outbox-${row.id}`,
       replay: true,
+      ...(_outboxRealtimePublished === true ? { realtimePublished: true } : {}),
     });
     if (!ack?.queueEnabled || ack.queuedJobs !== targets.length) {
       throw new Error("outbox fanout not fully acknowledged");

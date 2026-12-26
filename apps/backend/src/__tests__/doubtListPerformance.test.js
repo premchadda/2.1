@@ -13,7 +13,8 @@ const query = jest.fn();
 jest.unstable_mockModule(
   "../infrastructure/database/postgres-helpers.js",
   () => ({
-    dbHelpers: { find, pool: { query } },
+    dbHelpers: { find, pool: { query }, toCamel: (row) => row },
+    withTransaction: jest.fn(),
   }),
 );
 jest.unstable_mockModule("../middleware/auth.middleware.js", () => ({
@@ -44,28 +45,26 @@ beforeEach(() => {
   query.mockReset();
 });
 
-it("aggregates only filtered visible-page active replies, not full reply bodies", async () => {
-  find.mockResolvedValueOnce([
-    { id: 1, title: "Old", createdAt: "2026-11-01", category: "math" },
-    {
-      id: 2,
-      title: "Newest",
-      createdAt: "2026-12-04",
-      category: "math",
-      userEmail: "private@example.test",
-    },
-    {
-      id: 3,
-      title: "Other category",
-      createdAt: "2026-12-22",
-      category: "english",
-    },
-    { id: 4, title: "Middle", createdAt: "2026-12-01", category: "math" },
-  ]);
+it("filters and paginates in SQL before aggregating only visible active replies", async () => {
   query.mockResolvedValueOnce({
-    rows: [{ doubt_id: 2, reply_count: "3", is_answered: true }],
+    rows: [
+      {
+        id: 2,
+        title: "Newest",
+        category: "math",
+        reply_count: "3",
+        is_answered: true,
+      },
+      {
+        id: 4,
+        title: "Middle",
+        category: "math",
+        reply_count: "0",
+        is_answered: false,
+      },
+    ],
   });
-  const res = await fetch(base + "?category=math&limit=2");
+  const res = await fetch(base + "?category=math&limit=2&search=%25_&offset=3");
   expect(res.status).toBe(200);
   const data = (await res.json()).data;
   expect(data.map((d) => [d.id, d.replyCount, d.isAnswered])).toEqual([
@@ -73,18 +72,31 @@ it("aggregates only filtered visible-page active replies, not full reply bodies"
     [4, 0, false],
   ]);
   expect(data[0]).not.toHaveProperty("userEmail");
-  expect(find).toHaveBeenCalledTimes(1);
+  expect(find).not.toHaveBeenCalled();
   expect(query).toHaveBeenCalledTimes(1);
-  expect(query).toHaveBeenCalledWith(
-    expect.stringContaining("AND is_active = true"),
-    [[2, 4]],
+  const [sql, params] = query.mock.calls[0];
+  expect(sql).toMatch(
+    /WITH page AS \([\s\S]*ORDER BY d.created_at DESC NULLS LAST, d.id ASC[\s\S]*LIMIT \$3 OFFSET \$4[\s\S]*LEFT JOIN LATERAL/,
   );
+  expect(sql).toContain("strpos(lower(d.title), $2)");
+  expect(sql).toContain(
+    "r.is_active = true AND NOT COALESCE(r.is_deleted, false)",
+  );
+  expect(sql).not.toContain("user_email");
+  expect(params).toEqual(["math", "%_", 2, 3]);
 });
 
-it("does not query replies when filtering yields an empty page", async () => {
-  find.mockResolvedValueOnce([{ id: 1, category: "math" }]);
+it("returns an empty page in one SQL roundtrip", async () => {
+  query.mockResolvedValueOnce({ rows: [] });
   const res = await fetch(base + "?category=english");
   expect(res.status).toBe(200);
   expect(await res.json()).toEqual({ success: true, data: [], count: 0 });
+  expect(query).toHaveBeenCalledTimes(1);
+  expect(find).not.toHaveBeenCalled();
+});
+
+it("rejects malformed filters before SQL", async () => {
+  const res = await fetch(base + "?search=x&search=y");
+  expect(res.status).toBe(400);
   expect(query).not.toHaveBeenCalled();
 });

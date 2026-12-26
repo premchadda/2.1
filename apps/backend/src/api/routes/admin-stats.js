@@ -91,11 +91,13 @@ router.get(
         .query({
           text: `
         SELECT
-          (SELECT COUNT(*)::int FROM users WHERE COALESCE(is_deleted, false) = false) as total_users,
-          (SELECT COUNT(*)::int FROM users WHERE is_active = true AND COALESCE(is_deleted, false) = false) as active_users,
-          (SELECT COUNT(*)::int FROM users WHERE is_pro_user = true AND COALESCE(is_deleted, false) = false) as pro_users,
-          (SELECT COUNT(*)::int FROM users WHERE role = 'admin' AND COALESCE(is_deleted, false) = false) as admin_users, -- single-admin model
-          (SELECT COUNT(*)::int FROM users WHERE created_at >= $1 AND COALESCE(is_deleted, false) = false) as new_users
+          COUNT(*)::int AS total_users,
+          COUNT(*) FILTER (WHERE is_active = true)::int AS active_users,
+          COUNT(*) FILTER (WHERE is_pro_user = true)::int AS pro_users,
+          COUNT(*) FILTER (WHERE role = 'admin')::int AS admin_users,
+          COUNT(*) FILTER (WHERE created_at >= $1)::int AS new_users
+        FROM users
+        WHERE COALESCE(is_deleted, false) = false
       `,
           values: [isoStart],
           query_timeout: 5000,

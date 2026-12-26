@@ -628,6 +628,7 @@ const adaptiveTestService = {
             client,
             session.test_id,
             metadata.adaptivePoolRevisionId,
+            { usePreparedSnapshot: true },
           );
           if (
             String(revision?.id) !== metadata.adaptivePoolRevisionId ||

@@ -2,6 +2,9 @@ import { jest, describe, it, expect, beforeEach } from "@jest/globals";
 
 const mockPoolQuery = jest.fn();
 
+jest.unstable_mockModule("../../config/database-replicas.js", () => ({
+  getServicePool: () => ({ connect: async () => ({ query: (...args) => mockPoolQuery(...args), release: jest.fn() }) }),
+}));
 jest.unstable_mockModule(
   "../infrastructure/database/postgres-helpers.js",
   () => ({

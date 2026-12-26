@@ -4,7 +4,7 @@ import sys
 import os
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-SRC = os.path.join(SCRIPT_DIR, "..", "docs", "reference-data", "Master Syllabus.txt")
+SRC = os.path.join(SCRIPT_DIR, "..", "content-pipeline", "raw-sources", "reference-data", "Master Syllabus.txt")
 OUT = os.path.join(SCRIPT_DIR, "..", "docs", "visuals", "syllabus-brain.html")
 
 BOX = "─│├└┐┘┌┤┬┴┼"
@@ -88,6 +88,7 @@ def main():
     n = count_nodes(tree)
     print(f"Parsed {n} nodes; top-level branches: {len(tree['children'])}")
     html = HTML_TEMPLATE.replace("/*TREE_JSON*/", json.dumps(tree, ensure_ascii=False))
+    os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "w", encoding="utf-8") as f:
         f.write(html)
     print(f"Wrote {OUT}")

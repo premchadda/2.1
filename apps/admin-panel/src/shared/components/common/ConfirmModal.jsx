@@ -189,6 +189,9 @@ export function confirmOnce(options) {
   return new Promise((resolve) => {
     const entry = {
       ...options,
+      // Legacy managers used confirmText/confirmStyle before the shared modal.
+      confirmLabel: options.confirmLabel ?? options.confirmText,
+      danger: options.danger ?? options.confirmStyle === "danger",
       id: ++nextConfirmId,
       resolve,
       onCancel: () => {

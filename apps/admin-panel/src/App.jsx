@@ -122,7 +122,7 @@ const AdminLayout = lazyWithRetry(
   () => import("./shared/components/AdminLayout"),
 );
 import ProtectedRoute from "./shared/components/ProtectedRoute";
-import { hasPermission } from "./shared/lib/rbac";
+import { hasPermission, hasScopedApiPermission } from "./shared/lib/rbac";
 import { useAuth } from "./shared/providers/AuthContext";
 import { GlobalConfirmHost } from "./shared/components/common/ConfirmModal";
 import ErrorBoundary from "./shared/components/common/ErrorBoundary";
@@ -157,6 +157,17 @@ const GuidedTestBuilder = lazyWithRetry(
 const AdaptiveExamsStudio = lazyWithRetry(
   () => import("./features/admin/assessments-quizzes/AdaptiveExamsStudio"),
 );
+function AdaptiveExamsStudioRoute() {
+  const { user } = useAuth();
+  const permissions = Array.isArray(user?.permissions) ? user.permissions : [];
+  return (
+    <AdaptiveExamsStudio
+      canCreateLinks={hasScopedApiPermission(permissions, "stage2", "create")}
+      canEditLinks={hasScopedApiPermission(permissions, "stage2", "edit")}
+      canDeleteLinks={hasScopedApiPermission(permissions, "stage2", "delete")}
+    />
+  );
+}
 function GuidedTestBuilderRoute() {
   const { user } = useAuth();
   const permissions = Array.isArray(user?.permissions) ? user.permissions : [];
@@ -302,6 +313,22 @@ const LiveProctoringConsole = lazyWithRetry(
 const ModerationManager = lazyWithRetry(
   () => import("./features/admin/moderation/ModerationManager"),
 );
+function ModerationManagerRoute() {
+  const { user } = useAuth();
+  const permissions = Array.isArray(user?.permissions) ? user.permissions : [];
+  return (
+    <ModerationManager
+      canReadPractice={hasScopedApiPermission(permissions, "practice", "view")}
+      canEditReports={hasScopedApiPermission(permissions, "practice", "edit")}
+      canEditDoubts={hasScopedApiPermission(permissions, "moderation", "edit")}
+      canDeleteDoubts={hasScopedApiPermission(
+        permissions,
+        "moderation",
+        "delete",
+      )}
+    />
+  );
+}
 const TwoFactorManager = lazyWithRetry(
   () => import("./features/admin/system-settings/TwoFactorManager"),
 );
@@ -378,7 +405,10 @@ function App() {
                 path="ai-test-builder"
                 element={<GuidedTestBuilderRoute />}
               />
-              <Route path="adaptive-exams" element={<AdaptiveExamsStudio />} />
+              <Route
+                path="adaptive-exams"
+                element={<AdaptiveExamsStudioRoute />}
+              />
               <Route path="sections" element={<SectionsManager />} />
               <Route
                 path="section"
@@ -638,7 +668,7 @@ function App() {
                       "moderation:*",
                     ]}
                   >
-                    <ModerationManager />
+                    <ModerationManagerRoute />
                   </ProtectedRoute>
                 }
               />

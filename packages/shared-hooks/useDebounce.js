@@ -39,69 +39,32 @@ function normalizeDebounceArgs(delay, options) {
  */
 export function useDebounce(value, delay = 250, options = {}) {
   const { _delay, maxWait } = normalizeDebounceArgs(delay, options);
-  const [debouncedValue, setDebouncedValue] = useState(value);
-  const debounceRef = useRef(null);
-  const maxWaitRef = useRef(null);
-  const lastInvokeRef = useRef(Date.now());
+  const [debouncedValue, setDebouncedValue] = useState(() => value);
+  const pendingSince = useRef(null);
 
   useEffect(() => {
-    // Schedule trailing debounce
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => {
-      setDebouncedValue(value);
-      lastInvokeRef.current = Date.now();
-      if (maxWaitRef.current) {
-        clearTimeout(maxWaitRef.current);
-        maxWaitRef.current = null;
-      }
-    }, _delay);
-
-    // Schedule maxWait if provided — ensures update at least every maxWait ms
-    if (
-      maxWait !== null &&
-      maxWait !== undefined &&
-      maxWait > 0 &&
-      !maxWaitRef.current
-    ) {
-      const timeSinceLastInvoke = Date.now() - lastInvokeRef.current;
-      const timeUntilMaxWait = maxWait - timeSinceLastInvoke;
-      if (timeUntilMaxWait <= 0) {
-        // Already exceeded — update immediately on next tick to avoid sync setState during render
-        maxWaitRef.current = setTimeout(() => {
-          setDebouncedValue(value);
-          lastInvokeRef.current = Date.now();
-          maxWaitRef.current = null;
-          if (debounceRef.current) {
-            clearTimeout(debounceRef.current);
-            debounceRef.current = null;
-          }
-        }, 0);
-      } else {
-        maxWaitRef.current = setTimeout(() => {
-          setDebouncedValue(value);
-          lastInvokeRef.current = Date.now();
-          maxWaitRef.current = null;
-          if (debounceRef.current) {
-            clearTimeout(debounceRef.current);
-            debounceRef.current = null;
-          }
-        }, timeUntilMaxWait);
-      }
+    if (Object.is(value, debouncedValue)) {
+      pendingSince.current = null;
+      return;
     }
 
-    return () => {
-      if (debounceRef.current) {
-        clearTimeout(debounceRef.current);
-      }
-    };
-  }, [value, _delay, maxWait]);
-
-  useEffect(() => {
-    return () => {
-      if (debounceRef.current) clearTimeout(debounceRef.current);
-      if (maxWaitRef.current) clearTimeout(maxWaitRef.current);
-    };
-  }, []);
+    const now = Date.now();
+    pendingSince.current ??= now;
+    // Re-arm one timer with the latest value, preserving the burst deadline.
+    // A separate maxWait timer would capture an older value and cancel trailing work.
+    const remaining =
+      maxWait > 0
+        ? Math.max(0, maxWait - (now - pendingSince.current))
+        : Infinity;
+    const timer = setTimeout(
+      () => {
+        pendingSince.current = null;
+        setDebouncedValue(() => value);
+      },
+      Math.min(_delay, remaining),
+    );
+    return () => clearTimeout(timer);
+  }, [value, debouncedValue, _delay, maxWait]);
 
   return debouncedValue;
 }

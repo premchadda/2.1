@@ -92,6 +92,26 @@ describe("TestResult Analysis View", () => {
     ).toHaveLength(0);
   });
 
+  it("rejects a different canonical attempt returned by the exact result API", async () => {
+    const id = "att_expected";
+    mockGet
+      .mockClear()
+      .mockImplementation(async (url) =>
+        url.includes("/result/")
+          ? {
+              data: {
+                data: { attemptId: "att_other", score: 99, questions: [] },
+              },
+            }
+          : { data: { data: {} } },
+      );
+    renderTestResult(undefined, `?attemptId=${id}`);
+    expect(
+      await screen.findByText("The returned result belongs to another attempt"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("99")).not.toBeInTheDocument();
+  });
+
   it("prefers the URL attempt over stale state and rejects malformed explicit attempts", async () => {
     mockGet.mockClear().mockImplementation(() => new Promise(() => {}));
     const first = renderTestResult(

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { createBoundedTextCache } from "@trstprep/shared-config/src/boundedTextCache.js";
 // `?url` makes Vite emit katex.min.css as a standalone asset and hand us its
 // hashed URL, WITHOUT pulling it into any CSS bundle for this module's importers.
 import katexCssHref from "katex/dist/katex.min.css?url";
@@ -84,60 +85,54 @@ function loadKatex() {
 }
 
 // Maps common Unicode superscripts, subscripts, Greek letters, and math symbols to LaTeX
-const UNICODE_MATH_MAP = [
-  // Unicode minus & arithmetic symbols
-  [/\u2212/g, "-"],
-  [/×/g, "\\times "],
-  [/÷/g, "\\div "],
-  [/±/g, "\\pm "],
-  [/≠/g, "\\neq "],
-  [/≤/g, "\\le "],
-  [/≥/g, "\\ge "],
-  [/≈/g, "\\approx "],
-  [/∞/g, "\\infty "],
-  [/°(?![CFK]\b)/g, "^\\circ "],
-
-  // Greek letters
-  [/θ/g, "\\theta "],
-  [/α/g, "\\alpha "],
-  [/β/g, "\\beta "],
-  [/γ/g, "\\gamma "],
-  [/δ/g, "\\delta "],
-  [/λ/g, "\\lambda "],
-  [/π/g, "\\pi "],
-  [/Δ/g, "\\Delta "],
-  [/μ/g, "\\mu "],
-  [/σ/g, "\\sigma "],
-  [/φ/g, "\\phi "],
-  [/ω/g, "\\omega "],
-
-  // Superscripts
-  [/²/g, "^2"],
-  [/³/g, "^3"],
-  [/⁴/g, "^4"],
-  [/⁵/g, "^5"],
-  [/⁶/g, "^6"],
-  [/⁷/g, "^7"],
-  [/⁸/g, "^8"],
-  [/⁹/g, "^9"],
-  [/⁰/g, "^0"],
-  [/⁺/g, "^+"],
-  [/⁻/g, "^-"],
-  [/ⁿ/g, "^n"],
-
-  // Subscripts
-  [/₀/g, "_0"],
-  [/₁/g, "_1"],
-  [/₂/g, "_2"],
-  [/₃/g, "_3"],
-  [/₄/g, "_4"],
-  [/₅/g, "_5"],
-  [/₆/g, "_6"],
-  [/₇/g, "_7"],
-  [/₈/g, "_8"],
-  [/₉/g, "_9"],
-  [/ₙ/g, "_n"],
-];
+const UNICODE_MATH_MAP = {
+  "−": "-",
+  "×": "\\times ",
+  "÷": "\\div ",
+  "±": "\\pm ",
+  "≠": "\\neq ",
+  "≤": "\\le ",
+  "≥": "\\ge ",
+  "≈": "\\approx ",
+  "∞": "\\infty ",
+  θ: "\\theta ",
+  α: "\\alpha ",
+  β: "\\beta ",
+  γ: "\\gamma ",
+  δ: "\\delta ",
+  λ: "\\lambda ",
+  π: "\\pi ",
+  Δ: "\\Delta ",
+  μ: "\\mu ",
+  σ: "\\sigma ",
+  φ: "\\phi ",
+  ω: "\\omega ",
+  "²": "^2",
+  "³": "^3",
+  "⁴": "^4",
+  "⁵": "^5",
+  "⁶": "^6",
+  "⁷": "^7",
+  "⁸": "^8",
+  "⁹": "^9",
+  "⁰": "^0",
+  "⁺": "^+",
+  "⁻": "^-",
+  ⁿ: "^n",
+  "₀": "_0",
+  "₁": "_1",
+  "₂": "_2",
+  "₃": "_3",
+  "₄": "_4",
+  "₅": "_5",
+  "₆": "_6",
+  "₇": "_7",
+  "₈": "_8",
+  "₉": "_9",
+  ₙ: "_n",
+};
+const UNICODE_MATH_PATTERN =
+  /[−×÷±≠≤≥≈∞θαβγδλπΔμσφω²³⁴⁵⁶⁷⁸⁹⁰⁺⁻ⁿ₀₁₂₃₄₅₆₇₈₉ₙ]|°(?![CFK]\b)/g;
 
 /**
  * Normalizes plain text math expressions, converting trig functions,
@@ -148,9 +143,9 @@ function normalizeMathString(input) {
   let str = input;
 
   // Apply unicode replacements
-  for (const [pattern, replacement] of UNICODE_MATH_MAP) {
-    str = str.replace(pattern, replacement);
-  }
+  str = str.replace(UNICODE_MATH_PATTERN, (symbol) =>
+    symbol === "°" ? "^\\circ " : UNICODE_MATH_MAP[symbol],
+  );
 
   // Convert raw square root symbols: √16, √(x+y), √x
   str = str.replace(/√\(([^)]+)\)/g, "\\sqrt{$1}");
@@ -249,8 +244,7 @@ function isLikelyMathExpression(text) {
 }
 
 const MAX_FORMULA_LENGTH = 2000;
-const RENDER_CACHE_MAX = 500;
-const renderCache = new Map();
+const renderCache = createBoundedTextCache();
 const ESCAPED_DOLLAR_SENTINEL = "\uE000";
 
 function replaceEscapedDollars(str, replacement) {
@@ -293,6 +287,12 @@ function processAndRenderMath(str, katex, defaultDisplay = false) {
   const protectedStr = replaceEscapedDollars(str, ESCAPED_DOLLAR_SENTINEL);
   const normalized = normalizeMathString(protectedStr);
 
+  // Protect generated markup before the standalone pass. KaTeX embeds raw
+  // TeX in its MathML annotation; scanning generated HTML again used to
+  // render fractions inside that annotation a second time.
+  let marker = "<!--trst-math:";
+  while (normalized.includes(marker)) marker += "x";
+  const fragments = [];
   // 1. Process explicit math delimiters: $$, \[\], \(\), $
   let result = normalized.replace(
     /\$\$([\s\S]*?)\$\$|\\\[([\s\S]*?)\\\]|\\\(([\s\S]*?)\\\)|\$([^$]+?)\$/g,
@@ -315,7 +315,9 @@ function processAndRenderMath(str, katex, defaultDisplay = false) {
         !!block2 ||
         match.startsWith("$$") ||
         match.startsWith("\\[");
-      return renderKatexFormula(katex, eq, isDisplay);
+      const index =
+        fragments.push(renderKatexFormula(katex, eq, isDisplay)) - 1;
+      return marker + index + "-->";
     },
   );
 
@@ -332,6 +334,13 @@ function processAndRenderMath(str, katex, defaultDisplay = false) {
       return renderKatexFormula(katex, match, defaultDisplay);
     },
   );
+
+  if (fragments.length) {
+    result = result.replace(
+      new RegExp(marker + "(\\d+)-->", "g"),
+      (_, index) => fragments[Number(index)],
+    );
+  }
 
   // 3. Fallback: if the whole input is a pure single math equation (e.g. in test options like "A. 29/8" or "sqrt(5)")
   if (!result.includes('class="katex"') && isPureMathLine(normalized.trim())) {
@@ -484,9 +493,6 @@ function formatAndSanitize(decodedInput, katex, display) {
   const cacheKey = `${katex ? 1 : 0}:${display ? 1 : 0}:${nfcInput}`;
   const cached = renderCache.get(cacheKey);
   if (cached !== undefined) {
-    // Refresh LRU recency
-    renderCache.delete(cacheKey);
-    renderCache.set(cacheKey, cached);
     return cached;
   }
   const renderedMath = katex
@@ -494,14 +500,11 @@ function formatAndSanitize(decodedInput, katex, display) {
     : replaceEscapedDollars(nfcInput, "$");
   const formattedTables = formatExplanationTables(renderedMath);
   const sanitized = sanitizeHtml(formattedTables);
-  if (renderCache.size >= RENDER_CACHE_MAX) {
-    renderCache.delete(renderCache.keys().next().value);
-  }
   renderCache.set(cacheKey, sanitized);
   return sanitized;
 }
 
-export default function MathRenderer({
+function MathRenderer({
   text,
   content,
   children,
@@ -512,53 +515,55 @@ export default function MathRenderer({
   const rawInput =
     text ?? content ?? (typeof children === "string" ? children : "") ?? "";
 
-  const [html, setHtml] = useState(() => {
-    if (!rawInput) return "";
-    const decodedInput = decodeHtmlEntities(String(rawInput));
-    if (katexInstance && hasMathMarkup(decodedInput)) {
-      return formatAndSanitize(decodedInput, katexInstance, display);
+  const decodedInput = useMemo(
+    () => (rawInput ? decodeHtmlEntities(String(rawInput)) : ""),
+    [rawInput],
+  );
+  const needsMath = useMemo(() => hasMathMarkup(decodedInput), [decodedInput]);
+  const [resolved, setResolved] = useState(null);
+  const rendered = useMemo(() => {
+    if (!decodedInput) return { value: "", pending: false };
+    if (!needsMath || katexInstance) {
+      return {
+        value: formatAndSanitize(
+          decodedInput,
+          needsMath ? katexInstance : null,
+          display,
+        ),
+        pending: false,
+      };
     }
-    return formatAndSanitize(decodedInput, null, display);
-  });
+    return {
+      value: formatAndSanitize(decodedInput, null, display),
+      pending: true,
+    };
+  }, [decodedInput, needsMath, display]);
+  // A new question must never display the prior question's markup even for a
+  // frame while the asynchronously imported renderer is still loading.
+  const html =
+    resolved?.input === decodedInput && resolved.display === display
+      ? resolved.value
+      : rendered.value;
 
   useEffect(() => {
-    if (!rawInput) {
-      setHtml("");
-      return;
-    }
-    const decodedInput = decodeHtmlEntities(String(rawInput));
-    if (!hasMathMarkup(decodedInput)) {
-      setHtml((prev) => {
-        const next = formatAndSanitize(decodedInput, null, display);
-        return prev === next ? prev : next;
-      });
-      return;
-    }
-
-    if (katexInstance) {
-      const next = formatAndSanitize(decodedInput, katexInstance, display);
-      setHtml((prev) => (prev === next ? prev : next));
-      return;
-    }
-
+    if (!rendered.pending) return;
     let cancelled = false;
     loadKatex()
       .then((katex) => {
         if (cancelled) return;
-        const next = formatAndSanitize(decodedInput, katex, display);
-        setHtml((prev) => (prev === next ? prev : next));
+        setResolved({
+          input: decodedInput,
+          display,
+          value: formatAndSanitize(decodedInput, katex, display),
+        });
       })
       .catch(() => {
-        if (!cancelled) {
-          const next = formatAndSanitize(decodedInput, null, display);
-          setHtml((prev) => (prev === next ? prev : next));
-        }
+        // The current sanitized preview remains visible.
       });
-
     return () => {
       cancelled = true;
     };
-  }, [rawInput, display]);
+  }, [decodedInput, display, rendered]);
 
   const hasBlockTags =
     /<(?:p|div|table|ul|ol|li|h[1-6]|blockquote)/i.test(html) ||
@@ -585,3 +590,5 @@ export default function MathRenderer({
     />
   );
 }
+
+export default memo(MathRenderer);

@@ -35,7 +35,7 @@ export const setSessionActive = (value) => {
 // via the onAuthFailure hook so the factory stays framework-agnostic.
 const onAuthFailure = () => {
   const wasActive = sessionActive;
-  sessionActive = false;
+  setSessionActive(false);
   if (wasActive && typeof window !== "undefined") {
     window.dispatchEvent(new Event("unauthorized"));
   }
@@ -148,6 +148,10 @@ export const getErrorMessage = (error, fallback = "") => {
 // other subscribers) or explicitly opts out with `{ dedup: false }`.
 // ============================================================
 const inFlightGets = new Map();
+export const invalidateGetFlights = () => {
+  authEpoch += 1;
+  inFlightGets.clear();
+};
 
 // The dedup key MUST cover everything about a call that changes the request or
 // the response shape. Keying on url+params alone meant a concurrent caller was

@@ -60,6 +60,19 @@ export function readResultAttempt(search, state) {
   return { attemptId, invalid: fromState != null && !attemptId };
 }
 
+// Modern public attempt IDs are canonical across start/submit/result. Legacy
+// numeric requests can be resolved to a different public ID by the exact API,
+// but two conflicting numeric IDs must also never be treated as the same row.
+export function matchesRequestedAttempt(requested, returned) {
+  if (requested == null) return true;
+  const expected = String(requested);
+  if (expected.startsWith("att_")) return String(returned) === expected;
+  if (/^\d+$/.test(expected) && /^\d+$/.test(String(returned))) {
+    return String(returned) === expected;
+  }
+  return true;
+}
+
 // Keep review targeting in the URL: history.state is not carried by copied links.
 export function reviewHref(
   path,

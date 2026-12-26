@@ -1,12 +1,10 @@
 import { useState, useRef, useEffect } from "react";
-import { logger } from "@trstprep/shared-config";
 import { X, ExternalLink, Shield } from "lucide-react";
-import api from "../../lib/api";
 import { useAuth } from "../../providers/AuthContext";
-import videoTelemetry from "../../lib/telemetry/videoTelemetry";
 import DynamicWatermark from "./VideoPlayer/DynamicWatermark.jsx";
 import { getEmbedInfo } from "./VideoPlayer/EmbedResolver.js";
-import { getAccountId, getAccountStorageKey } from "../../lib/accountStorage";
+import { validVideoTimestamp } from "./VideoPlayer/videoTimestamp.js";
+import { formatTime } from "../../lib/format.js";
 import NativePlayer from "./VideoPlayer/NativePlayer.jsx";
 
 // FortSpy player removed — standard HTML5 NativePlayer and YouTube/embed modes are canonical.
@@ -17,21 +15,11 @@ export default function VideoPlayer({
   videoData,
   inline = false,
   forcePlayer = "auto",
+  startAt = null,
 }) {
   const { user } = useAuth();
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [, setCurrentTime] = useState(0);
-  const [duration, _setDuration] = useState(0);
   const [showSecurityInfo, setShowSecurityInfo] = useState(false);
-  const [_savedProgress, setSavedProgress] = useState({
-    lastTimestamp: 0,
-    totalTimeSpent: 0,
-  });
-  const [_showResumeBanner, _setShowResumeBanner] = useState(false);
   const overlayRef = useRef(null);
-  const viewRecordedRef = useRef(false);
-  const watchTimeSecondsRef = useRef(0);
-
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e) => {
@@ -79,89 +67,8 @@ export default function VideoPlayer({
     };
   }, [isOpen, inline, onClose]);
 
-  const accountId = getAccountId(user);
-  const viewerId = user?.id ?? null;
   const isEncrypted = videoData?.isEncrypted || false;
   const encryptionType = videoData?.encryptionType || "Standard";
-  const videoId = videoData?.publicId || videoData?.id || videoData?._id;
-
-  useEffect(() => {
-    if (isOpen && videoId) {
-      const progressKey = getAccountStorageKey(`video_progress_${videoId}`, {
-        id: accountId,
-      });
-      let initialOffset = 0;
-      try {
-        const localProgress = JSON.parse(
-          localStorage.getItem(progressKey) || "{}",
-        );
-        initialOffset = Number(localProgress?.lastTimestamp) || 0;
-      } catch {}
-      videoTelemetry.startSession({
-        videoId,
-        duration,
-        initialOffset,
-        videoTitle: videoData?.title || "",
-        userId: viewerId,
-      });
-    }
-    return () => videoTelemetry.endSession();
-  }, [isOpen, videoId, duration, videoData?.title, accountId, viewerId]);
-
-  useEffect(() => {
-    if (!isOpen || !videoId) return;
-    viewRecordedRef.current = false;
-    watchTimeSecondsRef.current = 0;
-    const localKey = getAccountStorageKey(`video_progress_${videoId}`, {
-      id: accountId,
-    });
-    let localData = null;
-    try {
-      const raw =
-        typeof window !== "undefined" ? localStorage.getItem(localKey) : null;
-      if (raw) localData = JSON.parse(raw);
-    } catch {}
-    setSavedProgress(localData || { lastTimestamp: 0, totalTimeSpent: 0 });
-    _setShowResumeBanner((localData?.lastTimestamp || 0) > 3);
-    if (accountId === "guest") return;
-    const controller = new AbortController();
-    api
-      .get(`/api/videos/${videoId}/progress`, { signal: controller.signal })
-      .then((res) => {
-        if (controller.signal.aborted) return;
-        if (res.data?.success && res.data?.data) {
-          const apiData = res.data.data;
-          if ((apiData.updatedAt ?? 0) >= (localData?.updatedAt ?? 0)) {
-            setSavedProgress(apiData);
-            _setShowResumeBanner((apiData.lastTimestamp || 0) > 3);
-          }
-        }
-      })
-      .catch((err) => {
-        if (controller.signal.aborted) return;
-        if (import.meta.env.DEV)
-          logger.warn("[VideoPlayer] Failed to fetch server progress:", err);
-      });
-    return () => controller.abort();
-  }, [isOpen, videoId, accountId]);
-
-  useEffect(() => {
-    if (!isPlaying || !videoId) return;
-    if (!viewRecordedRef.current) {
-      viewRecordedRef.current = true;
-      api.post(`/api/videos/${videoId}/view`).catch((err) => {
-        if (import.meta.env.DEV)
-          logger.warn("[VideoPlayer] Failed to record view event:", err);
-      });
-    }
-  }, [isPlaying, videoId]);
-
-  useEffect(() => {
-    if (!isOpen) {
-      setIsPlaying(false);
-      setCurrentTime(0);
-    }
-  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -187,7 +94,10 @@ export default function VideoPlayer({
         "aria-label": "Video player",
       };
 
-  const embedInfo = getEmbedInfo(videoData?.url || videoData?.videoUrl || "");
+  const embedInfo = getEmbedInfo(
+    videoData?.url || videoData?.videoUrl || "",
+    startAt,
+  );
 
   // Player mode resolution: "auto" picks embed if embedInfo, otherwise native HTML5.
   const requested = (forcePlayer || "auto").toLowerCase();
@@ -291,6 +201,16 @@ export default function VideoPlayer({
               </button>
             </div>
           </div>
+          {validVideoTimestamp(startAt) && (
+            <p
+              role="status"
+              className="px-4 py-2 text-xs bg-slate-900 text-slate-200"
+            >
+              {embedInfo.timestampSupported
+                ? `Requested start: ${formatTime(startAt)}. The hosted player controls playback.`
+                : `This provider cannot open at a timestamp. Seek manually to ${formatTime(startAt)} if available.`}
+            </p>
+          )}
           <div className="relative w-full" style={{ paddingBottom: "56.25%" }}>
             <DynamicWatermark user={user} />
             <iframe
@@ -342,6 +262,7 @@ export default function VideoPlayer({
         )}
         <NativePlayer
           videoData={videoData}
+          startAt={startAt}
           user={user}
           onClose={onClose}
           isEncrypted={isEncrypted}

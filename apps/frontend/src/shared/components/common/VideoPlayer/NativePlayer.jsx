@@ -19,6 +19,10 @@ import DynamicWatermark from "./DynamicWatermark.jsx";
 import videoTelemetry from "../../../lib/telemetry/videoTelemetry";
 import { formatTime } from "../../../lib/format.js";
 import {
+  nativeTimestampTarget,
+  validVideoTimestamp,
+} from "./videoTimestamp.js";
+import {
   getAccountId,
   getAccountStorageKey,
 } from "../../../lib/accountStorage";
@@ -30,6 +34,7 @@ import {
  */
 export default function NativePlayer({
   videoData,
+  startAt = null,
   user,
   onClose,
   isEncrypted,
@@ -55,9 +60,83 @@ export default function NativePlayer({
   });
   const [showResumeBanner, setShowResumeBanner] = useState(false);
   const viewRecordedRef = useRef(false);
+  const playerSessionRef = useRef(null);
+  const [seekMessage, setSeekMessage] = useState("");
 
   const videoId = videoData?.publicId || videoData?.id || videoData?._id;
   const accountId = getAccountId(user);
+
+  const ownsSession = () =>
+    Boolean(
+      playerSessionRef.current &&
+      videoTelemetry.currentSession === playerSessionRef.current,
+    );
+
+  // Native playback, not an iframe mount or a requested timestamp, owns the
+  // telemetry session. A seek by itself is not time spent watching.
+  useEffect(() => {
+    return () => {
+      if (
+        playerSessionRef.current &&
+        videoTelemetry.currentSession === playerSessionRef.current
+      ) {
+        videoTelemetry.endSession();
+      }
+      playerSessionRef.current = null;
+    };
+  }, [videoId, accountId, videoData?.url, videoData?.videoUrl]);
+
+  useEffect(() => {
+    if (!validVideoTimestamp(startAt)) {
+      setSeekMessage("");
+      return;
+    }
+    const video = videoRef.current;
+    if (!video) return;
+    let applied = false;
+    let target = null;
+    setSeekMessage(`Requested start: ${formatTime(startAt)}`);
+    const confirmSeek = () => {
+      if (target !== null && Math.abs(video.currentTime - target) < 1) {
+        setCurrentTime(video.currentTime);
+        setSeekMessage(
+          `Video position: ${formatTime(video.currentTime)}${target !== startAt ? " (end of available video)" : ""}`,
+        );
+      }
+    };
+    const apply = () => {
+      if (applied) return;
+      applied = true;
+      target = nativeTimestampTarget(startAt, video.duration);
+      if (target === null) {
+        setSeekMessage(
+          `Automatic seek unavailable. Seek manually to ${formatTime(startAt)} if available.`,
+        );
+        return;
+      }
+      try {
+        video.currentTime = target;
+        if (!video.seeking) confirmSeek();
+      } catch {
+        setSeekMessage(
+          `Automatic seek unavailable. Seek manually to ${formatTime(startAt)} if available.`,
+        );
+      }
+    };
+    const failed = () =>
+      setSeekMessage(
+        `Video unavailable; could not seek to ${formatTime(startAt)}.`,
+      );
+    video.addEventListener("loadedmetadata", apply);
+    video.addEventListener("seeked", confirmSeek);
+    video.addEventListener("error", failed);
+    if (video.readyState >= 1) apply();
+    return () => {
+      video.removeEventListener("loadedmetadata", apply);
+      video.removeEventListener("seeked", confirmSeek);
+      video.removeEventListener("error", failed);
+    };
+  }, [startAt, videoData?.url, videoData?.videoUrl]);
 
   // throttle helper for mousemove ( ~100ms )
   const throttleRef = useRef(null);
@@ -78,12 +157,20 @@ export default function NativePlayer({
     if (!video) return;
     const handleTimeUpdate = () => {
       setCurrentTime(video.currentTime);
-      videoTelemetry.trackTimeUpdate(video.currentTime, video.duration);
+      if (
+        playerSessionRef.current &&
+        videoTelemetry.currentSession === playerSessionRef.current
+      )
+        videoTelemetry.trackTimeUpdate(video.currentTime, video.duration);
     };
     const handleDurationChange = () => setDuration(video.duration);
     const handleEnded = () => {
       setIsPlaying(false);
-      videoTelemetry.trackComplete();
+      if (
+        playerSessionRef.current &&
+        videoTelemetry.currentSession === playerSessionRef.current
+      )
+        videoTelemetry.trackComplete();
     };
     video.addEventListener("timeupdate", handleTimeUpdate);
     video.addEventListener("durationchange", handleDurationChange);
@@ -109,8 +196,10 @@ export default function NativePlayer({
       if (raw) localData = JSON.parse(raw);
     } catch {}
     setSavedProgress(localData || { lastTimestamp: 0, totalTimeSpent: 0 });
-    setShowResumeBanner((localData?.lastTimestamp || 0) > 3);
-  }, [videoId, accountId]);
+    setShowResumeBanner(
+      !validVideoTimestamp(startAt) && (localData?.lastTimestamp || 0) > 3,
+    );
+  }, [videoId, accountId, startAt]);
 
   useEffect(() => {
     if (!isPlaying || !videoId) return;
@@ -125,18 +214,42 @@ export default function NativePlayer({
     }
   }, [isPlaying, videoId]);
 
+  const handlePlaying = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    setIsPlaying(true);
+    if (!videoId) return;
+    if (!ownsSession()) {
+      videoTelemetry.startSession({
+        videoId,
+        videoTitle: videoData?.title || "",
+        userId: user?.id ?? user?._id ?? null,
+        duration: Number.isFinite(video.duration) ? video.duration : 0,
+        initialOffset: video.currentTime,
+        deferInitialProgress: true,
+        watchBasedProgress: validVideoTimestamp(startAt),
+      });
+      playerSessionRef.current = videoTelemetry.currentSession;
+    }
+    if (!videoTelemetry.currentSession?.isPlaying)
+      videoTelemetry.trackPlay(video.currentTime);
+  };
+  const pauseTelemetry = () => {
+    const video = videoRef.current;
+    if (video && ownsSession() && videoTelemetry.currentSession.isPlaying) {
+      videoTelemetry.trackPause(video.currentTime);
+    }
+  };
+  const handlePause = () => {
+    setIsPlaying(false);
+    if (!videoRef.current?.ended) pauseTelemetry();
+  };
   const togglePlay = useCallback(() => {
     const video = videoRef.current;
     if (!video) return;
-    if (isPlaying) {
-      video.pause();
-      videoTelemetry.trackPause(video.currentTime);
-    } else {
-      video.play();
-      videoTelemetry.trackPlay(video.currentTime);
-    }
-    setIsPlaying(!isPlaying);
-  }, [isPlaying]);
+    if (!video.paused) video.pause();
+    else video.play()?.catch(() => setIsPlaying(false));
+  }, []);
 
   const handleSeek = useCallback(
     (e) => {
@@ -145,7 +258,11 @@ export default function NativePlayer({
       const rect = e.currentTarget.getBoundingClientRect();
       const pos = (e.clientX - rect.left) / rect.width;
       const target = pos * duration;
-      videoTelemetry.trackSeek(video.currentTime, target);
+      if (
+        playerSessionRef.current &&
+        videoTelemetry.currentSession === playerSessionRef.current
+      )
+        videoTelemetry.trackSeek(video.currentTime, target);
       video.currentTime = target;
     },
     [duration],
@@ -157,7 +274,11 @@ export default function NativePlayer({
       if (!video) return;
       const from = video.currentTime;
       const next = Math.max(0, Math.min(duration, target));
-      videoTelemetry.trackSeek(from, next);
+      if (
+        playerSessionRef.current &&
+        videoTelemetry.currentSession === playerSessionRef.current
+      )
+        videoTelemetry.trackSeek(from, next);
       video.currentTime = next;
     },
     [duration],
@@ -205,7 +326,11 @@ export default function NativePlayer({
   const changePlaybackRate = useCallback((rate) => {
     const video = videoRef.current;
     if (!video) return;
-    videoTelemetry.trackRateChange(rate, video.currentTime);
+    if (
+      playerSessionRef.current &&
+      videoTelemetry.currentSession === playerSessionRef.current
+    )
+      videoTelemetry.trackRateChange(rate, video.currentTime);
     video.playbackRate = rate;
     setPlaybackRate(rate);
     setShowSettings(false);
@@ -257,6 +382,14 @@ export default function NativePlayer({
       onMouseLeave={() => isPlaying && setShowControls(false)}
       onContextMenu={(e) => e.preventDefault()}
     >
+      {seekMessage && (
+        <p
+          role="status"
+          className="text-xs text-slate-200 bg-slate-900 px-3 py-2"
+        >
+          {seekMessage}
+        </p>
+      )}
       <div className="relative w-full" style={{ paddingBottom: "56.25%" }}>
         <DynamicWatermark user={user} />
 
@@ -301,6 +434,11 @@ export default function NativePlayer({
           className="absolute inset-0 w-full h-full object-contain bg-black"
           src={videoData?.url || videoData?.videoUrl || ""}
           onClick={togglePlay}
+          onPlaying={handlePlaying}
+          onPause={handlePause}
+          onWaiting={pauseTelemetry}
+          onStalled={pauseTelemetry}
+          aria-label={videoData?.title || "Video"}
         />
 
         <button

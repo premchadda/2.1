@@ -1,4 +1,3 @@
-import dotenv from "dotenv";
 import path from "path";
 import fs from "fs";
 import { fileURLToPath } from "url";
@@ -7,10 +6,7 @@ import crypto from "crypto";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const backendEnvPath = path.join(__dirname, "../apps/backend/.env");
-if (fs.existsSync(backendEnvPath)) {
-  dotenv.config({ path: backendEnvPath });
-}
+const syllabusPath = path.join(__dirname, "../content-pipeline/raw-sources/reference-data/Master Syllabus.txt");
 
 // Helper to convert string to URL-safe slug
 function toSlug(text) {
@@ -96,32 +92,62 @@ function buildTree(lines) {
 
 // Normalize & map subject names to DB records
 const SUBJECT_MAP = {
-  "mathematics": { id: 22, name: "Quantitative Aptitude" },
-  "reasoning": { id: 2, name: "General Intelligence" },
-  "english language & comprehension": { id: 3, name: "English Language" },
-  "computer knowledge": { id: 15, name: "Computer Knowledge" },
-  "history": { id: 12, name: "History" },
-  "geography": { id: 13, name: "Geography" },
-  "indian polity": { id: 16, name: "Polity" },
-  "economics": { id: 17, name: "Economy" },
-  "physics": { id: 8, name: "Physics" },
-  "chemistry (रसायन विज्ञान)": { id: 9, name: "Chemistry" },
-  "biology (जीव विज्ञान)": { id: 10, name: "Biology" },
-  "static gk (स्थिर सामान्य ज्ञान)": { id: 30, name: "Static GK" },
-  "current affairs (समसामयिक घटनाएँ)": { id: 11, name: "Current Affairs" }
+  "mathematics": { name: "Quantitative Aptitude" },
+  "reasoning": { name: "General Intelligence" },
+  "english language & comprehension": { name: "English Language" },
+  "computer knowledge": { name: "Computer Knowledge" },
+  "history": { name: "History" },
+  "geography": { name: "Geography" },
+  "indian polity": { name: "Polity" },
+  "economics": { name: "Economy" },
+  "physics": { name: "Physics" },
+  "chemistry (रसायन विज्ञान)": { name: "Chemistry" },
+  "biology (जीव विज्ञान)": { name: "Biology" },
+  "static gk (स्थिर सामान्य ज्ञान)": { name: "Static GK" },
+  "current affairs (समसामयिक घटनाएँ)": { name: "Current Affairs" }
 };
 
 async function main() {
-  const dryRun = process.argv.includes("--execute") ? false : true;
-  console.log(`=== SYLLABUS SYNC SCRIPT (${dryRun ? "DRY RUN MODE" : "EXECUTE MODE"}) ===\n`);
+  const execute = process.argv.includes("--execute");
+  const rehearse = process.argv.includes("--rehearse");
+  const dryRun = !execute && !rehearse;
+  const parseOnly = process.argv.includes("--parse-only");
+  let client;
+  let transaction=false;
+  console.log(`=== SYLLABUS SYNC SCRIPT (${parseOnly ? "OFFLINE PARSE MODE" : rehearse ? "ROLLBACK REHEARSAL MODE" : dryRun ? "DRY RUN MODE" : "EXECUTE MODE"}) ===\n`);
   
   try {
-    const { pool } = await import('../apps/backend/src/infrastructure/database/postgres-helpers.js');
-    
-    // 1. Read and parse Master Syllabus.txt
-    const filePath = path.join(__dirname, "../docs/reference-data/Master Syllabus.txt");
-    const fileContent = fs.readFileSync(filePath, "utf8");
+    // Source-only validation must not load a credential file or initialize
+    // any database pool. Never combine this explicit offline mode with writes.
+    if ((parseOnly && !dryRun) || (execute && rehearse)) throw new Error("Choose only one of --parse-only, --execute, or --rehearse");
+    const fileContent = fs.readFileSync(syllabusPath, "utf8");
     const rawTree = buildTree(fileContent.split('\n'));
+    if (parseOnly) {
+      const countNodes = (node) => 1 + node.children.reduce((sum, child) => sum + countNodes(child), 0);
+      console.log(`Parsed ${countNodes(rawTree) - 1} syllabus nodes across ${rawTree.children.length} top-level branches (offline; no database).`);
+      return;
+    }
+    // Explicit rollback rehearsal must never load deployment credentials.
+    // The ordinary CLI targets an explicitly configured application DB.
+    if (rehearse || process.env.TRSTPREP_DISPOSABLE_BOOTSTRAP === "1") {
+      const {requireDisposableDatabaseUrl}=await import("./disposable-database.mjs");
+      requireDisposableDatabaseUrl();
+    }
+    if (!process.env.DATABASE_URL) throw new Error("Explicit DATABASE_URL required (or --parse-only)");
+    const { default: pg }=await import("pg");
+    const connectionUrl=new URL(process.env.DATABASE_URL);
+    const local=["127.0.0.1","localhost","[::1]"].includes(connectionUrl.hostname);
+    client=new pg.Client({connectionString:connectionUrl.toString(), ssl:local?false:{rejectUnauthorized:true}, connectionTimeoutMillis:5000});
+    await client.connect();
+    const pool=client;
+    await pool.query(dryRun?"BEGIN READ ONLY":"BEGIN");
+    transaction=true;
+    const relations=await pool.query(`SELECT to_regclass('public.subject_units') AS units,
+      to_regclass('public.subject_chapters') AS chapters,
+      to_regclass('public.subject_topics') AS topics,
+      to_regclass('public.subject_subtopics') AS subtopics,
+      to_regclass('public.subjects') AS subjects`);
+    if(Object.values(relations.rows[0]).some(value=>value===null)) throw new Error("Unsupported syllabus schema: expected canonical subject_* tables");
     
     // Discard overview tree summary first so we don't match empty summary subjects
     rawTree.children = rawTree.children.filter(c => c.name !== "SSC + Railway Master Syllabus");
@@ -184,6 +210,21 @@ async function main() {
     }
     findSubjectNodes(rawTree);
     
+    // Resolve every declared canonical name before any hierarchy write.
+    // Numeric IDs differ across reseeds; ambiguous/missing names require
+    // explicit operator mapping rather than silently choosing a subject.
+    const mappedNames=[...new Set(identifiedSubjects.map(s=>s.mapInfo.name))];
+    const resolved=await pool.query(
+      "SELECT id,name FROM public.subjects WHERE lower(name)=ANY($1::text[]) AND is_active IS TRUE AND is_deleted IS NOT TRUE",
+      [mappedNames.map(name=>name.toLowerCase())],
+    );
+    const idsByName=new Map();
+    for(const name of mappedNames) {
+      const candidates=resolved.rows.filter(row=>row.name.toLowerCase()===name.toLowerCase());
+      if(candidates.length!==1) throw new Error(`Canonical subject mapping requires exactly one active match for "${name}" (found ${candidates.length}); no writes applied`);
+      idsByName.set(name,candidates[0].id);
+    }
+    for(const item of identifiedSubjects) item.mapInfo={...item.mapInfo,id:idsByName.get(item.mapInfo.name)};
     console.log(`Processed syllabus structure. Subjects identified (${identifiedSubjects.length}):`);
     identifiedSubjects.forEach(s => console.log(`- "${s.subjectNode.name}" maps to DB Subject: "${s.mapInfo.name}" (ID: ${s.mapInfo.id}) with ${s.subjectNode.children.length} sub-nodes`));
     console.log();
@@ -221,11 +262,12 @@ async function main() {
         
         // Check if unit exists
         const unitExists = await pool.query(
-          "SELECT id FROM units WHERE subject_id = $1 AND (slug = $2 OR LOWER(name) = $3)",
+          "SELECT id FROM public.subject_units WHERE subject_id = $1 AND is_deleted IS NOT TRUE AND (slug = $2 OR LOWER(name) = $3)",
           [subjectId, unitSlug, unitName.toLowerCase()]
         );
         
         let unitId;
+        if(unitExists.rows.length>1) throw new Error("Ambiguous existing unit");
         if (unitExists.rows.length > 0) {
           unitId = unitExists.rows[0].id;
           stats.unitsExisting++;
@@ -234,10 +276,10 @@ async function main() {
           stats.unitsInserted++;
           if (dryRun) {
             console.log(`  [DRY RUN] Will INSERT Unit: "${unitName}"`);
-            unitId = 99999 + stats.unitsInserted; // dummy ID
+            unitId = -stats.unitsInserted; // dummy ID
           } else {
             const insertRes = await pool.query(
-              `INSERT INTO units (name, slug, subject_id, is_active, created_at, updated_at)
+              `INSERT INTO public.subject_units (name, slug, subject_id, is_active, created_at, updated_at)
                VALUES ($1, $2, $3, true, NOW(), NOW()) RETURNING id`,
               [unitName, unitSlug, subjectId]
             );
@@ -252,12 +294,13 @@ async function main() {
           const chapterSlug = toSlug(chapterTitle);
           
           // Check if chapter exists
-          const chapterExists = await pool.query(
-            "SELECT id FROM chapters WHERE unit_id = $1 AND (slug = $2 OR LOWER(title) = $3)",
+          const chapterExists = unitId<0 ? {rows:[]} : await pool.query(
+            "SELECT id FROM public.subject_chapters WHERE unit_id = $1 AND is_deleted IS NOT TRUE AND (slug = $2 OR LOWER(title) = $3)",
             [unitId, chapterSlug, chapterTitle.toLowerCase()]
           );
           
           let chapterId;
+          if(chapterExists.rows.length>1) throw new Error("Ambiguous existing chapter");
           if (chapterExists.rows.length > 0) {
             chapterId = chapterExists.rows[0].id;
             stats.chaptersExisting++;
@@ -265,11 +308,11 @@ async function main() {
             stats.chaptersInserted++;
             if (dryRun) {
               console.log(`    [DRY RUN] Will INSERT Chapter: "${chapterTitle}"`);
-              chapterId = 99999 + stats.chaptersInserted; // dummy ID
+              chapterId = -stats.chaptersInserted; // dummy ID
             } else {
               const uuid = crypto.randomUUID();
               const insertRes = await pool.query(
-                `INSERT INTO chapters (unit_id, subject_id, title, slug, is_active, public_id_uuid, created_at, updated_at)
+                `INSERT INTO public.subject_chapters (unit_id, subject_id, title, slug, is_active, public_id_uuid, created_at, updated_at)
                  VALUES ($1, $2, $3, $4, true, $5, NOW(), NOW()) RETURNING id`,
                 [unitId, subjectId, chapterTitle, chapterSlug, uuid]
               );
@@ -302,10 +345,16 @@ async function main() {
     // 4. Verify duplicate entries in the database
     await verifyDuplicatesInDb(pool);
     
-    process.exit(0);
+    await pool.query(dryRun||rehearse?"ROLLBACK":"COMMIT");
+    transaction=false;
+    console.log(rehearse?"Rehearsal completed; all hierarchy changes rolled back.":dryRun?"Read-only plan completed.":"Transaction committed.");
   } catch (error) {
-    console.error('ERROR:', error);
-    process.exit(1);
+    if(transaction) await client.query("ROLLBACK").catch(()=>{});
+    transaction=false;
+    console.error('ERROR:', error.message);
+    process.exitCode=1;
+  } finally {
+    if(client) await client.end().catch(()=>{});
   }
 }
 
@@ -314,7 +363,7 @@ async function generateUniqueTopicSlug(pool, baseSlug) {
   let slug = baseSlug;
   let counter = 1;
   while (true) {
-    const res = await pool.query("SELECT id FROM topics WHERE slug = $1", [slug]);
+    const res = await pool.query("SELECT id FROM public.subject_topics WHERE slug = $1", [slug]);
     if (res.rows.length === 0) {
       return slug;
     }
@@ -334,18 +383,19 @@ async function processTopicOrSubtopic(pool, node, parentTopicId, chapterId, subj
     // Check if topic exists under this parent context
     let existing;
     if (parentTopicId) {
-      existing = await pool.query(
-        "SELECT id FROM topics WHERE parent_topic_id = $1 AND (slug = $2 OR LOWER(name) = $3)",
+      existing = parentTopicId<0 ? {rows:[]} : await pool.query(
+        "SELECT id FROM public.subject_topics WHERE parent_topic_id = $1 AND is_deleted IS NOT TRUE AND (slug = $2 OR LOWER(name) = $3)",
         [parentTopicId, topicSlug, nodeName.toLowerCase()]
       );
     } else {
-      existing = await pool.query(
-        "SELECT id FROM topics WHERE chapter_id = $1 AND parent_topic_id IS NULL AND (slug = $2 OR LOWER(name) = $3)",
+      existing = chapterId<0 ? {rows:[]} : await pool.query(
+        "SELECT id FROM public.subject_topics WHERE chapter_id = $1 AND parent_topic_id IS NULL AND is_deleted IS NOT TRUE AND (slug = $2 OR LOWER(name) = $3)",
         [chapterId, topicSlug, nodeName.toLowerCase()]
       );
     }
     
     let topicId;
+    if(existing.rows.length>1) throw new Error("Ambiguous existing syllabus node");
     if (existing.rows.length > 0) {
       topicId = existing.rows[0].id;
       stats.topicsExisting++;
@@ -353,12 +403,12 @@ async function processTopicOrSubtopic(pool, node, parentTopicId, chapterId, subj
       stats.topicsInserted++;
       if (dryRun) {
         // console.log(`      [DRY RUN] Will INSERT Topic: "${nodeName}" (parentTopicId: ${parentTopicId}, chapterId: ${chapterId})`);
-        topicId = 99999 + stats.topicsInserted;
+        topicId = -stats.topicsInserted;
       } else {
         const uniqueSlug = await generateUniqueTopicSlug(pool, topicSlug);
         const uuid = crypto.randomUUID();
         const insertRes = await pool.query(
-          `INSERT INTO topics (name, slug, subject, subject_id, chapter_id, parent_topic_id, is_active, public_id_uuid, created_at, updated_at)
+          `INSERT INTO public.subject_topics (name, slug, subject, subject_id, chapter_id, parent_topic_id, is_active, public_id_uuid, created_at, updated_at)
            VALUES ($1, $2, $3, $4, $5, $6, true, $7, NOW(), NOW()) RETURNING id`,
           [nodeName, uniqueSlug, subjectName, subjectId, parentTopicId ? null : chapterId, parentTopicId, uuid]
         );
@@ -379,11 +429,12 @@ async function processTopicOrSubtopic(pool, node, parentTopicId, chapterId, subj
       // If a leaf node has no parentTopicId (directly under chapter?), treat it as a topic instead of subtopic
       // since subtopics MUST have a topic_id FK constraint!
       const topicSlug = toSlug(nodeName);
-      const existing = await pool.query(
-        "SELECT id FROM topics WHERE chapter_id = $1 AND parent_topic_id IS NULL AND (slug = $2 OR LOWER(name) = $3)",
+      const existing = chapterId<0 ? {rows:[]} : await pool.query(
+        "SELECT id FROM public.subject_topics WHERE chapter_id = $1 AND parent_topic_id IS NULL AND is_deleted IS NOT TRUE AND (slug = $2 OR LOWER(name) = $3)",
         [chapterId, topicSlug, nodeName.toLowerCase()]
       );
-      if (existing.rows.length > 0) {
+      if(existing.rows.length>1) throw new Error("Ambiguous existing syllabus node");
+    if (existing.rows.length > 0) {
         stats.topicsExisting++;
       } else {
         stats.topicsInserted++;
@@ -393,7 +444,7 @@ async function processTopicOrSubtopic(pool, node, parentTopicId, chapterId, subj
           const uniqueSlug = await generateUniqueTopicSlug(pool, topicSlug);
           const uuid = crypto.randomUUID();
           await pool.query(
-            `INSERT INTO topics (name, slug, subject, subject_id, chapter_id, parent_topic_id, is_active, public_id_uuid, created_at, updated_at)
+            `INSERT INTO public.subject_topics (name, slug, subject, subject_id, chapter_id, parent_topic_id, is_active, public_id_uuid, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, NULL, true, $6, NOW(), NOW())`,
             [nodeName, uniqueSlug, subjectName, subjectId, chapterId, uuid]
           );
@@ -403,11 +454,12 @@ async function processTopicOrSubtopic(pool, node, parentTopicId, chapterId, subj
     }
     
     // Check if subtopic exists
-    const existing = await pool.query(
-      "SELECT id FROM subtopics WHERE topic_id = $1 AND (slug = $2 OR LOWER(name) = $3)",
+    const existing = parentTopicId<0 ? {rows:[]} : await pool.query(
+      "SELECT id FROM public.subject_subtopics WHERE topic_id = $1 AND is_deleted IS NOT TRUE AND (slug = $2 OR LOWER(name) = $3)",
       [parentTopicId, subtopicSlug, nodeName.toLowerCase()]
     );
     
+    if(existing.rows.length>1) throw new Error("Ambiguous existing syllabus node");
     if (existing.rows.length > 0) {
       stats.subtopicsExisting++;
     } else {
@@ -417,7 +469,7 @@ async function processTopicOrSubtopic(pool, node, parentTopicId, chapterId, subj
       } else {
         const uuid = crypto.randomUUID();
         await pool.query(
-          `INSERT INTO subtopics (name, slug, topic_id, is_active, public_id_uuid, created_at, updated_at)
+          `INSERT INTO public.subject_subtopics (name, slug, topic_id, is_active, public_id_uuid, created_at, updated_at)
            VALUES ($1, $2, $3, true, $4, NOW(), NOW())`,
           [nodeName, subtopicSlug, parentTopicId, uuid]
         );
@@ -435,7 +487,7 @@ async function verifyDuplicatesInDb(pool) {
   // 1. Duplicate Subjects
   const dupSubjects = await pool.query(`
     SELECT name, slug, COUNT(*) 
-    FROM subjects 
+    FROM public.subjects
     GROUP BY name, slug 
     HAVING COUNT(*) > 1
   `);
@@ -445,7 +497,7 @@ async function verifyDuplicatesInDb(pool) {
   // 2. Duplicate Units (by Subject + name or Slug)
   const dupUnits = await pool.query(`
     SELECT subject_id, name, COUNT(*) 
-    FROM units 
+    FROM public.subject_units
     GROUP BY subject_id, name 
     HAVING COUNT(*) > 1
   `);
@@ -455,7 +507,7 @@ async function verifyDuplicatesInDb(pool) {
   // 3. Duplicate Chapters (same unit + title)
   const dupChapters = await pool.query(`
     SELECT unit_id, title, COUNT(*) 
-    FROM chapters 
+    FROM public.subject_chapters
     GROUP BY unit_id, title 
     HAVING COUNT(*) > 1
   `);
@@ -465,7 +517,7 @@ async function verifyDuplicatesInDb(pool) {
   // 4. Duplicate Topics (same parent topic / chapter + name)
   const dupTopics = await pool.query(`
     SELECT chapter_id, parent_topic_id, name, COUNT(*) 
-    FROM topics 
+    FROM public.subject_topics
     GROUP BY chapter_id, parent_topic_id, name 
     HAVING COUNT(*) > 1
   `);
@@ -474,7 +526,7 @@ async function verifyDuplicatesInDb(pool) {
   // 5. Duplicate Subtopics (same topic + name)
   const dupSubtopics = await pool.query(`
     SELECT topic_id, name, COUNT(*) 
-    FROM subtopics 
+    FROM public.subject_subtopics
     GROUP BY topic_id, name 
     HAVING COUNT(*) > 1
   `);

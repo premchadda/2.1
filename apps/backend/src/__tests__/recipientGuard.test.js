@@ -14,7 +14,7 @@ jest.unstable_mockModule(
   }),
 );
 
-const { isUnavailableRecipient } = await import("../worker/recipientGuard.js");
+const { isUnavailableRecipient, isUnavailableCompletedAttempt } = await import("../worker/recipientGuard.js");
 
 describe("Background job recipient guard (#78)", () => {
   beforeEach(() => {
@@ -56,5 +56,25 @@ describe("Background job recipient guard (#78)", () => {
   it("does not query when the payload has no recipient identifier", async () => {
     await expect(isUnavailableRecipient({ testId: 5 })).resolves.toBe(false);
     expect(mockPoolQuery).not.toHaveBeenCalled();
+  });
+});
+
+describe("Post-submit leaderboard job scope", () => {
+  beforeEach(() => jest.resetAllMocks());
+  it("rejects missing IDs without a privileged database read", async () => {
+    expect(await isUnavailableCompletedAttempt({ userId: 1, testId: 2 })).toBe(true);
+    expect(mockPoolQuery).not.toHaveBeenCalled();
+  });
+  it("validates only the exact completed attempt, owner and test", async () => {
+    mockPoolQuery.mockResolvedValueOnce({ rows: [{ id: 1 }] });
+    expect(await isUnavailableCompletedAttempt({ userId: 5, testId: 7, attemptId: 9 })).toBe(false);
+    const [sql, params] = mockPoolQuery.mock.calls[0];
+    expect(sql).toContain("a.id = $1 AND a.user_id = $2 AND a.test_id = $3");
+    expect(sql).toContain("NOT IN ('abandoned', 'expired', 'revoked')");
+    expect(sql).toContain("u.deleted_at IS NULL");
+    expect(params).toEqual([9, 5, 7]);
+    mockPoolQuery.mockResolvedValueOnce({ rows: [] });
+    expect(await isUnavailableCompletedAttempt({ userId: 6, testId: 7, attemptId: 9 })).toBe(true);
+    expect(mockWebPoolQuery).not.toHaveBeenCalled();
   });
 });

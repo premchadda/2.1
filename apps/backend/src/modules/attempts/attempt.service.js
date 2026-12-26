@@ -1,3 +1,4 @@
+import { buildSectionScores } from "./sectionScoreRollup.js";
 import { AttemptRepository } from "./attempt.repository.js";
 import { isAdaptiveAttempt } from "./attemptMode.js";
 import { assertMutableAttempt as assertAttemptOpen } from "./attemptGuards.js";
@@ -215,13 +216,19 @@ export const attemptService = {
         if (data.timeSpent != null) {
           patch.timeSpent = normalizeTimeSpent(data.timeSpent);
         }
-        await repo.update(attemptId, patch, client);
-
-        if (data.answers) {
-          // Keep the answer replacement and attempt update atomic. A failed
-          // insert must never leave the saved attempt without its prior answers.
-          await repo.saveAnswers(attemptId, data.answers, client);
+        if (data.answers != null && !Array.isArray(data.answers)) {
+          throw Object.assign(new Error("Answers must be an array"), {
+            statusCode: 400, code: "INVALID_ANSWERS",
+          });
         }
+        // Standard attempts use attempts.answers, including the canonical
+        // autosave and submit path. The normalized attempt_answers write is
+        // adaptive-only under the restricted app role; duplicating the JSON
+        // into it rolls back this otherwise valid legacy managed save.
+        const updated = await repo.update(attemptId, patch, client);
+        if (!updated) throw Object.assign(new Error("Answer save was not confirmed"), {
+          statusCode: 409, code: "ANSWER_SAVE_NOT_CONFIRMED",
+        });
       },
     );
   },
@@ -536,63 +543,12 @@ export const attemptService = {
       await repo.saveAnswers(attempt.id, evaluatedAnswers, client);
 
       if (sectionTimers) {
-        const sectionScores = {};
-        for (const [sectionId, timer] of Object.entries(sectionTimers)) {
-          // FE keys sectionTimers by section name; DB may use section_id.
-          // Match either so section scorecards stay accurate.
-          const sectionQuestions = questions.filter((q) => {
-            const key = String(sectionId);
-            if (String(q.section_id ?? q.sectionId ?? "") === key) return true;
-            const name = String(
-              q.section || q.subject || q.section_name || "",
-            ).trim();
-            return name.toLowerCase() === key.toLowerCase();
-          });
-          const secCorrect = evaluatedAnswers.filter(
-            (a) =>
-              a.isCorrect &&
-              sectionQuestions.some(
-                (sq) => String(sq.id) === String(a.questionId),
-              ),
-          ).length;
-          const secWrong = evaluatedAnswers.filter(
-            (a) =>
-              a.isWrong &&
-              sectionQuestions.some(
-                (sq) => String(sq.id) === String(a.questionId),
-              ),
-          ).length;
-          const secUnattempted =
-            sectionQuestions.length - secCorrect - secWrong;
-          const secScore = evaluatedAnswers
-            .filter((a) =>
-              sectionQuestions.some(
-                (sq) => String(sq.id) === String(a.questionId),
-              ),
-            )
-            .reduce((sum, a) => sum + (a.marks || 0), 0);
-          const secTotalMarks = sectionQuestions.reduce(
-            (sum, q) =>
-              sum +
-              Number(
-                q.marks ??
-                  q.junctionMarks ??
-                  q.junction_marks ??
-                  q.positiveMarks ??
-                  q.positive_marks ??
-                  fallbackMarksPerQ,
-              ),
-            0,
-          );
-          sectionScores[sectionId] = {
-            score: Number(secScore.toFixed(2)),
-            totalMarks: secTotalMarks,
-            correct: secCorrect,
-            wrong: secWrong,
-            unattempted: secUnattempted,
-            timeSpent: timer,
-          };
-        }
+        const sectionScores = buildSectionScores(
+          questions,
+          evaluatedAnswers,
+          sectionTimers,
+          fallbackMarksPerQ,
+        );
         await repo.saveSectionScores(attempt.id, sectionScores, client);
       }
 
@@ -696,6 +652,8 @@ export const attemptService = {
       userId,
       testId: test.id,
       attemptId: attempt.id,
+      score,
+      totalMarks,
       title: "Test Submitted",
       message: `Your ${test.title} result is ready`,
       source: test.isLive || test.is_live ? "live-tests" : undefined,

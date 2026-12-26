@@ -1,3 +1,4 @@
+import { startVisiblePolling } from "../../../shared/hooks/visiblePolling.js";
 import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useEffect } from "react";
 import { logger } from "@trstprep/shared-config";
@@ -33,11 +34,7 @@ export default function SubscriptionPlansManager() {
     fetchPlans();
 
     // Auto-update plans in the background every 60 seconds
-    const interval = setInterval(() => {
-      fetchPlans(true);
-    }, 60000);
-
-    return () => clearInterval(interval);
+    return startVisiblePolling(() => fetchPlans(true), 60000);
   }, []);
 
   const fetchPlans = async (isBackground = false) => {

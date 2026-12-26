@@ -1,3 +1,5 @@
+import { Link } from "react-router-dom";
+import { similarPracticeHref } from "../../../shared/utils/similarPractice.js";
 import { getActiveManagedDialog } from "@trstprep/shared-hooks/useAccessibleDialog.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -189,6 +191,7 @@ export default function TestMobileSolutionsCard({
   questions = [],
   language = "en",
   avgQuestionTimeSec = 36,
+  sourceAttemptId,
 }) {
   const [sectionFilter, setSectionFilter] = useState("all");
   const [selectedStatuses, setSelectedStatuses] = useState([]);
@@ -586,6 +589,7 @@ export default function TestMobileSolutionsCard({
         ) : (
           filtered.map((item) => {
             const isExpanded = expandedKey === item.key;
+            const relatedHref = similarPracticeHref(item.q, sourceAttemptId);
             const isCorrect = item.status === "correct";
             const isWrong = item.status === "wrong";
 
@@ -866,6 +870,14 @@ export default function TestMobileSolutionsCard({
                           </span>
                         </div>
                       </div>
+                    )}
+                    {relatedHref && (
+                      <Link
+                        to={relatedHref}
+                        className="inline-flex text-xs font-bold text-indigo-600 dark:text-indigo-300 hover:underline"
+                      >
+                        Practice Similar Questions →
+                      </Link>
                     )}
                   </div>
                 )}

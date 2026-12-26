@@ -40,6 +40,7 @@ const { notificationService } =
 describe("NotificationService", () => {
   beforeEach(() => {
     jest.resetAllMocks();
+    mockServiceQuery.mockResolvedValue({ rows: [] });
     mockIsNotificationEnabled.mockResolvedValue(true);
     mockGetFullSettings.mockResolvedValue({
       notifications: { notificationFrequency: "instant" },
@@ -96,7 +97,8 @@ describe("NotificationService", () => {
           channel: "in_app",
           isRead: false,
           actionUrl: "/results/123",
-          type: "result",
+          type: "result_declared",
+          metadata: expect.objectContaining({ notificationType: "result" }),
         }),
       );
     });
@@ -179,6 +181,23 @@ describe("NotificationService", () => {
       expect(res.inApp).toBeDefined();
       expect(res.email.success).toBe(true);
       expect(res.push.success).toBe(true);
+    });
+
+    it("respects persisted external channel opt-outs while preserving in-app delivery", async () => {
+      mockFindById.mockResolvedValueOnce({ id: 7, email: "fixture@example.invalid" });
+      mockServiceQuery.mockResolvedValueOnce({ rows: [{ user_id: 7, email_notifications: false, push_notifications: false }] });
+      mockInsertOne.mockResolvedValueOnce({ id: 101 });
+      const result = await notificationService.dispatchNotification(7, {
+        title: "Fixture", message: "Internal", type: "mock_reminder",
+      });
+      expect(result.inApp.id).toBe(101);
+      expect(result.email.success).toBe(false);
+      expect(result.push.success).toBe(false);
+      expect(mockSendNotificationEmail).not.toHaveBeenCalled();
+      expect(mockServiceQuery.mock.calls[0][1]).toEqual([7]);
+      expect(mockInsertOne).toHaveBeenCalledWith("notifications", expect.objectContaining({
+        userId: 7, type: "test_reminder", metadata: expect.objectContaining({ notificationType: "mock_reminder" }),
+      }));
     });
 
     it("skips email when admin setting is disabled for notification type", async () => {

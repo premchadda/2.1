@@ -36,29 +36,81 @@ import {
   checkIsSolutionExpired,
 } from "../../shared/utils/testClassification";
 
+const PAGE_SIZE = 24;
+const EMPTY_ATTEMPTS = [];
+const HISTORY_PAGE_SIZE = 50;
+
+function readAttemptPage(response, page) {
+  const rows = Array.isArray(response?.data?.data)
+    ? response.data.data
+    : EMPTY_ATTEMPTS;
+  const total = Number(
+    response?.data?.pagination?.total ?? response?.data?.total,
+  );
+  const pages = Number(response?.data?.pagination?.totalPages);
+  return {
+    rows,
+    page,
+    total: Number.isFinite(total) ? total : rows.length,
+    hasNext: Number.isInteger(pages) && pages > page,
+  };
+}
+
+function attemptIdentity(record) {
+  return JSON.stringify([
+    record.id ?? record._id,
+    record.testId,
+    record.type,
+    record.submittedAt ?? record.date,
+  ]);
+}
+
 export default function AttemptedTests() {
   const { user } = useAuth();
+  const viewerId = user?.id ?? user?._id ?? user?.publicId ?? user?.email;
   const navigate = useNavigate();
 
   // Data states
   const [seriesData, setSeriesData] = useState([]);
-  const [attemptedTests, setAttemptedTests] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [attemptBatch, setAttemptBatch] = useState({
+    viewer: null,
+    rows: EMPTY_ATTEMPTS,
+  });
+  const [loadingData, setLoading] = useState(true);
+  const attemptedTests =
+    attemptBatch.viewer === viewerId ? attemptBatch.rows : EMPTY_ATTEMPTS;
+  const loading =
+    Boolean(viewerId) && (loadingData || attemptBatch.viewer !== viewerId);
   const [error, setError] = useState(null);
+  const historyControllerRef = useRef(null);
+  const loadInFlightRef = useRef(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [olderError, setOlderError] = useState(null);
 
   // Filter & view states
   const [searchQuery, setSearchQuery] = useState("");
   const [filterSeries, setFilterSeries] = useState("all");
   const [activeTab, setActiveTab] = useState("all"); // 'all' | 'mock' | 'quiz' | 'live'
   const [sortBy, setSortBy] = useState("recent"); // 'recent' | 'score_desc' | 'accuracy_desc' | 'time_asc'
-  const [viewMode, setViewMode] = useState(
-    () => localStorage.getItem("trstprep_attempts_view") || "grid",
-  );
+  const [viewMode, setViewMode] = useState(() => {
+    try {
+      return localStorage.getItem("trstprep_attempts_view") === "list"
+        ? "list"
+        : "grid";
+    } catch {
+      return "grid";
+    }
+  });
   const [isFilterOpen, setIsFilterOpen] = useState(false);
   const filterRef = useRef(null);
+  const [pagination, setPagination] = useState({ key: "", index: 0 });
 
   useEffect(() => {
-    localStorage.setItem("trstprep_attempts_view", viewMode);
+    try {
+      localStorage.setItem("trstprep_attempts_view", viewMode);
+    } catch {
+      // The page remains usable when browser storage is unavailable.
+    }
   }, [viewMode]);
 
   useEffect(() => {
@@ -81,6 +133,10 @@ export default function AttemptedTests() {
   useEffect(() => {
     const controller = new AbortController();
     let cancelled = false;
+    historyControllerRef.current = controller;
+    loadInFlightRef.current = null;
+    setLoadingOlder(false);
+    setOlderError(null);
 
     const fetchData = async () => {
       try {
@@ -89,18 +145,23 @@ export default function AttemptedTests() {
 
         const [series, attemptsRes] = await Promise.all([
           getTestSeries().catch(() => []),
-          apiClient.get("/api/users/attempts", { signal: controller.signal }),
+          apiClient.get("/api/users/attempts", {
+            signal: controller.signal,
+            params: { page: 1, limit: HISTORY_PAGE_SIZE },
+          }),
         ]);
 
         if (cancelled || controller.signal.aborted) return;
 
-        setSeriesData(series || []);
-        const attempts = attemptsRes.data?.data || [];
-        setAttemptedTests(attempts);
+        setSeriesData(Array.isArray(series) ? series : []);
+        setAttemptBatch({
+          viewer: viewerId,
+          ...readAttemptPage(attemptsRes, 1),
+        });
       } catch (err) {
         if (cancelled || controller.signal.aborted) return;
         logger.error("[AttemptedTests] Failed to fetch data:", err);
-        setAttemptedTests([]);
+        setAttemptBatch({ viewer: viewerId, rows: EMPTY_ATTEMPTS });
         setError("Unable to load your attempted tests. Please try again.");
       } finally {
         if (!cancelled && !controller.signal.aborted) {
@@ -109,10 +170,10 @@ export default function AttemptedTests() {
       }
     };
 
-    if (user) {
+    if (viewerId != null) {
       fetchData();
     } else {
-      setAttemptedTests([]);
+      setAttemptBatch({ viewer: null, rows: EMPTY_ATTEMPTS });
       setError(null);
       setLoading(false);
     }
@@ -121,20 +182,80 @@ export default function AttemptedTests() {
       cancelled = true;
       controller.abort();
     };
-  }, [user]);
+  }, [viewerId]);
 
-  // Series options for dropdown filter
+  const loadOlderAttempts = async () => {
+    const controller = historyControllerRef.current;
+    if (
+      !controller ||
+      controller.signal.aborted ||
+      loadInFlightRef.current ||
+      attemptBatch.viewer !== viewerId ||
+      !attemptBatch.hasNext
+    )
+      return;
+    const request = {};
+    loadInFlightRef.current = request;
+    setLoadingOlder(true);
+    setOlderError(null);
+    try {
+      const page = attemptBatch.page + 1;
+      const res = await apiClient.get("/api/users/attempts", {
+        signal: controller.signal,
+        params: { page, limit: HISTORY_PAGE_SIZE },
+      });
+      if (controller.signal.aborted) return;
+      const next = readAttemptPage(res, page);
+      setAttemptBatch((previous) => {
+        if (previous.viewer !== viewerId || previous.page !== page - 1)
+          return previous;
+        const seen = new Set(previous.rows.map(attemptIdentity));
+        const added = next.rows.filter((row) => {
+          const key = attemptIdentity(row);
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+        return {
+          viewer: viewerId,
+          ...next,
+          rows: [...previous.rows, ...added],
+        };
+      });
+    } catch {
+      if (!controller.signal.aborted)
+        setOlderError("Unable to load older attempts. Please retry.");
+    } finally {
+      if (loadInFlightRef.current === request) {
+        loadInFlightRef.current = null;
+        if (!controller.signal.aborted) setLoadingOlder(false);
+      }
+    }
+  };
+  const hasOlderAttempts =
+    attemptBatch.viewer === viewerId && attemptBatch.hasNext;
+
+  // Index both canonical IDs and legacy slugs, preserving the first match
+  // that the prior Array.find selected, even if two aliases overlap.
+  const seriesById = useMemo(() => {
+    const index = new Map();
+    for (const series of seriesData) {
+      for (const alias of [series.id || series._id, series.slug]) {
+        if (alias == null || alias === "") continue;
+        const key = String(alias);
+        if (!index.has(key)) index.set(key, series);
+      }
+    }
+    return index;
+  }, [seriesData]);
   const seriesOptions = useMemo(() => {
-    if (!seriesData.length) return [];
     const uniqueIds = new Set(
-      attemptedTests.map((t) => String(t.seriesId)).filter(Boolean),
+      attemptedTests
+        .map((t) => String(t.seriesId ?? t.series_id ?? ""))
+        .filter(Boolean),
     );
-    return Array.from(uniqueIds)
-      .map((id) =>
-        seriesData.find((s) => String(s.id || s._id) === id || s.slug === id),
-      )
-      .filter(Boolean);
-  }, [seriesData, attemptedTests]);
+    return Array.from(uniqueIds, (id) => seriesById.get(id)).filter(Boolean);
+  }, [seriesById, attemptedTests]);
 
   // Aggregate Metrics
   const stats = useMemo(() => {
@@ -186,10 +307,17 @@ export default function AttemptedTests() {
           )
         : null;
 
-    const ranks = attemptedTests
-      .map((t) => Number(t.rank))
-      .filter((r) => !isNaN(r) && r > 0 && r !== 999999);
-    const bestRank = ranks.length > 0 ? Math.min(...ranks) : "-";
+    let bestRank = "-";
+    for (const test of attemptedTests) {
+      const rank = Number(test.rank);
+      if (
+        !isNaN(rank) &&
+        rank > 0 &&
+        rank !== 999999 &&
+        (bestRank === "-" || rank < bestRank)
+      )
+        bestRank = rank;
+    }
 
     return { total, mocks, quizzes, live, avgAccuracy, avgScorePct, bestRank };
   }, [attemptedTests]);
@@ -198,10 +326,12 @@ export default function AttemptedTests() {
   const filteredTests = useMemo(() => {
     if (loading) return [];
 
+    const q = searchQuery.trim().toLowerCase();
+    const filterId = String(filterSeries);
+    const filterSeriesData = seriesById.get(filterId);
     const list = attemptedTests.filter((test) => {
       // Title or Series search
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
+      if (q) {
         const titleMatch = String(test.title || test.testTitle || "")
           .toLowerCase()
           .includes(q);
@@ -214,11 +344,7 @@ export default function AttemptedTests() {
       // Series filter
       if (filterSeries !== "all") {
         const testSeriesId = String(test.seriesId || test.series_id || "");
-        const filterId = String(filterSeries);
         const matchesId = testSeriesId === filterId;
-        const filterSeriesData = seriesData.find(
-          (s) => String(s.id || s._id) === filterId || s.slug === filterId,
-        );
         const matchesSlug =
           filterSeriesData &&
           (testSeriesId === filterSeriesData.slug ||
@@ -270,8 +396,23 @@ export default function AttemptedTests() {
     filterSeries,
     activeTab,
     sortBy,
-    seriesData,
+    seriesById,
   ]);
+
+  const pageKey = JSON.stringify([
+    viewerId,
+    searchQuery,
+    filterSeries,
+    activeTab,
+    sortBy,
+  ]);
+  const pageCount = Math.max(1, Math.ceil(filteredTests.length / PAGE_SIZE));
+  const page =
+    pagination.key === pageKey ? Math.min(pagination.index, pageCount - 1) : 0;
+  const visibleTests = filteredTests.slice(
+    page * PAGE_SIZE,
+    (page + 1) * PAGE_SIZE,
+  );
 
   if (!user) {
     return (
@@ -701,7 +842,7 @@ export default function AttemptedTests() {
             {viewMode === "grid" ? (
               /* Bento Grid */
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-4 lg:gap-5">
-                {filteredTests.map((test) => {
+                {visibleTests.map((test) => {
                   const testId = test.testSlug || test.testId || test.id;
                   const seriesId = test.seriesSlug || test.seriesId || "all";
                   const totalMarks =
@@ -995,7 +1136,7 @@ export default function AttemptedTests() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {filteredTests.map((test) => {
+                      {visibleTests.map((test) => {
                         const testId = test.testSlug || test.testId || test.id;
                         const seriesId =
                           test.seriesSlug || test.seriesId || "all";
@@ -1144,6 +1285,60 @@ export default function AttemptedTests() {
               </div>
             )}
           </>
+        )}
+
+        {!loading && pageCount > 1 && (
+          <nav
+            aria-label="Attempt history pages"
+            className="flex flex-wrap items-center justify-center gap-3 mt-6"
+          >
+            <button
+              type="button"
+              disabled={page === 0}
+              onClick={() => setPagination({ key: pageKey, index: page - 1 })}
+              className="px-3 py-2 rounded-lg border border-slate-300 disabled:opacity-50"
+            >
+              Previous
+            </button>
+            <span role="status" className="text-sm">
+              {page * PAGE_SIZE + 1}–
+              {Math.min((page + 1) * PAGE_SIZE, filteredTests.length)} of{" "}
+              {filteredTests.length} attempts
+            </span>
+            <button
+              type="button"
+              disabled={page === pageCount - 1}
+              onClick={() => setPagination({ key: pageKey, index: page + 1 })}
+              className="px-3 py-2 rounded-lg border border-slate-300 disabled:opacity-50"
+            >
+              Next
+            </button>
+          </nav>
+        )}
+
+        {!loading && hasOlderAttempts && (
+          <section
+            className="text-center mt-6"
+            aria-label="Older attempt history"
+          >
+            <p className="text-sm text-slate-500 dark:text-slate-400 mb-2">
+              {attemptedTests.length} of {attemptBatch.total} attempts loaded.
+              Filters and summary cover loaded attempts.
+            </p>
+            {olderError && (
+              <p role="alert" className="text-red-600 text-sm">
+                {olderError}
+              </p>
+            )}
+            <button
+              type="button"
+              disabled={loadingOlder}
+              onClick={loadOlderAttempts}
+              className="px-4 py-2 rounded-lg bg-indigo-600 text-white disabled:opacity-50"
+            >
+              {loadingOlder ? "Loading older attempts…" : "Load older attempts"}
+            </button>
+          </section>
         )}
 
         {/* Empty State */}

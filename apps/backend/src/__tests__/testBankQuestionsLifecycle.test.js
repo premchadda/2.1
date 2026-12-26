@@ -44,7 +44,7 @@ jest.unstable_mockModule("../middleware/responseCache.middleware.js", () => ({
 }));
 
 jest.unstable_mockModule("../shared/utils/attempt-limits.js", () => ({
-  checkAttemptLimit: jest.fn(async () => ({ allowed: true })),
+  checkAttemptLimitFromCount: jest.fn(async () => ({ allowed: true })),
 }));
 
 jest.unstable_mockModule("../infrastructure/queue/queueManager.js", () => ({
@@ -367,9 +367,9 @@ describe("public series catalog exact lookup", () => {
     ["0042", [42, null, null]],
     ["ssc-cgl-2026-tier-2", [null, null, "ssc-cgl-2026-tier-2"]],
   ])(
-    "reads exact %s with one SQL call and preserves JS pagination",
+    "reads exact %s with one bounded SQL page and exact total",
     async (identifier, params) => {
-      mockSeriesQuery.mockResolvedValue({ rows: papers });
+      mockSeriesQuery.mockResolvedValue({ rows: [{ ...papers[1], _catalog_total: 2 }] });
       const result = await serve(identifier, { page: "2", limit: "1" });
       expect(result.statusCode).toBe(200);
       expect(result.body).toEqual({
@@ -381,14 +381,34 @@ describe("public series catalog exact lookup", () => {
       expect(mockSeriesQuery).toHaveBeenCalledTimes(1);
       expect(mockSeriesQuery).toHaveBeenCalledWith(
         expect.stringContaining("LEFT JOIN LATERAL"),
-        params,
+        [...params, 1, 1],
       );
       expect(mockSeriesLookup).not.toHaveBeenCalled();
       expect(mockSeriesQuery.mock.calls[0][0]).toContain(
         "status = 'published'",
       );
+      expect(mockSeriesQuery.mock.calls[0][0]).toContain("LIMIT $4 OFFSET $5");
     },
   );
+
+  it("retains the exact total on an out-of-range paginated request", async () => {
+    mockSeriesQuery.mockResolvedValue({ rows: [{ id: null, _catalog_total: 2 }] });
+    expect((await serve(publicId, { page: "99", limit: "1" })).body).toEqual({
+      success: true, count: 0, total: 2, data: [],
+    });
+    expect(mockSeriesQuery).toHaveBeenCalledTimes(1);
+    expect(mockSeriesLookup).not.toHaveBeenCalled();
+  });
+
+  it("bounded legacy alias fallback keeps an empty page and its exact total", async () => {
+    mockSeriesQuery.mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [{ id: null, _catalog_total: 2 }] });
+    mockSeriesLookup.mockResolvedValue({ id: 42 });
+    expect((await serve("SSC-CGL-2026-TIER-2", { page: "99", limit: "1" })).body)
+      .toEqual({ success: true, count: 0, total: 2, data: [] });
+    expect(mockSeriesQuery).toHaveBeenNthCalledWith(2,
+      expect.stringContaining("LIMIT $2 OFFSET $3"), [42, 1, 98]);
+  });
 
   it("returns a genuinely empty exact series without fallback", async () => {
     mockSeriesQuery.mockResolvedValue({ rows: [{ id: null, title: null }] });

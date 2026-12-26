@@ -4,6 +4,7 @@ import { logger } from "@trstprep/shared-config";
 import { useNavigate } from "react-router-dom";
 import { Search, X, ChevronDown, ArrowRight } from "lucide-react";
 import { searchAll, isCancel } from "../../lib/dataService";
+import { searchResultPath } from "../../utils/searchResultPath.js";
 
 /**
  * NavbarSearch — extracted search overlay + trigger helpers.
@@ -30,14 +31,24 @@ export default function NavbarSearch({ isOpen, onClose }) {
     };
   }, []);
 
-  const handleClose = useCallback(() => {
+  const resetSearch = useCallback(() => {
+    ++searchGenerationRef.current;
     if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
-    if (searchControllerRef.current) searchControllerRef.current.abort();
+    searchControllerRef.current?.abort();
     setSearchQuery("");
     setSearchResults([]);
     setIsSearching(false);
+  }, []);
+
+  const handleClose = useCallback(() => {
+    resetSearch();
     onClose?.();
-  }, [onClose]);
+  }, [onClose, resetSearch]);
+
+  useEffect(() => {
+    // The navigation hotkey may close the overlay without issuing onDismiss.
+    if (!isOpen) resetSearch();
+  }, [isOpen, resetSearch]);
 
   const dialogRef = useAccessibleDialog({
     open: isOpen,
@@ -124,6 +135,11 @@ export default function NavbarSearch({ isOpen, onClose }) {
       )
       .slice(0, 5);
 
+    if (trimmed.length < 2) {
+      setSearchResults(localResults);
+      setIsSearching(false);
+      return;
+    }
     let contentResults = [];
     try {
       if (searchControllerRef.current) {
@@ -140,30 +156,30 @@ export default function NavbarSearch({ isOpen, onClose }) {
       const raw = [
         ...(data.tests || []).map((t) => ({
           title: t.title || t.name || "Untitled Test",
-          path: `/test-series/${t.seriesId || t.testSeriesId || ""}#${t.id || t._id}`,
+          path: searchResultPath("tests", t),
           category: "Tests",
           icon: "📝",
         })),
         ...(data.series || []).map((s) => ({
           title: s.name || s.title || "Untitled Series",
-          path: `/test-series/${s.id || s._id}`,
+          path: searchResultPath("series", s),
           category: "Test Series",
           icon: "📚",
         })),
         ...(data.exams || []).map((e) => ({
           title: e.fullName || e.title || e.name || "Untitled Exam",
-          path: `/exam/${e.id || e._id || e.slug}`,
+          path: searchResultPath("exams", e),
           category: "Exams",
           icon: "🎓",
         })),
         ...(data.studyMaterials || []).map((m) => ({
           title: m.title || m.name || "Untitled Material",
-          path: `/study/${m.id || m._id}`,
+          path: searchResultPath("studyMaterials", m),
           category: "Study Materials",
           icon: "📖",
         })),
       ];
-      contentResults = raw.slice(0, 10);
+      contentResults = raw.filter((result) => result.path).slice(0, 10);
     } catch (err) {
       if (
         isCancel?.(err) ||
@@ -184,11 +200,14 @@ export default function NavbarSearch({ isOpen, onClose }) {
   const handleSearchChange = (e) => {
     const query = e.target.value;
     setSearchQuery(query);
+    setSearchResults([]);
+    setIsSearching(Boolean(query.trim()));
 
     if (searchTimerRef.current) {
       clearTimeout(searchTimerRef.current);
     }
 
+    searchControllerRef.current?.abort();
     const generation = ++searchGenerationRef.current;
     searchTimerRef.current = setTimeout(() => {
       performSearch(query, generation);
@@ -244,10 +263,7 @@ export default function NavbarSearch({ isOpen, onClose }) {
           {searchQuery && (
             <button
               type="button"
-              onClick={() => {
-                setSearchQuery("");
-                setSearchResults([]);
-              }}
+              onClick={resetSearch}
               className="p-1 hover:bg-gray-100 rounded-full dark:hover:bg-gray-700"
               aria-label="Clear search"
             >

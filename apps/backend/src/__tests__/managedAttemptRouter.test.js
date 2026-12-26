@@ -112,6 +112,14 @@ describe("managed attempt sub-router closed-attempt guards", () => {
     await stopServer();
   });
 
+  it("writes standard answers only to the canonical locked JSON row", async () => {
+    const answers = [{ questionId: 101, selectedOption: 1 }];
+    const result = await post("/save-progress", { attemptId: 50, answers, timeSpent: 10 });
+    expect(result.status).toBe(200);
+    expect(mockUpdate).toHaveBeenCalledWith(50, expect.objectContaining({ answers, timeSpent: 10 }), expect.anything());
+    expect(mockSaveAnswers).not.toHaveBeenCalled();
+  });
+
   it("rejects save-progress on a submitted attempt with 409", async () => {
     mockFindById.mockResolvedValue({
       id: 50,
@@ -207,10 +215,6 @@ describe("managed attempt sub-router closed-attempt guards", () => {
       }),
       expect.objectContaining({ query: expect.any(Function) }),
     );
-    expect(mockSaveAnswers).toHaveBeenCalledWith(
-      50,
-      [{ questionId: 101, selectedOption: 2 }],
-      expect.objectContaining({ query: expect.any(Function) }),
-    );
+    expect(mockSaveAnswers).not.toHaveBeenCalled();
   });
 });

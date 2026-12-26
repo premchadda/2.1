@@ -1,3 +1,4 @@
+import { startVisiblePolling } from "../../../shared/hooks/visiblePolling.js";
 import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
@@ -141,10 +142,7 @@ export default function LiveProctoringConsole({
 
   useEffect(() => {
     if (!autoRefresh) return;
-    const interval = setInterval(() => {
-      fetchCandidates();
-    }, 10_000);
-    return () => clearInterval(interval);
+    return startVisiblePolling(fetchCandidates, 10_000);
   }, [autoRefresh, fetchCandidates]);
 
   const handleExecuteIntervention = async () => {

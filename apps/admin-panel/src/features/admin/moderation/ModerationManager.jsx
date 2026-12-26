@@ -1,5 +1,5 @@
 import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
 import {
@@ -134,13 +134,28 @@ const extractCleanText = (val) => {
   return String(val);
 };
 
-export default function ModerationManager() {
-  // 1. Tab state — Default to 'saved' (Saved Questions FIRST)
-  const [activeTab, setActiveTab] = useState("saved");
+export default function ModerationManager({
+  canReadPractice = true,
+  canEditReports = true,
+  canEditDoubts = true,
+  canDeleteDoubts = true,
+}) {
+  // Practice reports/bookmarks use content/practice authorization, not the
+  // moderation resource. A moderation-only reader starts in the doubts queue.
+  const [selectedTab, setActiveTab] = useState(
+    canReadPractice ? "saved" : "queue",
+  );
+  const activeTab =
+    !canReadPractice && ["saved", "reported"].includes(selectedTab)
+      ? "queue"
+      : selectedTab;
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
 
   // Saved Questions State
   const [savedItems, setSavedItems] = useState([]);
   const [savedLoading, setSavedLoading] = useState(false);
+  const [savedError, setSavedError] = useState(null);
   const [savedFilter, setSavedFilter] = useState("all");
   const [savedSearch, setSavedSearch] = useState("");
   const [savedViewMode, setSavedViewMode] = useState("grid"); // 'grid' | 'table' | 'charts'
@@ -149,6 +164,7 @@ export default function ModerationManager() {
   // Reported Questions State
   const [reportedQuestions, setReportedQuestions] = useState([]);
   const [reportedLoading, setReportedLoading] = useState(false);
+  const [reportedError, setReportedError] = useState(null);
   const [reportedFilter, setReportedFilter] = useState("all");
   const [reportedSearch, setReportedSearch] = useState("");
   const [inspectingReport, setInspectingReport] = useState(null);
@@ -156,7 +172,14 @@ export default function ModerationManager() {
   // Doubts Queue State
   const [doubts, setDoubts] = useState([]);
   const [doubtsLoading, setDoubtsLoading] = useState(false);
+  const [doubtsError, setDoubtsError] = useState(null);
   const [doubtSearch, setDoubtSearch] = useState("");
+  const [doubtSearchQuery, setDoubtSearchQuery] = useState("");
+  const doubtRequestRef = useRef(null);
+  const doubtQueryRef = useRef("");
+  const doubtActionRef = useRef(false);
+  const reportActionRef = useRef(false);
+  const searchPending = doubtSearch.trim() !== doubtSearchQuery;
   const [doubtFilterStatus, setDoubtFilterStatus] = useState("all");
   const [flaggedOnly, setFlaggedOnly] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
@@ -180,65 +203,117 @@ export default function ModerationManager() {
   // Data Fetching
   // -------------------------------------------------------------
   const fetchSavedItems = useCallback(async () => {
+    if (!canReadPractice) return false;
     try {
       setSavedLoading(true);
+      setSavedError(null);
       const res = await adminAPI.apiClient.get(
         "/practice/bookmarks/admin/all",
         {
           params: { itemType: savedFilter, limit: 100 },
         },
       );
-      setSavedItems(res.data?.data || []);
+      if (res.data?.success === false || !Array.isArray(res.data?.data))
+        throw new Error(res.data?.message || "Failed to load saved items");
+      setSavedItems(res.data.data);
+      return true;
     } catch (err) {
       logger.warn("Fetch admin saved items error:", err?.message);
       setSavedItems([]);
+      setSavedError(
+        err?.response?.data?.message ||
+          err?.message ||
+          "Failed to load saved items",
+      );
+      return false;
     } finally {
       setSavedLoading(false);
     }
-  }, [savedFilter]);
+  }, [savedFilter, canReadPractice]);
 
   const fetchReportedQuestions = useCallback(async () => {
+    if (!canReadPractice) return false;
     try {
       setReportedLoading(true);
+      setReportedError(null);
       const res = await adminAPI.apiClient.get("/practice/reports/admin/all", {
         params: { status: reportedFilter },
       });
-      setReportedQuestions(res.data?.data || []);
+      if (res.data?.success === false || !Array.isArray(res.data?.data))
+        throw new Error(res.data?.message || "Failed to load reports");
+      setReportedQuestions(res.data.data);
+      return true;
     } catch (err) {
       logger.warn("Fetch reported questions error:", err?.message);
       setReportedQuestions([]);
+      setReportedError(
+        err?.response?.data?.message ||
+          err?.message ||
+          "Failed to load reports",
+      );
+      return false;
     } finally {
       setReportedLoading(false);
     }
-  }, [reportedFilter]);
+  }, [reportedFilter, canReadPractice]);
 
   const fetchDoubts = useCallback(
     async (pageToFetch = currentPage) => {
+      doubtRequestRef.current?.abort();
+      const controller = new AbortController();
+      doubtRequestRef.current = controller;
       try {
         setDoubtsLoading(true);
+        setDoubtsError(null);
         const params = { page: pageToFetch, limit: pageSize };
-        if (doubtSearch) params.search = doubtSearch.trim();
+        if (doubtSearchQuery) params.search = doubtSearchQuery;
         if (doubtFilterStatus !== "all") params.status = doubtFilterStatus;
         if (flaggedOnly) params.flagged = "true";
 
-        const res = await adminAPI.getModerationDoubts(params);
-        const data = res.data?.data || [];
-        setDoubts(Array.isArray(data) ? data : []);
-        setTotalDoubts(res.data?.total || 0);
-        setTotalPages(res.data?.totalPages || 1);
+        const res = await adminAPI.getModerationDoubts(params, {
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return false;
+        if (res.data?.success === false || !Array.isArray(res.data?.data))
+          throw new Error(res.data?.message || "Failed to load doubts");
+        const pages = Math.max(1, Number(res.data.totalPages) || 1);
+        setDoubts(res.data.data);
+        setTotalDoubts(res.data.total || 0);
+        setTotalPages(pages);
+        if (pageToFetch > pages) setCurrentPage(pages);
+        return true;
       } catch (error) {
+        if (controller.signal.aborted) return false;
         logger.error("Failed to fetch doubts:", error);
+        setDoubtsError(
+          error?.response?.data?.message ||
+            error?.message ||
+            "Failed to load doubts",
+        );
         setDoubts([]);
+        return false;
       } finally {
-        setDoubtsLoading(false);
+        if (!controller.signal.aborted) setDoubtsLoading(false);
       }
     },
-    [currentPage, doubtSearch, doubtFilterStatus, flaggedOnly],
+    [currentPage, doubtSearchQuery, doubtFilterStatus, flaggedOnly],
   );
+  const latestDoubtFetchRef = useRef(fetchDoubts);
+  latestDoubtFetchRef.current = fetchDoubts;
+
+  const handleDoubtDebouncedSearch = useCallback((value) => {
+    const query = value.trim();
+    if (query === doubtQueryRef.current) return;
+    doubtQueryRef.current = query;
+    setDoubtSearchQuery(query);
+    setCurrentPage(1);
+  }, []);
 
   const fetchStats = useCallback(async () => {
     try {
       const res = await adminAPI.getModerationStats();
+      if (res.data?.success === false || !res.data?.data)
+        throw new Error("Failed to load moderation stats");
       setStats(
         res.data?.data || {
           total: 0,
@@ -248,8 +323,9 @@ export default function ModerationManager() {
           hidden: 0,
         },
       );
+      return true;
     } catch {
-      setStats({ total: 0, open: 0, resolved: 0, flagged: 0, hidden: 0 });
+      return false;
     }
   }, []);
 
@@ -263,7 +339,9 @@ export default function ModerationManager() {
   }, [activeTab, fetchReportedQuestions]);
 
   useEffect(() => {
-    if (activeTab === "queue") fetchDoubts(currentPage);
+    if (activeTab !== "queue") return;
+    fetchDoubts(currentPage);
+    return () => doubtRequestRef.current?.abort();
   }, [activeTab, currentPage, fetchDoubts]);
 
   useEffect(() => {
@@ -273,13 +351,15 @@ export default function ModerationManager() {
   const handleRefreshAll = async () => {
     setRefreshing(true);
     try {
-      await Promise.allSettled([
-        fetchSavedItems(),
-        fetchReportedQuestions(),
-        fetchDoubts(currentPage),
-        fetchStats(),
-      ]);
-      toast.success("Moderation data refreshed");
+      // Refresh the actual open tab and the queue summary; never request
+      // unavailable practice data or reload inactive heavy lists.
+      const requests = [fetchStats()];
+      if (activeTab === "saved") requests.push(fetchSavedItems());
+      if (activeTab === "reported") requests.push(fetchReportedQuestions());
+      if (activeTab === "queue") requests.push(fetchDoubts(currentPage));
+      const results = await Promise.all(requests);
+      if (results.every(Boolean)) toast.success("Moderation data refreshed");
+      else toast.error("Some moderation data could not refresh");
     } finally {
       setRefreshing(false);
     }
@@ -289,43 +369,77 @@ export default function ModerationManager() {
   // Actions
   // -------------------------------------------------------------
   const handleUpdateReportStatus = async (id, newStatus) => {
+    if (!canEditReports || reportActionRef.current) return;
+    reportActionRef.current = true;
     try {
-      await adminAPI.apiClient.put(`/practice/reports/admin/${id}/status`, {
-        status: newStatus,
-      });
+      const response = await adminAPI.apiClient.put(
+        `/practice/reports/admin/${id}/status`,
+        {
+          status: newStatus,
+        },
+      );
+      if (response.data?.success !== true)
+        throw new Error("Report update not confirmed");
       toast.success(`Report marked as ${newStatus}`);
-      fetchReportedQuestions();
+      if (activeTabRef.current === "reported") await fetchReportedQuestions();
     } catch (err) {
-      toast.error("Failed to update report status");
+      toast.error(
+        err?.response?.data?.message ||
+          err?.message ||
+          "Failed to update report status",
+      );
+    } finally {
+      reportActionRef.current = false;
     }
   };
 
   const handleUpdateDoubtStatus = async (id, newStatus) => {
+    if (!canEditDoubts || doubtActionRef.current) return;
+    doubtActionRef.current = true;
     setActionLoading(id + newStatus);
     try {
-      await adminAPI.updateDoubtStatus(id, newStatus);
+      const response = await adminAPI.updateDoubtStatus(id, newStatus);
+      if (response.data?.success !== true)
+        throw new Error("Doubt update not confirmed");
       toast.success(`Doubt marked as ${newStatus}`);
-      fetchDoubts();
-      fetchStats();
+      await Promise.all([
+        activeTabRef.current === "queue" && latestDoubtFetchRef.current(),
+        fetchStats(),
+      ]);
     } catch (error) {
-      toast.error(error.response?.data?.message || "Failed to update status");
+      toast.error(
+        error.response?.data?.message ||
+          error.message ||
+          "Failed to update status",
+      );
     } finally {
+      doubtActionRef.current = false;
       setActionLoading(null);
     }
   };
 
   const handleDeleteDoubt = async () => {
-    if (!deleteModal) return;
+    if (!deleteModal || !canDeleteDoubts || doubtActionRef.current) return;
+    doubtActionRef.current = true;
     setActionLoading(deleteModal.id + "delete");
     try {
-      await adminAPI.deleteDoubt(deleteModal.id);
+      const response = await adminAPI.deleteDoubt(deleteModal.id);
+      if (response.data?.success !== true)
+        throw new Error("Doubt deletion not confirmed");
       toast.success("Doubt deleted");
       setDeleteModal(null);
-      fetchDoubts();
-      fetchStats();
+      await Promise.all([
+        activeTabRef.current === "queue" && latestDoubtFetchRef.current(),
+        fetchStats(),
+      ]);
     } catch (error) {
-      toast.error(error.response?.data?.message || "Failed to delete doubt");
+      toast.error(
+        error.response?.data?.message ||
+          error.message ||
+          "Failed to delete doubt",
+      );
     } finally {
+      doubtActionRef.current = false;
       setActionLoading(null);
     }
   };
@@ -491,6 +605,12 @@ export default function ModerationManager() {
           ].map(({ id, label, icon: Icon, badge }) => (
             <button
               key={id}
+              disabled={!canReadPractice && ["saved", "reported"].includes(id)}
+              title={
+                !canReadPractice && ["saved", "reported"].includes(id)
+                  ? "Requires existing content or practice read permission"
+                  : undefined
+              }
               onClick={() => setActiveTab(id)}
               className={`relative flex items-center gap-1.5 px-3 sm:px-4 py-1.5 text-xs sm:text-sm font-bold rounded-xl transition-all duration-200 tap-feedback shrink-0 ${
                 activeTab === id
@@ -546,6 +666,18 @@ export default function ModerationManager() {
         </div>
       </div>
 
+      {!canReadPractice && (
+        <p role="status" className="text-xs text-gray-500 dark:text-gray-400">
+          Saved Questions and Reported Content require content or practice read
+          permission. The Doubts Queue remains available.
+        </p>
+      )}
+      {(!canEditDoubts || !canDeleteDoubts) && activeTab === "queue" && (
+        <p role="status" className="text-xs text-gray-500 dark:text-gray-400">
+          Resolve and Hide require moderation edit permission. Delete requires
+          moderation delete permission.
+        </p>
+      )}
       {/* 2. Top Summary KPI Cards (1 row on mobile, 4 cols) */}
       <div className="grid grid-cols-4 gap-1.5 sm:gap-3">
         <div className="bg-white dark:bg-gray-900 p-2 sm:p-3.5 rounded-xl sm:rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs card-hover-transitive flex flex-col justify-between min-w-0">
@@ -558,7 +690,7 @@ export default function ModerationManager() {
             </div>
           </div>
           <p className="text-sm sm:text-2xl font-black text-gray-900 dark:text-white mt-1 sm:mt-1.5 truncate">
-            {savedItems.length}
+            {!canReadPractice || savedError ? "—" : savedItems.length}
           </p>
           <p className="text-[8px] sm:text-[11px] text-gray-400 mt-0.5 truncate">
             Bookmarks
@@ -576,7 +708,9 @@ export default function ModerationManager() {
           </div>
           <div className="flex items-baseline gap-1 mt-1 sm:mt-1.5">
             <p className="text-sm sm:text-2xl font-black text-amber-600 dark:text-amber-400 truncate">
-              {reportedQuestions.length}
+              {!canReadPractice || reportedError
+                ? "—"
+                : reportedQuestions.length}
             </p>
             {reportedQuestions.filter((r) => r.status === "pending").length >
               0 && (
@@ -863,6 +997,17 @@ export default function ModerationManager() {
                   ))}
                 </div>
               )}
+            </div>
+          ) : savedError ? (
+            <div role="alert" className="p-6 text-center text-sm">
+              <p>{savedError}</p>
+              <button
+                type="button"
+                onClick={fetchSavedItems}
+                className="mt-2 underline text-indigo-600"
+              >
+                Retry
+              </button>
             </div>
           ) : filteredSavedItems.length === 0 ? (
             <div className="p-6 sm:p-8 text-center bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800">
@@ -1377,6 +1522,17 @@ export default function ModerationManager() {
                 </div>
               ))}
             </div>
+          ) : reportedError ? (
+            <div role="alert" className="p-6 text-center text-sm">
+              <p>{reportedError}</p>
+              <button
+                type="button"
+                onClick={fetchReportedQuestions}
+                className="mt-2 underline text-indigo-600"
+              >
+                Retry
+              </button>
+            </div>
           ) : filteredReportedQuestions.length === 0 ? (
             <div className="p-6 sm:p-8 text-center bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800">
               <CheckCircle className="mx-auto h-10 w-10 text-emerald-500 mb-2" />
@@ -1433,6 +1589,12 @@ export default function ModerationManager() {
                     <div className="flex items-center gap-1.5">
                       {report.status !== "resolved" && (
                         <button
+                          disabled={!canEditReports}
+                          title={
+                            !canEditReports
+                              ? "Requires content or practice edit permission"
+                              : undefined
+                          }
                           onClick={() =>
                             handleUpdateReportStatus(report.id, "resolved")
                           }
@@ -1443,6 +1605,12 @@ export default function ModerationManager() {
                       )}
                       {report.status !== "dismissed" && (
                         <button
+                          disabled={!canEditReports}
+                          title={
+                            !canEditReports
+                              ? "Requires content or practice edit permission"
+                              : undefined
+                          }
                           onClick={() =>
                             handleUpdateReportStatus(report.id, "dismissed")
                           }
@@ -1509,6 +1677,7 @@ export default function ModerationManager() {
                 <SearchInput
                   value={doubtSearch}
                   onChange={(e) => setDoubtSearch(e.target.value)}
+                  onDebouncedChange={handleDoubtDebouncedSearch}
                   onClear={() => setDoubtSearch("")}
                   placeholder="Search doubts or user... (/)"
                   size="md"
@@ -1519,7 +1688,12 @@ export default function ModerationManager() {
                 {["all", "open", "resolved", "pending", "hidden"].map((st) => (
                   <button
                     key={st}
-                    onClick={() => setDoubtFilterStatus(st)}
+                    onClick={() => {
+                      if (st !== doubtFilterStatus) {
+                        setDoubtFilterStatus(st);
+                        setCurrentPage(1);
+                      }
+                    }}
                     className={`px-3 py-1.5 text-xs font-bold rounded-xl transition-all tap-feedback shrink-0 capitalize ${
                       doubtFilterStatus === st
                         ? "bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 border border-indigo-200/80 dark:border-indigo-800/80 shadow-xs"
@@ -1531,7 +1705,10 @@ export default function ModerationManager() {
                 ))}
 
                 <button
-                  onClick={() => setFlaggedOnly(!flaggedOnly)}
+                  onClick={() => {
+                    setFlaggedOnly((previous) => !previous);
+                    setCurrentPage(1);
+                  }}
                   className={`flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-xl transition-all tap-feedback shrink-0 ${
                     flaggedOnly
                       ? "bg-red-50 dark:bg-red-900/40 text-red-600 dark:text-red-300 border border-red-200 dark:border-red-800"
@@ -1547,7 +1724,7 @@ export default function ModerationManager() {
 
           {/* Table */}
           <div className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-xs overflow-hidden">
-            {doubtsLoading ? (
+            {doubtsLoading || searchPending ? (
               <div
                 role="status"
                 aria-busy="true"
@@ -1637,6 +1814,17 @@ export default function ModerationManager() {
                   </tbody>
                 </table>
               </div>
+            ) : doubtsError ? (
+              <div role="alert" className="p-6 text-center text-sm">
+                <p>{doubtsError}</p>
+                <button
+                  type="button"
+                  onClick={() => fetchDoubts()}
+                  className="mt-2 underline text-indigo-600"
+                >
+                  Retry
+                </button>
+              </div>
             ) : doubts.length === 0 ? (
               <div className="p-6 sm:p-8 text-center">
                 <MessageSquare className="mx-auto h-10 w-10 text-gray-300 mb-2" />
@@ -1724,9 +1912,10 @@ export default function ModerationManager() {
                                   handleUpdateDoubtStatus(doubtId, "resolved")
                                 }
                                 disabled={
-                                  actionLoading === doubtId + "resolved"
+                                  !canEditDoubts || Boolean(actionLoading)
                                 }
                                 title="Resolve"
+                                aria-label="Resolve doubt"
                                 className="p-1.5 text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-lg transition-colors"
                               >
                                 <CheckCircle className="w-4 h-4" />
@@ -1735,8 +1924,11 @@ export default function ModerationManager() {
                                 onClick={() =>
                                   handleUpdateDoubtStatus(doubtId, "hidden")
                                 }
-                                disabled={actionLoading === doubtId + "hidden"}
+                                disabled={
+                                  !canEditDoubts || Boolean(actionLoading)
+                                }
                                 title="Hide"
+                                aria-label="Hide doubt"
                                 className="p-1.5 text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40 rounded-lg transition-colors"
                               >
                                 <Eye className="w-4 h-4" />
@@ -1748,8 +1940,11 @@ export default function ModerationManager() {
                                     title: doubt.title,
                                   })
                                 }
-                                disabled={actionLoading === doubtId + "delete"}
+                                disabled={
+                                  !canDeleteDoubts || Boolean(actionLoading)
+                                }
                                 title="Delete"
+                                aria-label="Delete doubt"
                                 className="p-1.5 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg transition-colors"
                               >
                                 <Trash2 className="w-4 h-4" />
@@ -1766,36 +1961,43 @@ export default function ModerationManager() {
           </div>
 
           {/* Pagination */}
-          {totalPages > 1 && (
-            <div className="flex items-center justify-between p-2 flex-wrap gap-2">
-              <p className="text-xs text-gray-500 dark:text-gray-400 font-medium">
-                Showing <strong>{(currentPage - 1) * pageSize + 1}</strong>-
-                <strong>{Math.min(currentPage * pageSize, totalDoubts)}</strong>{" "}
-                of <strong>{totalDoubts}</strong> doubts
-              </p>
-              <div className="flex items-center gap-1">
-                <button
-                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                  disabled={currentPage === 1}
-                  className="p-1.5 border border-gray-200 dark:border-gray-700 rounded-lg disabled:opacity-40 hover:bg-gray-50 dark:hover:bg-gray-800 disabled:cursor-not-allowed tap-feedback"
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-                <span className="px-3 py-1 text-xs font-bold text-gray-700 dark:text-gray-300">
-                  Page {currentPage} of {totalPages}
-                </span>
-                <button
-                  onClick={() =>
-                    setCurrentPage((p) => Math.min(totalPages, p + 1))
-                  }
-                  disabled={currentPage === totalPages}
-                  className="p-1.5 border border-gray-200 dark:border-gray-700 rounded-lg disabled:opacity-40 hover:bg-gray-50 dark:hover:bg-gray-800 disabled:cursor-not-allowed tap-feedback"
-                >
-                  <ChevronRight className="w-4 h-4" />
-                </button>
+          {!doubtsLoading &&
+            !searchPending &&
+            !doubtsError &&
+            totalPages > 1 && (
+              <div className="flex items-center justify-between p-2 flex-wrap gap-2">
+                <p className="text-xs text-gray-500 dark:text-gray-400 font-medium">
+                  Showing <strong>{(currentPage - 1) * pageSize + 1}</strong>-
+                  <strong>
+                    {Math.min(currentPage * pageSize, totalDoubts)}
+                  </strong>{" "}
+                  of <strong>{totalDoubts}</strong> doubts
+                </p>
+                <div className="flex items-center gap-1">
+                  <button
+                    aria-label="Previous page"
+                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                    disabled={currentPage === 1}
+                    className="p-1.5 border border-gray-200 dark:border-gray-700 rounded-lg disabled:opacity-40 hover:bg-gray-50 dark:hover:bg-gray-800 disabled:cursor-not-allowed tap-feedback"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <span className="px-3 py-1 text-xs font-bold text-gray-700 dark:text-gray-300">
+                    Page {currentPage} of {totalPages}
+                  </span>
+                  <button
+                    onClick={() =>
+                      setCurrentPage((p) => Math.min(totalPages, p + 1))
+                    }
+                    aria-label="Next page"
+                    disabled={currentPage === totalPages}
+                    className="p-1.5 border border-gray-200 dark:border-gray-700 rounded-lg disabled:opacity-40 hover:bg-gray-50 dark:hover:bg-gray-800 disabled:cursor-not-allowed tap-feedback"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
-            </div>
-          )}
+            )}
         </div>
       )}
 
@@ -2209,7 +2411,10 @@ export default function ModerationManager() {
                 </button>
                 <button
                   onClick={handleDeleteDoubt}
-                  disabled={actionLoading === deleteModal.id + "delete"}
+                  disabled={
+                    !canDeleteDoubts ||
+                    actionLoading === deleteModal.id + "delete"
+                  }
                   className="px-4 py-1.5 rounded-xl text-xs font-bold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50"
                 >
                   {actionLoading === deleteModal.id + "delete"

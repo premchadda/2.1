@@ -1,6 +1,6 @@
 import fs from "fs/promises";
 import path from "path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   DeleteObjectCommand,
   GetObjectCommand,
@@ -190,7 +190,14 @@ const getS3Client = () => {
   const region = getS3Region();
   const forcePathStyle = false;
   const accessKeyId = process.env.AWS_ACCESS_KEY_ID;
-  const cacheKey = `${endpoint}|${region}|${forcePathStyle}|${accessKeyId}`;
+  const secretAccessKey = process.env.AWS_SECRET_ACCESS_KEY;
+  const sessionToken = process.env.AWS_SESSION_TOKEN;
+  // Same access-key ID with changed secret/session token must not reuse a
+  // stale signing client. Keep credentials out of the cache key itself.
+  const credentialHash = createHash("sha256")
+    .update(JSON.stringify([accessKeyId, secretAccessKey, sessionToken]))
+    .digest("hex");
+  const cacheKey = `${endpoint}|${region}|${forcePathStyle}|${credentialHash}`;
   const cached = s3ClientCache.get(cacheKey);
   if (cached) return cached;
 
@@ -198,7 +205,14 @@ const getS3Client = () => {
     region,
     credentials: {
       accessKeyId,
-      secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+      secretAccessKey,
+      ...(sessionToken ? { sessionToken } : {}),
+    },
+    requestHandler: {
+      connectionTimeout: 5000,
+      requestTimeout: 60000,
+      throwOnRequestTimeout: true,
+      socketTimeout: 60000,
     },
   };
 
@@ -252,7 +266,9 @@ const uploadS3 = async (file, category, scope = {}) => {
     putCommandInput.ACL = process.env.S3_ACL;
   }
 
-  await client.send(new PutObjectCommand(putCommandInput));
+  await client.send(new PutObjectCommand(putCommandInput), {
+    abortSignal: AbortSignal.timeout(60000),
+  });
 
   const signedUrl = await getSignedUrl(
     client,
@@ -327,6 +343,7 @@ const uploadSupabase = async (file, category, scope = {}) => {
         "x-upsert": scope.immutable ? "false" : "true",
       },
       body,
+      signal: AbortSignal.timeout(60000),
     },
   );
 
@@ -350,6 +367,7 @@ const uploadSupabase = async (file, category, scope = {}) => {
         body: JSON.stringify({
           expiresIn: Number(process.env.SIGNED_URL_TTL_SECONDS || 3600),
         }),
+        signal: AbortSignal.timeout(5000),
       },
     );
     if (signResponse.ok) {
@@ -462,6 +480,7 @@ const deleteS3 = async (storageKey) => {
       Bucket: process.env.S3_BUCKET,
       Key: storageKey,
     }),
+    { abortSignal: AbortSignal.timeout(15000) },
   );
   return true;
 };
@@ -475,6 +494,7 @@ const deleteSupabase = async (storageKey) => {
     {
       method: "DELETE",
       headers: createSupabaseAuthHeaders(serviceKey),
+      signal: AbortSignal.timeout(15000),
     },
   );
   return response.ok;

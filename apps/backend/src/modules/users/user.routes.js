@@ -1699,68 +1699,58 @@ router.get(
 router.get(
   "/attempts",
   protect,
-  responseCache("user-attempts", 60),
   async (req, res) => {
+    // This bounded private query is a mutable ordered history. Do not allow
+    // cached pages on another instance to hide newly committed attempts/quizzes.
+    res.set("Cache-Control", "private, no-store");
     try {
-      const { limit = 50, page = 1 } = req.query;
-
-      // Get user ID
+      const rawLimit = parseInt(req.query.limit, 10);
+      const rawPage = parseInt(req.query.page, 10);
+      const limit = Math.min(100, Math.max(1, Number.isSafeInteger(rawLimit) && rawLimit !== 0 ? rawLimit : 50));
+      const page = Math.max(1, Number.isSafeInteger(rawPage) ? rawPage : 1);
+      const offset = Math.min(Number.MAX_SAFE_INTEGER, (page - 1) * limit);
       const userId = Number(req.user.id);
 
-      // Get lightweight metadata projections directly from DB (omits multi-MB JSONB answers/solutions blobs)
-      const [userAttempts, quizzes] = await Promise.all([
-        dbHelpers.find("attempts", { userId: userId }, null, null, [
-          "id",
-          "public_id",
-          "public_id_uuid",
-          "user_id",
-          "test_id",
-          "series_id",
-          "test_title",
-          "status",
-          "is_completed",
-          "score",
-          "total_marks",
-          "correct",
-          "wrong",
-          "unattempted",
-          "skipped",
-          "accuracy",
-          "rank",
-          "time_spent",
-          "total_time_spent",
-          "submitted_at",
-          "created_at",
-          "is_reattempt",
-        ]),
-        dbHelpers.find("quizzes", { created_by: userId }, null, null, [
-          "id",
-          "slug",
-          "title",
-          "question_ids",
-          "created_at",
-        ]),
-      ]);
-
-      // Filter completed/submitted attempts
-      const completedAttempts = userAttempts.filter((a) => {
-        const statusStr = String(a.status || "").toLowerCase();
-        const statusOk =
-          a.isCompleted === true ||
-          statusStr === "completed" ||
-          statusStr === "submitted" ||
-          statusStr === "finish" ||
-          statusStr === "finished";
-
-        return statusOk;
-      });
-
-      // Sort by date desc
-      completedAttempts.sort(
-        (a, b) =>
-          new Date(b.submittedAt || b.createdAt || 0) -
-          new Date(a.submittedAt || a.createdAt || 0),
+      // Merge lightweight keys before limiting so older attempts are not
+      // silently lost to the generic helper's 1000-row cap. A stable source/id
+      // tie-break matches the prior stable JS sort for equal timestamps.
+      // Count and page use one statement snapshot, including empty pages.
+      const { rows } = await dbHelpers.pool.query(
+        `WITH history_keys AS MATERIALIZED (
+           SELECT id, 0 AS source, COALESCE(submitted_at, created_at, TIMESTAMP 'epoch') AS activity_at
+           FROM attempts
+           WHERE user_id = $1 AND is_active = true
+             AND (is_completed = true OR LOWER(COALESCE(status, '')) IN ('completed', 'submitted', 'finish', 'finished'))
+           UNION ALL
+           SELECT id, 1 AS source, COALESCE(created_at, TIMESTAMP 'epoch') AS activity_at
+           FROM quizzes WHERE created_by = $1 AND is_active = true
+         ), page_keys AS (
+           SELECT id, source, activity_at FROM history_keys
+           ORDER BY activity_at DESC, source ASC, id ASC
+           LIMIT $2 OFFSET $3
+         )
+         SELECT k.source AS _source, k.id,
+           c.total AS _history_total,
+           a.public_id, a.public_id_uuid, a.user_id, a.test_id, a.series_id,
+           a.test_title, a.status, a.is_completed, a.score, a.total_marks,
+           a.correct, a.wrong, a.unattempted, a.accuracy, a.rank, a.time_spent,
+           a.total_time_spent, a.submitted_at, a.created_at, a.is_reattempt,
+           q.slug, q.title AS quiz_title, cardinality(q.question_ids) AS quiz_question_count,
+           q.created_at AS quiz_created_at
+         FROM (SELECT COUNT(*)::int AS total FROM history_keys) c
+         LEFT JOIN page_keys k ON true
+         LEFT JOIN attempts a ON k.source = 0 AND a.id = k.id AND a.user_id = $1
+         LEFT JOIN quizzes q ON k.source = 1 AND q.id = k.id AND q.created_by = $1
+         ORDER BY k.activity_at DESC, k.source ASC, k.id ASC`,
+        [userId, limit, offset],
       );
+      const total = Number(rows[0]?._history_total);
+      if (!Number.isSafeInteger(total) || total < 0) {
+        throw new Error("Attempt history unavailable");
+      }
+      const completedAttempts = rows.filter((row) => row._source === 0 && row.id != null)
+        .map((row) => dbHelpers.toCamel(row));
+      const quizzes = rows.filter((row) => row._source === 1 && row.id != null);
 
       // Collect ONLY the specific test and series IDs needed for completed attempts
       const rawTestIds = completedAttempts.flatMap((a) =>
@@ -2034,18 +2024,19 @@ router.get(
         return formatted;
       });
 
-      // Also format quizzes created by user (as a teacher/creator)
-      const formattedQuizzes = (quizzes || []).map((q) => ({
+      // Created quizzes remain in history. The former camel/snake mismatch
+      // lost their created date and count; use the selected raw SQL values.
+      const formattedQuizzes = quizzes.map((q) => ({
         id: q.id,
         type: "quiz",
         testId: q.id,
         testSlug: q.slug,
         seriesId: null,
         seriesSlug: null,
-        title: q.title || "Quiz",
+        title: q.quiz_title || "Quiz",
         seriesTitle: "Practice Quiz",
         score: null,
-        totalMarks: q.question_ids?.length || 0,
+        totalMarks: q.quiz_question_count || 0,
         correct: null,
         wrong: null,
         skipped: null,
@@ -2053,35 +2044,22 @@ router.get(
         rank: null,
         totalParticipants: null,
         timeSpent: null,
-        date: q.created_at,
-        submittedAt: q.created_at,
+        date: q.quiz_created_at,
+        submittedAt: q.quiz_created_at,
       }));
 
-      // Combine tests and quizzes
-      const allAttempts = [...formattedAttempts, ...formattedQuizzes];
-      allAttempts.sort(
-        (a, b) =>
-          new Date(b.date || b.submittedAt || 0) -
-          new Date(a.date || a.submittedAt || 0),
-      );
-
-      // Paginate
-      const startIndex = (page - 1) * limit;
-      const paginatedAttempts = allAttempts.slice(
-        startIndex,
-        startIndex + parseInt(limit),
-      );
+      // Preserve SQL ordering even when the page interleaves sources.
+      const bySource = [formattedAttempts, formattedQuizzes];
+      const positions = [0, 0];
+      const paginatedAttempts = rows
+        .filter((row) => row.id != null && (row._source === 0 || row._source === 1))
+        .map((row) => bySource[row._source][positions[row._source]++]);
 
       res.json({
         success: true,
         data: paginatedAttempts,
-        total: allAttempts.length,
-        pagination: {
-          page: parseInt(page),
-          limit: parseInt(limit),
-          total: allAttempts.length,
-          totalPages: Math.ceil(allAttempts.length / limit),
-        },
+        total,
+        pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
       });
     } catch (error) {
       logger.error("Get attempts error:", error);
@@ -2158,11 +2136,12 @@ router.delete("/sessions/:sessionId", protect, async (req, res) => {
     }
 
     // Use service to invalidate (soft delete) and emit WebSocket event
-    await invalidateSession(session.session_id || sessionId, {
-      id: req.user.id,
-      email: req.user.email,
-      name: req.user.name,
-    });
+    const revoked = await invalidateSession(
+      session.session_id || session.id || sessionId,
+      String(req.user.id),
+      { expectedUserId: req.user.id },
+    );
+    if (!revoked) return res.status(404).json({ success: false, message: "Active session not found" });
 
     res.json({ success: true, message: "Session revoked" });
   } catch (error) {

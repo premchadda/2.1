@@ -27,7 +27,7 @@ export const SEGMENT_TO_RESOURCE = {
   "question-builder": "tests",
   "question-intelligence": "tests",
   "ai-test-builder": "tests",
-  "adaptive-exams": "tests",
+  "adaptive-exams": "content", // Existing stage2 API uses the content group.
   "test-builder": "tests",
   "test-templates": "tests",
   quizzes: "tests",
@@ -203,4 +203,46 @@ export function canAccessResource(userPerms = [], resource, isSuper = false) {
     hasPermission(userPerms, `${resource}:manage`, false) ||
     hasPermission(userPerms, `${resource}:*`, false)
   );
+}
+
+/**
+ * Match requireAdminPermission for these API families, including their
+ * raw resource grants. Unlike generic UI hasPermission, manage does not
+ * imply a mutation grant. The only special manage fallback is content GET.
+ */
+export function hasScopedApiPermission(permissions = [], rawResource, action) {
+  if (permissions.includes("*")) return true;
+  const grouped = rawResource === "moderation" ? "moderation" : "content";
+  const actions =
+    {
+      view: ["view", "read"],
+      create: ["create", "write"],
+      edit: ["edit", "write", "update"],
+      delete: ["delete"],
+    }[action] || [];
+  if (
+    !actions.length ||
+    !["stage2", "practice", "moderation"].includes(rawResource)
+  )
+    return false;
+  if (
+    grouped === "content" &&
+    action === "view" &&
+    permissions.includes("content:manage")
+  )
+    return true;
+  return [...new Set([grouped, rawResource])].some(
+    (resource) =>
+      permissions.includes(`${resource}:*`) ||
+      actions.some((verb) => permissions.includes(`${resource}:${verb}`)),
+  );
+}
+
+export function scopedAdminPageResource(pathname) {
+  const path = String(pathname ?? "")
+    .split(/[?#]/)[0]
+    .replace(/\/+$/, "");
+  if (path === "/admin/adaptive-exams") return "stage2";
+  if (path === "/admin/moderation") return "moderation";
+  return null;
 }

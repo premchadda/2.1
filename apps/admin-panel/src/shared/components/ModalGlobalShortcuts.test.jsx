@@ -63,10 +63,19 @@ describe("admin shell global shortcuts respect the actual managed modal stack", 
     );
     const open = screen.getByRole("button", { name: "Open high modal" });
     // Wait for lazy palette module to resolve before checking blocked opening.
-    key("k", { ctrlKey: true });
-    const palette = await screen.findByRole("dialog", {
-      name: "Command palette",
-    });
+    expect(key("k", { ctrlKey: true })).toBe(false);
+    // Poll the dedicated surface marker rather than recalculate names for
+    // every element in the shell on each retry while the lazy chunk loads.
+    const palette = await waitFor(
+      () => {
+        const surface = document.querySelector("[data-admin-command-palette]");
+        expect(surface).toBeInTheDocument();
+        return surface;
+      },
+      { timeout: 4000 },
+    );
+    expect(palette).toHaveAttribute("role", "dialog");
+    expect(palette).toHaveAccessibleName("Command palette");
     expect(getActiveManagedDialog(document)).toBe(palette);
     key("k", { ctrlKey: true });
     await waitFor(() => expect(palette).not.toBeInTheDocument());

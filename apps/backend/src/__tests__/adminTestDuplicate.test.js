@@ -183,10 +183,65 @@ describe("admin test duplication re-links bank questions (#140)", () => {
     const junctionInserts = queries.filter(({ sql }) =>
       /INSERT INTO test_questions/.test(sql),
     );
-    expect(junctionInserts).toHaveLength(2);
-    expect(junctionInserts.map(({ params }) => params[1])).toEqual([101, 102]);
-    // Section placement is remapped to the duplicated section, order/marks kept.
-    expect(junctionInserts.map(({ params }) => params[2])).toEqual([70, 70]);
-    expect(junctionInserts.map(({ params }) => params[5])).toEqual([2, 4]);
+    expect(junctionInserts).toHaveLength(1);
+    const [{ sql, params }] = junctionInserts;
+    expect(sql).toContain(
+      "FROM unnest($2::integer[],$3::integer[],$4::integer[],$5::integer[],$6::numeric[],$7::numeric[])",
+    );
+    expect(sql).toContain("WITH ORDINALITY");
+    expect(sql).toContain("ORDER BY p.ordinal");
+    // One test ID and aligned arrays preserve every original placement field.
+    expect(params).toEqual([
+      99,
+      [101, 102],
+      [70, 70],
+      [1, 2],
+      [1, 2],
+      [2, 4],
+      [0.5, 1],
+    ]);
+    expect(mockWithTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("propagates a failed placement batch to the clone transaction and does not report or audit success", async () => {
+    const originalQuery = client.query.getMockImplementation();
+    client.query.mockImplementation(async (sql, params) => {
+      if (/INSERT INTO test_questions/.test(sql))
+        throw Object.assign(new Error("fixture placement FK failure"), {
+          code: "23503",
+        });
+      return originalQuery(sql, params);
+    });
+    const committed = jest.fn(),
+      rolledBack = jest.fn();
+    mockWithTransaction.mockImplementation(async (callback) => {
+      try {
+        const result = await callback(client);
+        committed();
+        return result;
+      } catch (error) {
+        rolledBack(error);
+        throw error;
+      }
+    });
+    const handler = getRouteHandler("/tests/:id/duplicate", "post");
+    const req = {
+      params: { id: "5" },
+      body: {},
+      query: {},
+      headers: {},
+      user: { id: 1, email: "admin@example.com", name: "Admin" },
+      method: "POST",
+      originalUrl: "/api/admin/tests/5/duplicate",
+    };
+    const res = makeRes();
+    await handler(req, res);
+    expect(res.statusCode).toBe(500);
+    expect(res.body.success).not.toBe(true);
+    expect(committed).not.toHaveBeenCalled();
+    expect(rolledBack).toHaveBeenCalledWith(
+      expect.objectContaining({ code: "23503" }),
+    );
+    expect(mockLogAuditEvent).not.toHaveBeenCalled();
   });
 });

@@ -9,6 +9,9 @@ jest.unstable_mockModule(
     pool: { query: spoolQuery },
   }),
 );
+jest.unstable_mockModule("../../config/database-replicas.js", () => ({
+  getServicePool: () => ({ query: spoolQuery }),
+}));
 jest.unstable_mockModule("../infrastructure/queue/queueManager.js", () => ({
   addJob,
   isQueueEnabled,
@@ -38,7 +41,7 @@ it("replay during broker outage neither re-spools nor re-emits", async () => {
     expect(
       await emitDomainEvent(
         "test_submitted",
-        { userId: 42 },
+        { userId: 42, testId: 1, attemptId: 1, score: 5, totalMarks: 10 },
         { jobId: "outbox-10", replay: true },
       ),
     ).toEqual({ queuedJobs: 0, queueEnabled: false });
@@ -60,7 +63,7 @@ it("partial replay does not emit before all targets acknowledge", async () => {
     expect(
       await emitDomainEvent(
         "test_submitted",
-        { userId: 42 },
+        { userId: 42, testId: 1, attemptId: 1, score: 5, totalMarks: 10 },
         { jobId: "outbox-10", replay: true },
       ),
     ).toEqual({ queuedJobs: 3, queueEnabled: true });
@@ -72,7 +75,7 @@ it("partial replay does not emit before all targets acknowledge", async () => {
     expect(
       await emitDomainEvent(
         "test_submitted",
-        { userId: 42 },
+        { userId: 42, testId: 1, attemptId: 1, score: 5, totalMarks: 10 },
         { jobId: "outbox-10", replay: true },
       ),
     ).toEqual({ queuedJobs: 4, queueEnabled: true });
@@ -90,7 +93,7 @@ it("starts independent submit queue writes together and waits for their receipts
 
   const pending = emitDomainEvent(
     "test_submitted",
-    { userId: 42 },
+    { userId: 42, testId: 1, attemptId: 1, score: 5, totalMarks: 10 },
     {
       jobId: "outbox-10",
     },
@@ -115,4 +118,22 @@ it("starts independent submit queue writes together and waits for their receipts
   expect(addJob.mock.calls.every((call) => call[3].jobId === "outbox-10")).toBe(
     true,
   );
+});
+
+it("spools exactly one valid partially dispatched event using the original job ID and no WS replay duplication", async () => {
+  addJob.mockImplementation(async (queue) => queue === "leaderboard" ? null : { id: queue });
+  const payload = { userId: 42, testId: 1, attemptId: 1, score: 5, totalMarks: 10 };
+  await expect(emitDomainEvent("test_submitted", payload)).resolves.toEqual({ queuedJobs: 3, queueEnabled: true });
+  expect(spoolQuery).toHaveBeenCalledTimes(1);
+  const [sql, [rowId, type, raw]] = spoolQuery.mock.calls[0];
+  expect(sql).toContain("ON CONFLICT (id) DO NOTHING");
+  expect(type).toBe("test_submitted");
+  const stored = JSON.parse(raw);
+  expect(stored._outboxJobId).toBe(`outbox-${rowId}`);
+  expect(stored._outboxRealtimePublished).toBe(true);
+  expect(addJob.mock.calls.every(call => call[3].jobId === stored._outboxJobId)).toBe(true);
+  spoolQuery.mockClear();
+  isQueueEnabled.mockReturnValue(false);
+  await emitDomainEvent("notification:new", { userId: 42, message: "fixture" });
+  expect(spoolQuery).not.toHaveBeenCalled();
 });

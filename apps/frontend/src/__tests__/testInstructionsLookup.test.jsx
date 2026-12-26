@@ -110,39 +110,51 @@ describe("Test Instructions catalog lookup", () => {
   });
 
   it("normalizes raw camelCase bilingual questions before navigating to the attempt", async () => {
-    direct.mockResolvedValueOnce(reply(paper));
-    start.mockResolvedValueOnce(
-      reply({
-        attemptId: "attempt-41",
-        questionsPinned: true,
-        preloadedQuestions: [
-          {
-            id: 101,
-            questionText: "English question",
-            questionTextHi: "हिंदी सवाल",
-            options: ["English choice"],
-            optionsHi: ["हिंदी विकल्प"],
-            optionIds: ["opt-1"],
-          },
-        ],
-      }),
-    );
-    open(paper.public_id);
-    fireEvent.click(
-      (await screen.findAllByRole("checkbox", { name: /read and agree/i }))[0],
-    );
-    fireEvent.click(screen.getAllByRole("button", { name: "Start Test" })[0]);
-    const state = JSON.parse(
-      (await screen.findByTestId("attempt-route", {}, { timeout: 8000 }))
-        .textContent,
-    );
-    expect(state.preloadedQuestionAttemptId).toBe("attempt-41");
-    expect(state.preloadedQuestionsPinned).toBe(true);
-    expect(state.preloadedQuestions[0]).toMatchObject({
-      text: { en: "English question", hi: "हिंदी सवाल" },
-      options: { en: ["English choice"], hi: ["हिंदी विकल्प"] },
-      optionIds: ["opt-1"],
-    });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      direct.mockResolvedValueOnce(reply(paper));
+      start.mockResolvedValueOnce(
+        reply({
+          attemptId: "attempt-41",
+          questionsPinned: true,
+          preloadedQuestions: [
+            {
+              id: 101,
+              questionText: "English question",
+              questionTextHi: "हिंदी सवाल",
+              options: ["English choice"],
+              optionsHi: ["हिंदी विकल्प"],
+              optionIds: ["opt-1"],
+            },
+          ],
+        }),
+      );
+      open(paper.public_id);
+      fireEvent.click(
+        (
+          await screen.findAllByRole("checkbox", { name: /read and agree/i })
+        )[0],
+      );
+      fireEvent.click(screen.getAllByRole("button", { name: "Start Test" })[0]);
+      for (let i = 0; i < 4; i++) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1000);
+        });
+      }
+      const state = JSON.parse(
+        (await screen.findByTestId("attempt-route", {}, { timeout: 8000 }))
+          .textContent,
+      );
+      expect(state.preloadedQuestionAttemptId).toBe("attempt-41");
+      expect(state.preloadedQuestionsPinned).toBe(true);
+      expect(state.preloadedQuestions[0]).toMatchObject({
+        text: { en: "English question", hi: "हिंदी सवाल" },
+        options: { en: ["English choice"], hi: ["हिंदी विकल्प"] },
+        optionIds: ["opt-1"],
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("starts the learner attempt without requesting freshly loaded test details again", async () => {

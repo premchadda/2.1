@@ -176,6 +176,7 @@ describe("attemptService", () => {
         userId: 1,
         answers: [],
       });
+      mockAttemptRepo.update.mockResolvedValueOnce({ id: 50 });
       await attemptService.saveProgress(1, 50, {
         answers: [{ questionId: 101, selectedOption: 1 }],
         timeSpent: 120,
@@ -185,26 +186,23 @@ describe("attemptService", () => {
         50,
         expect.objectContaining({
           timeSpent: 120,
+          answers: [{ questionId: 101, selectedOption: 1 }],
         }),
         mockPoolClient,
       );
-      expect(mockAttemptRepo.saveAnswers).toHaveBeenCalledWith(
-        50,
-        [{ questionId: 101, selectedOption: 1 }],
-        mockPoolClient,
-      );
+      expect(mockAttemptRepo.saveAnswers).not.toHaveBeenCalled();
       expect(mockPoolClient.query).toHaveBeenCalledWith("BEGIN");
       expect(mockPoolClient.query).toHaveBeenCalledWith("COMMIT");
     });
 
-    it("does not overwrite elapsed time when omitted, and rolls back failed answer writes", async () => {
+    it("does not overwrite elapsed time when omitted, and rolls back failed canonical answer writes", async () => {
       mockAttemptRepo.findById.mockResolvedValue({
         id: 50,
         userId: 1,
         status: "in_progress",
         answers: [],
       });
-      mockAttemptRepo.saveAnswers.mockRejectedValueOnce(
+      mockAttemptRepo.update.mockRejectedValueOnce(
         new Error("insert failed"),
       );
       await expect(
@@ -391,6 +389,8 @@ describe("attemptService", () => {
           userId: 1,
           testId: 10,
           attemptId: 777,
+          score: 1.5,
+          totalMarks: 4,
         }),
       );
     });

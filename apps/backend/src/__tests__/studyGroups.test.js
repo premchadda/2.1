@@ -10,6 +10,7 @@ import express from "express";
 import http from "http";
 
 const mockFind = jest.fn();
+const mockQuery = jest.fn();
 const mockFindById = jest.fn();
 const mockFindOne = jest.fn();
 const mockInsertOne = jest.fn();
@@ -26,8 +27,9 @@ jest.unstable_mockModule(
       insertOne: (...args) => mockInsertOne(...args),
       updateById: (...args) => mockUpdateById(...args),
       softDelete: (...args) => mockSoftDelete(...args),
+      toCamel: (row) => row,
     },
-    pool: { query: jest.fn() },
+    pool: { query: (...args) => mockQuery(...args) },
   }),
 );
 
@@ -102,65 +104,80 @@ describe("StudyGroups API Routes", () => {
   });
 
   describe("GET /api/study-groups", () => {
-    it("returns public groups and filters out private groups for unauthenticated visitors", async () => {
+    it("uses public visibility and bounded member aggregate for anonymous callers", async () => {
       authUser = null;
-      const mockGroups = [
-        {
-          id: 1,
-          name: "SSC CGL Prep",
-          isPrivate: false,
-          isActive: true,
-          memberCount: 10,
-        },
-        {
-          id: 2,
-          name: "Secret Club",
-          isPrivate: true,
-          isActive: true,
-          memberCount: 5,
-        },
-      ];
-      mockFind
-        .mockResolvedValueOnce(mockGroups)
-        .mockResolvedValueOnce([{ id: 101, groupId: 1, userId: 10 }]);
-
-      const res = await fetch(`${baseUrl}`);
+      mockQuery.mockResolvedValueOnce({
+        rows: [
+          {
+            id: 1,
+            name: "SSC CGL Prep",
+            is_private: false,
+            member_count: "10",
+          },
+        ],
+      });
+      const res = await fetch(baseUrl);
       const body = await res.json();
 
       expect(res.status).toBe(200);
       expect(body.success).toBe(true);
       expect(body.data).toHaveLength(1);
-      expect(body.data[0].name).toBe("SSC CGL Prep");
+      expect(body.data[0]).toMatchObject({
+        name: "SSC CGL Prep",
+        memberCount: 10,
+        isPrivate: false,
+      });
+      const [sql, params] = mockQuery.mock.calls[0];
+      expect(params).toEqual([null, 20, 0]);
+      expect(sql).toContain("g.is_private IS NOT TRUE OR EXISTS");
+      expect(sql).toContain(
+        "m.is_active IS NOT FALSE AND NOT COALESCE(m.is_deleted, false)",
+      );
+      expect(sql).toMatch(/LIMIT \$2 OFFSET \$3[\s\S]*LEFT JOIN LATERAL/);
+      expect(sql).not.toContain("invite_code");
+      expect(mockFind).not.toHaveBeenCalled();
+      expect(mockQuery).toHaveBeenCalledTimes(1);
     });
 
-    it("filters groups by category and search keyword", async () => {
-      const mockGroups = [
-        {
-          id: 1,
-          name: "Railway Math",
-          category: "railway",
-          isActive: true,
-          memberCount: 20,
-        },
-        {
-          id: 2,
-          name: "SSC English",
-          category: "ssc",
-          isActive: true,
-          memberCount: 15,
-        },
-      ];
-      mockFind
-        .mockResolvedValueOnce(mockGroups)
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([{ id: 101, groupId: 1 }]);
-
-      const res = await fetch(`${baseUrl}?category=railway&search=math`);
+    it("filters groups by category and literal search before paging using current user membership", async () => {
+      mockQuery.mockResolvedValueOnce({
+        rows: [
+          {
+            id: 1,
+            name: "Railway Math",
+            category: "railway",
+            is_private: true,
+            member_count: "3",
+          },
+        ],
+      });
+      const res = await fetch(
+        `${baseUrl}?category=railway&search=math&limit=5&offset=2`,
+      );
       const body = await res.json();
-
       expect(res.status).toBe(200);
       expect(body.data).toHaveLength(1);
-      expect(body.data[0].name).toBe("Railway Math");
+      expect(body.data[0]).toMatchObject({
+        name: "Railway Math",
+        memberCount: 3,
+        isPrivate: true,
+      });
+      expect(mockQuery.mock.calls[0][1]).toEqual([1, "railway", "math", 5, 2]);
+      expect(mockQuery.mock.calls[0][0]).toContain("strpos(lower(g.name), $3)");
+      expect(mockQuery.mock.calls[0][0]).toContain(
+        "ORDER BY COALESCE(g.member_count, 0) DESC, g.id ASC",
+      );
+      expect(mockFind).not.toHaveBeenCalled();
+    });
+
+    it("does not broaden list visibility for an administrator without membership", async () => {
+      authUser = { id: 7, role: "admin" };
+      mockQuery.mockResolvedValueOnce({ rows: [] });
+      const res = await fetch(baseUrl);
+      expect(res.status).toBe(200);
+      expect((await res.json()).data).toEqual([]);
+      expect(mockQuery.mock.calls[0][1]).toEqual([7, 20, 0]);
+      expect(mockQuery.mock.calls[0][0]).not.toContain("role = 'admin'");
     });
   });
 

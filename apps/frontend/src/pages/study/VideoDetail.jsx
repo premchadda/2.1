@@ -1,7 +1,8 @@
+import { readVideoTimestamp } from "../../shared/components/common/VideoPlayer/videoTimestamp.js";
 import { getActiveManagedDialog } from "@trstprep/shared-hooks/useAccessibleDialog.js";
 import { useState, useEffect, useMemo, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
-import { useParams, Link, useNavigate } from "react-router-dom";
+import { useParams, Link, useNavigate, useLocation } from "react-router-dom";
 import { useAuth } from "../../shared/providers/AuthContext";
 import {
   Play,
@@ -453,6 +454,10 @@ export default function VideoDetail() {
     id,
   } = useParams();
   const resolveId = videoId || id;
+  const { search } = useLocation();
+  const startAt = readVideoTimestamp(search);
+  const searchRef = useRef(search);
+  searchRef.current = search;
   const navigate = useNavigate();
 
   const handleBack = () => {
@@ -581,7 +586,7 @@ export default function VideoDetail() {
               _chapterSlug
             ) {
               const canonicalUrl = `/videos/${encodeURIComponent(_subjectSlug)}/${encodeURIComponent(_chapterSlug)}/${encodeURIComponent(videoData.slug)}`;
-              navigate(canonicalUrl, { replace: true });
+              navigate(canonicalUrl + searchRef.current, { replace: true });
             }
 
             // Playback shouldn't wait for the optional playlist. Keep these
@@ -673,7 +678,7 @@ export default function VideoDetail() {
                 _chapterSlug
               ) {
                 const canonicalUrl = `/videos/${encodeURIComponent(_subjectSlug)}/${encodeURIComponent(_chapterSlug)}/${encodeURIComponent(found.slug)}`;
-                navigate(canonicalUrl, { replace: true });
+                navigate(canonicalUrl + searchRef.current, { replace: true });
               }
               setChapters(subject.chapters || []);
               setSubjectTitle(subject.title);
@@ -1077,12 +1082,24 @@ export default function VideoDetail() {
             <div className="relative group bg-black rounded-2xl overflow-hidden shadow-2xl ring-1 ring-black/10 dark:ring-white/10">
               {showPlayer && (
                 <VideoPlayer
-                  key={playerMode}
+                  key={JSON.stringify([
+                    video.publicId ||
+                      video.public_id ||
+                      video.id ||
+                      video._id ||
+                      video.slug,
+                    playerMode,
+                    startAt,
+                  ])}
                   isOpen={showPlayer}
                   inline
                   forcePlayer={playerMode}
+                  startAt={startAt}
                   onClose={() => setShowPlayer(false)}
                   videoData={{
+                    id: video.id,
+                    _id: video._id,
+                    publicId: video.publicId || video.public_id,
                     title: video.title,
                     description: video.description,
                     videoUrl: video.videoUrl || video.video_url || video.url,

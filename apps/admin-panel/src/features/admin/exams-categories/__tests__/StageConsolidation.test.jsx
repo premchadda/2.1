@@ -474,4 +474,24 @@ describe("App.jsx stage legacy URL redirects", () => {
       "/admin/stage-configuration?stageId=5&tab=series",
     );
   });
+  it("only requests the catalogue and category templates after opening the relevant tab", async () => {
+    render(
+      <MemoryRouter initialEntries={["/admin/stage-configuration?stageId=5"]}>
+        <StageConfiguration />
+      </MemoryRouter>,
+    );
+    await screen.findByText("SSC CGL 2026 Series");
+    expect(mocks.getTestSeries).not.toHaveBeenCalled();
+    expect(mocks.get).not.toHaveBeenCalledWith(
+      "/admin/test-categories/templates",
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Series & Categories" }),
+    );
+    await waitFor(() => expect(mocks.getTestSeries).toHaveBeenCalledTimes(1));
+    expect(mocks.get).toHaveBeenCalledWith("/admin/test-categories/templates");
+    expect(
+      await screen.findByRole("combobox", { name: "Link test series" }),
+    ).toBeInTheDocument();
+  });
 });

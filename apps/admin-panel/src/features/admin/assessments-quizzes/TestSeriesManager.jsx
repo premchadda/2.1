@@ -22,6 +22,8 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import SeriesStageCategories from "./components/SeriesStageCategories.jsx";
+import { useSeriesPagination } from "./components/useSeriesPagination.js";
+import Pagination from "../../../shared/components/common/Pagination.jsx";
 import { useExamCategories } from "../../../shared/hooks/useExamCategories";
 import { adminAPI } from "../../../shared/lib/dataService.js";
 
@@ -215,6 +217,8 @@ function _examMatches(seriesExamId, targetExamValue, examsList = []) {
   }
   return false;
 }
+
+const seriesId = (s) => s._id || s.id;
 
 export default function TestSeriesManager() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -429,18 +433,21 @@ export default function TestSeriesManager() {
     }
   }, [activeTab, examsForActiveCategory, activeExamFilter]);
 
-  // Group series by exam.
-  const _seriesByExam = useMemo(() => {
-    const grouped = {};
-    filteredSeries.forEach((s) => {
-      const examKey = s.examId || "uncategorized";
-      if (!grouped[examKey]) {
-        grouped[examKey] = [];
-      }
-      grouped[examKey].push(s);
-    });
-    return grouped;
-  }, [filteredSeries]);
+  const scopeKey = JSON.stringify([
+    linkedSeriesId,
+    activeTab,
+    activeExamFilter,
+  ]);
+  const pagination = useSeriesPagination(filteredSeries, scopeKey);
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const allSelected =
+    filteredSeries.length > 0 &&
+    filteredSeries.every((item) => selectedSet.has(seriesId(item)));
+
+  // Selection is intentionally across pages, never across hidden filter scopes.
+  useEffect(() => {
+    setSelectedIds([]);
+  }, [scopeKey]);
 
   const getStagesForExam = useCallback(
     (examId) => {
@@ -759,9 +766,11 @@ export default function TestSeriesManager() {
         selectedIds.map((id) => adminAPI.deleteTestSeries(id)),
       );
       const succeededIds = selectedIds.filter(
-        (_, i) => results[i].status === "fulfilled",
+        (_, i) =>
+          results[i].status === "fulfilled" &&
+          results[i].value?.data?.success === true,
       );
-      const failed = results.filter((r) => r.status === "rejected").length;
+      const failed = results.length - succeededIds.length;
       if (succeededIds.length) {
         setSeries((prev) =>
           prev.filter((s) => !succeededIds.includes(seriesId(s))),
@@ -808,8 +817,6 @@ export default function TestSeriesManager() {
       toast.error("Failed to update series pin status");
     }
   };
-
-  const seriesId = (s) => s._id || s.id;
 
   const handleMove = async (item, direction, categorySeries) => {
     const id = seriesId(item);
@@ -1436,10 +1443,7 @@ export default function TestSeriesManager() {
                 <input
                   type="checkbox"
                   aria-label="Select all test series"
-                  checked={
-                    selectedIds.length === filteredSeries.length &&
-                    filteredSeries.length > 0
-                  }
+                  checked={allSelected}
                   onChange={(e) =>
                     setSelectedIds(
                       e.target.checked
@@ -1464,11 +1468,11 @@ export default function TestSeriesManager() {
                 >
                   {selectedIds.length > 0
                     ? `${selectedIds.length} selected`
-                    : "Select all"}
+                    : `Select all ${filteredSeries.length} matching series`}
                 </span>
               </div>
               <div className="space-y-2.5 sm:space-y-3">
-                {filteredSeries.map((item) => (
+                {pagination.rows.map((item, index) => (
                   <div
                     key={seriesId(item)}
                     className="group bg-white dark:bg-gray-800 rounded-2xl border border-gray-200/80 dark:border-gray-700/80 hover:border-indigo-300 dark:hover:border-indigo-700 shadow-2xs hover:shadow-xs transition-all p-3 sm:p-4 flex flex-col gap-2.5"
@@ -1479,7 +1483,7 @@ export default function TestSeriesManager() {
                         <input
                           type="checkbox"
                           aria-label={`Select test series ${item.title || seriesId(item)}`}
-                          checked={selectedIds.includes(seriesId(item))}
+                          checked={selectedSet.has(seriesId(item))}
                           onChange={(e) => {
                             const sId = seriesId(item);
                             if (e.target.checked)
@@ -1749,9 +1753,7 @@ export default function TestSeriesManager() {
                         onClick={() => handleMove(item, -1, filteredSeries)}
                         className="p-1.5 sm:p-2 text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 rounded-xl border border-gray-100 dark:border-gray-700/60 disabled:opacity-30 transition-all"
                         disabled={
-                          filteredSeries.findIndex(
-                            (s) => seriesId(s) === seriesId(item),
-                          ) === 0
+                          (pagination.page - 1) * pagination.limit + index === 0
                         }
                         title="Move Up"
                       >
@@ -1762,9 +1764,7 @@ export default function TestSeriesManager() {
                         onClick={() => handleMove(item, 1, filteredSeries)}
                         className="p-1.5 sm:p-2 text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 rounded-xl border border-gray-100 dark:border-gray-700/60 disabled:opacity-30 transition-all"
                         disabled={
-                          filteredSeries.findIndex(
-                            (s) => seriesId(s) === seriesId(item),
-                          ) ===
+                          (pagination.page - 1) * pagination.limit + index ===
                           filteredSeries.length - 1
                         }
                         title="Move Down"
@@ -1801,6 +1801,16 @@ export default function TestSeriesManager() {
                   </div>
                 ))}
               </div>
+              {pagination.total > Math.min(20, pagination.limit) && (
+                <Pagination
+                  page={pagination.page}
+                  limit={pagination.limit}
+                  total={pagination.total}
+                  onPageChange={pagination.onPageChange}
+                  onLimitChange={pagination.onLimitChange}
+                  className="mt-3 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900"
+                />
+              )}
             </>
           )}
         </div>

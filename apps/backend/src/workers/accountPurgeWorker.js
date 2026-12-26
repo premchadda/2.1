@@ -281,6 +281,7 @@ export async function purgeExpiredAccounts(options = {}) {
             if (redis?.status === "ready") {
               await redis.del(
                 `user:cache:${user.id}`,
+                `user:cache:v2:${user.id}`,
                 ...sessionIds.map((id) => `session:${id}`),
               );
             }

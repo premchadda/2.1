@@ -4,45 +4,11 @@ import analyticsService from "./analyticsService.js";
 import { safeNumber } from "./common.js";
 import logger from "../../infrastructure/logger/logger.js";
 
-const normalizeText = (value) => String(value || "").toLowerCase();
-
-const scoreTestForTopics = (test, weakTopics) => {
-  const searchable = [
-    test.title,
-    test.category,
-    test.subCategory,
-    ...(Array.isArray(test.tags) ? test.tags : []),
-  ]
-    .map(normalizeText)
-    .join(" ");
-
-  const matchedTopics = [];
-  let score = 0;
-  weakTopics.forEach((topicRow) => {
-    const topic = normalizeText(topicRow.topic);
-    const subject = normalizeText(topicRow.subject);
-    let testMatched = false;
-    if (topic && searchable.includes(topic)) {
-      score += 3;
-      testMatched = true;
-    }
-    if (subject && searchable.includes(subject)) {
-      score += 2;
-      testMatched = true;
-    }
-    score += Math.max(0, (100 - safeNumber(topicRow.accuracy)) / 50);
-    if (testMatched) {
-      matchedTopics.push({
-        topic: topicRow.topic,
-        subject: topicRow.subject,
-        accuracy: safeNumber(topicRow.accuracy),
-        attempts: safeNumber(topicRow.attempts),
-      });
-    }
-  });
-
-  return { score, matchedTopics };
-};
+import {
+  prepareWeakTopics,
+  scoreTestForTopics,
+  firstMatchingWeakTopic,
+} from "./recommendationMatching.js";
 
 /**
  * Build a human-readable "because" rationale for a test recommendation,
@@ -162,10 +128,11 @@ export const getRecommendationsForUser = async (userId, { limit = 6 } = {}) => {
     loadActiveTopics(),
   ]);
 
+  const preparedTopics = prepareWeakTopics(weakTopics);
   const scoredCandidates = allTests
     .filter((test) => !attemptedTestIds.has(String(test.id)))
     .map((test) => {
-      const { score, matchedTopics } = scoreTestForTopics(test, weakTopics);
+      const { score, matchedTopics } = scoreTestForTopics(test, preparedTopics);
       return { ...test, recommendationScore: score, matchedTopics };
     });
 
@@ -193,12 +160,9 @@ export const getRecommendationsForUser = async (userId, { limit = 6 } = {}) => {
 
   const chapterSuggestions = allTopics
     .map((topic) => {
-      const topicName = normalizeText(topic.name || topic.title);
-      const matchingWeakTopic = weakTopics.find(
-        (weak) =>
-          topicName &&
-          (topicName.includes(normalizeText(weak.topic)) ||
-            topicName.includes(normalizeText(weak.subject))),
+      const matchingWeakTopic = firstMatchingWeakTopic(
+        topic.name || topic.title,
+        preparedTopics,
       );
       if (!matchingWeakTopic) return null;
       return {
@@ -261,9 +225,8 @@ function refreshForLearner(userId) {
   if (!Number.isSafeInteger(id) || id <= 0) {
     throw new Error("Invalid recommendation recipient");
   }
-  return dbReplicas.runWithRequestIdentity(
-    { userId: id, isAdmin: false },
-    () => getRecommendationsForUser(userId, { limit: 6 }),
+  return dbReplicas.runWithRequestIdentity({ userId: id, isAdmin: false }, () =>
+    getRecommendationsForUser(userId, { limit: 6 }),
   );
 }
 

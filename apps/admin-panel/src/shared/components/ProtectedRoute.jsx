@@ -1,7 +1,12 @@
 import { useState, useEffect } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../providers/AuthContext";
-import { getResourceFromPath, hasPermission } from "../lib/rbac";
+import {
+  getResourceFromPath,
+  hasPermission,
+  hasScopedApiPermission,
+  scopedAdminPageResource,
+} from "../lib/rbac";
 import { AdminWorkspaceSkeleton } from "./common/LoadingSkeleton";
 
 function Forbidden({
@@ -136,10 +141,26 @@ function ProtectedRoute({
 
   if (adminOnly && !isSuper) {
     const resource = getResourceFromPath(location.pathname);
+    const scopedResource = scopedAdminPageResource(location.pathname);
+    if (
+      scopedResource &&
+      !hasScopedApiPermission(userPerms, scopedResource, "view")
+    ) {
+      return (
+        <Forbidden
+          message={
+            scopedResource === "stage2"
+              ? "Adaptive Exams Studio requires an existing content or Stage2 read permission."
+              : "Moderation requires an existing moderation read permission."
+          }
+        />
+      );
+    }
 
     // Align with AdminLayout canViewItem: view/read/create/edit/write/
     // manage/* all count as view-equivalent for section gating.
     const hasAccess =
+      Boolean(scopedResource) ||
       checkPerm(`${resource}:view`) ||
       checkPerm(`${resource}:read`) ||
       checkPerm(`${resource}:create`) ||

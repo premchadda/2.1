@@ -177,10 +177,13 @@ export const adminAPI = {
   bulkDeleteTests: (ids) =>
     apiClient.post("/admin/tests/bulk-delete", { ids }, { timeout: 60000 }),
   bulkStatusTests: (ids, status) =>
-    apiClient.post(
-      "/admin/tests/bulk-status",
-      { ids, status },
-      { timeout: 60000 },
+    withInvalidation(
+      apiClient.post(
+        "/admin/tests/bulk-status",
+        { ids, status },
+        { timeout: 60000 },
+      ),
+      ["tests", "test-series", "live-tests"],
     ),
   bulkUploadTests: (formData, config = {}) =>
     apiClient.post("/admin/tests/bulk", formData, {
@@ -316,8 +319,8 @@ export const adminAPI = {
 
   // Payments & Monetization
   getPaymentStats: () => apiClient.get("/admin/payments/stats"),
-  getTransactions: (params) =>
-    apiClient.get("/admin/payments/transactions", { params }),
+  getTransactions: (params, config = {}) =>
+    apiClient.get("/admin/payments/transactions", { ...config, params }),
   refundPayment: (id) =>
     apiClient.post(`/admin/payments/${requireId(id, "id")}/refund`),
 
@@ -608,8 +611,8 @@ export const adminAPI = {
     apiClient.get("/admin/questions/import-history", { params: { limit } }),
 
   // Moderation
-  getModerationDoubts: (params) =>
-    apiClient.get("/admin/moderation/doubts", { params }),
+  getModerationDoubts: (params, config = {}) =>
+    apiClient.get("/admin/moderation/doubts", { ...config, params }),
   getModerationStats: () => apiClient.get("/admin/moderation/stats"),
   updateDoubtStatus: (id, status) =>
     apiClient.put(`/admin/moderation/doubts/${requireId(id, "id")}/status`, {

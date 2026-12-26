@@ -16,7 +16,7 @@
     },
     "test": {
       "dependsOn": ["^build"],
-      "inputs": ["src/**/*.js", "src/**/*.jsx", "test/**/*.js"]
+      "inputs": ["$TURBO_DEFAULT$"]
     },
     "lint": {
       "outputs": []

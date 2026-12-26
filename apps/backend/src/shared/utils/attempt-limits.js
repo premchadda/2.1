@@ -37,6 +37,21 @@ export const LIMITS = {
  * @returns {Object} { hasReached: boolean, message: string }
  */
 export function checkAttemptLimit(user, attempts, test) {
+  const testIdStr = String(test._id || test.id);
+  const count = attempts.filter((a) => {
+    if (String(a.test_id || a.testId) !== testIdStr) return false;
+    const status = String(a.status || "").toLowerCase();
+    return (
+      (a.is_completed === true || a.isCompleted === true ||
+        ["completed", "submitted", "auto_submitted"].includes(status)) &&
+      !["not_started", "cancelled", "abandoned"].includes(status)
+    );
+  }).length;
+  return checkAttemptLimitFromCount(user, count, test);
+}
+
+/** Same entitlement rules when the database has counted active history exactly. */
+export function checkAttemptLimitFromCount(user, completedCount, test) {
   const passType = String(user.pass_type || "free").toLowerCase();
   const isAdmin = user.role === "admin";
   const isPro =
@@ -65,29 +80,7 @@ export function checkAttemptLimit(user, attempts, test) {
 
   // 2. Check total attempts cap for free users (Per Test)
   if (passType === "free") {
-    const testIdStr = String(test._id || test.id);
-    const testAttempts = attempts.filter((a) => {
-      const aTestIdStr = String(a.test_id || a.testId);
-      return aTestIdStr === testIdStr;
-    });
-
-    const validAttempts = testAttempts.filter((a) => {
-      const statusStr = String(a.status || "").toLowerCase();
-      const isCompleted =
-        a.is_completed === true ||
-        a.isCompleted === true ||
-        statusStr === "completed" ||
-        statusStr === "submitted" ||
-        statusStr === "auto_submitted";
-      return (
-        isCompleted &&
-        statusStr !== "not_started" &&
-        statusStr !== "cancelled" &&
-        statusStr !== "abandoned"
-      );
-    });
-
-    if (validAttempts.length >= FREE_TEST_ATTEMPT_LIMIT) {
+    if (completedCount >= FREE_TEST_ATTEMPT_LIMIT) {
       return {
         hasReached: true,
         message: `You have reached the free limit of ${FREE_TEST_ATTEMPT_LIMIT} completed test attempts. Upgrade to a Test Series or Pro Pass for unlimited access.`,

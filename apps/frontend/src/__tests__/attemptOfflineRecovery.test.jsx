@@ -172,6 +172,158 @@ describe("Standard attempt recovery", () => {
     }
   });
 
+  it("preserves server-recorded per-question time when resuming and submitting", async () => {
+    mocks.post.mockResolvedValue({
+      data: {
+        data: prior({
+          answers: [
+            {
+              questionId: 101,
+              questionIndex: 0,
+              selectedOption: 1,
+              timeSpent: 27,
+            },
+          ],
+          sectionTimers: { General: 27 },
+        }),
+      },
+    });
+    mocks.put.mockImplementation(async (url, body) =>
+      url.endsWith("/submit")
+        ? { data: { success: true, data: { attemptId: 200 } } }
+        : { data: { success: true, clientSeq: body.clientSeq } },
+    );
+    mount();
+    await screen.findByText("Alpha");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Submit", exact: true }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Confirm & Submit" }),
+    );
+    await screen.findByText("Result for attempt 200");
+    const submitted = mocks.put.mock.calls.find(([url]) =>
+      url.endsWith("/submit"),
+    )[1];
+    expect(submitted.answers[0].timeSpent).toBeGreaterThanOrEqual(27);
+    expect(submitted.sectionTimers.General).toBeGreaterThanOrEqual(27);
+  });
+
+  it("opens confirmation from the final question's Submit footer instead of silently doing nothing", async () => {
+    mount();
+    await screen.findByText("Alpha");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Submit", exact: true }),
+    );
+    expect(
+      await screen.findByRole("dialog", { name: "Submit Test Summary" }),
+    ).toBeInTheDocument();
+    expect(
+      mocks.put.mock.calls.filter(([url]) => url.endsWith("/submit")),
+    ).toHaveLength(0);
+  });
+
+  it.each(["Finish", "Back To Result"])(
+    "preserves a copied review URL attempt ID through %s",
+    async (button) => {
+      const saved = {
+        attemptId: "att_exact_review",
+        title: "Exact result",
+        score: 2,
+        questionsPinned: true,
+        questions: [{ ...question, userAnswer: 0, correctAnswer: 0 }],
+      };
+      mocks.get.mockImplementation(async (url) =>
+        url.includes("/result/")
+          ? { data: { data: saved } }
+          : { data: { data: {} } },
+      );
+      mount(undefined, "/test-review/series/10", "?attemptId=att_exact_review");
+      await screen.findByText("Alpha");
+      fireEvent.click(
+        screen.getByRole("button", { name: button, exact: true }),
+      );
+      expect(
+        await screen.findByText("Result for attempt att_exact_review"),
+      ).toBeInTheDocument();
+    },
+  );
+
+  it("toggles keyboard multiple-choice options without overwriting an existing selection", async () => {
+    mocks.questions.mockResolvedValue({
+      questions: [
+        {
+          ...question,
+          type: "msq",
+          questionType: "msq",
+          options: ["Alpha", "Beta", "Gamma"],
+          optionIds: ["one", "two", "three"],
+        },
+      ],
+      questionsPinned: true,
+    });
+    mocks.post.mockResolvedValue({
+      data: {
+        data: prior({
+          answers: [{ questionId: 101, questionIndex: 0, selectedOption: [1] }],
+        }),
+      },
+    });
+    mount();
+    const one = await screen.findByRole("checkbox", { name: "Option 1" });
+    const two = screen.getByRole("checkbox", { name: "Option 2" });
+    expect(two).toBeChecked();
+    fireEvent.keyDown(window, { key: "1" });
+    expect(one).toBeChecked();
+    expect(two).toBeChecked();
+    fireEvent.keyDown(window, { key: "2" });
+    expect(one).toBeChecked();
+    expect(two).not.toBeChecked();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Option 3" }));
+    expect(JSON.parse(localStorage.getItem(key)).answers).toEqual({
+      0: [0, 2],
+    });
+    fireEvent(window, new Event("online"));
+    await waitFor(() =>
+      expect(mocks.put).toHaveBeenCalledWith(
+        "/api/tests/10/autosave",
+        expect.objectContaining({
+          answers: [
+            expect.objectContaining({
+              selectedOption: [0, 2],
+              selectedOptionIds: ["one", "three"],
+            }),
+          ],
+        }),
+      ),
+    );
+  });
+
+  it("does not navigate to a mismatched canonical submit receipt or discard local answers", async () => {
+    mocks.post.mockResolvedValue({
+      data: { data: prior({ attemptId: "att_active" }) },
+    });
+    mocks.put.mockImplementation(async (url) =>
+      url.endsWith("/submit")
+        ? { data: { success: true, data: { attemptId: "att_other" } } }
+        : Promise.reject(new Error("offline")),
+    );
+    mount();
+    fireEvent.click(await screen.findByText("Alpha"));
+    fireEvent.click(screen.getByText("Submit Test"));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Confirm & Submit" }),
+    );
+    await screen.findByText("Test not confirmed as submitted");
+    expect(
+      screen.queryByText("Result for attempt att_other"),
+    ).not.toBeInTheDocument();
+    expect(mocks.get).toHaveBeenCalledWith("/api/tests/10/result/att_active");
+    expect(
+      localStorage.getItem("trstprep_answers_v2:42:att_active"),
+    ).not.toBeNull();
+  });
+
   it("suspends standard exam shortcuts while a modal is visible and resumes immediately after close", async () => {
     mount();
     await screen.findByText("Alpha");
@@ -442,11 +594,15 @@ describe("Standard attempt recovery", () => {
       preloadedQuestionsPinned: true,
     });
     try {
-      expect(screen.getByLabelText("Loading Assessment")).toBeInTheDocument();
+      const loadingSkeleton = screen.getByLabelText("Loading Assessment");
+      expect(loadingSkeleton).toBeInTheDocument();
       expect(screen.queryByTestId("option-0")).not.toBeInTheDocument();
       expect(mocks.post).toHaveBeenCalledTimes(1);
       await act(async () => finishStart({ data: { data: prior() } }));
       const option = await screen.findByTestId("option-1");
+      // The decorative loading tree must unmount instead of reusing footer
+      // nodes as question content (observed layout shift in Chromium).
+      expect(loadingSkeleton).not.toBeInTheDocument();
       // Resume accepted; the scoped journal now records any subsequent input.
       fireEvent.click(option);
       expect(JSON.parse(localStorage.getItem(key))).toMatchObject({
@@ -551,42 +707,45 @@ describe("Standard attempt recovery", () => {
   });
 
   it("submits if the overall deadline expires with the summary open", async () => {
+    vi.useFakeTimers();
     const started = Date.now();
-    const now = vi.spyOn(Date, "now").mockReturnValue(started);
     mocks.put.mockResolvedValue({
       data: { success: true, data: { attemptId: 200 } },
     });
-    const attempt = mount({
-      preloadedAttemptData: prior({
-        serverEndTime: new Date(started + 2_000).toISOString(),
-      }),
-    });
+    let attempt;
     try {
-      fireEvent.click(await screen.findByText("Submit Test"));
+      await act(async () => {
+        attempt = mount({
+          preloadedAttemptData: prior({
+            serverEndTime: new Date(started + 2_000).toISOString(),
+          }),
+        });
+      });
+      fireEvent.click(screen.getByText("Submit Test"));
       expect(
         screen.getByRole("button", { name: "Confirm & Submit" }),
       ).toBeVisible();
-      now.mockReturnValue(started + 2_000);
-      await waitFor(
-        () =>
-          expect(
-            screen.getByText("Result for attempt 200"),
-          ).toBeInTheDocument(),
-        { timeout: 2500 },
-      );
+      await act(() => vi.advanceTimersByTimeAsync(1999));
+      const submitCalls = () =>
+        mocks.put.mock.calls.filter(([url]) => url === "/api/tests/10/submit");
+      expect(submitCalls()).toHaveLength(0);
       expect(
-        mocks.put.mock.calls.filter(([url]) => url === "/api/tests/10/submit"),
-      ).toHaveLength(1);
+        screen.getByRole("button", { name: "Confirm & Submit" }),
+      ).toBeVisible();
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(screen.getByText("Result for attempt 200")).toBeInTheDocument();
+      expect(submitCalls()).toHaveLength(1);
       expect(mocks.put).toHaveBeenCalledWith(
         "/api/tests/10/submit",
         expect.objectContaining({
+          attemptId: 200,
           timeSpent: 3600,
           answeringTimeSeconds: 3598,
         }),
       );
     } finally {
-      attempt.unmount();
-      now.mockRestore();
+      attempt?.unmount();
+      vi.useRealTimers();
     }
   });
 

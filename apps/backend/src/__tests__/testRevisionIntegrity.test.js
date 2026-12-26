@@ -21,8 +21,15 @@ const mockPoolQuery = jest.fn();
 const mockDbFind = jest.fn();
 const mockDbInsertOne = jest.fn();
 const mockDbUpdateById = jest.fn();
+const mockCheckAttemptLimitFromCount = jest.fn(() => ({ hasReached: false }));
 
-const mockClient = { query: mockClientQuery, release: mockClientRelease };
+const mockClient = { query: async (...args) => {
+  const result = await mockClientQuery(...args);
+  if (String(args[0]).includes("AS completed") && !result.rows?.length) {
+    return { rows: [{ total: 0, completed: 0 }] };
+  }
+  return result;
+}, release: mockClientRelease };
 const mockPool = {
   query: mockPoolQuery,
   connect: jest.fn(async () => mockClient),
@@ -60,7 +67,7 @@ jest.unstable_mockModule("../middleware/responseCache.middleware.js", () => ({
 }));
 
 jest.unstable_mockModule("../shared/utils/attempt-limits.js", () => ({
-  checkAttemptLimit: jest.fn(() => ({ hasReached: false })),
+  checkAttemptLimitFromCount: mockCheckAttemptLimitFromCount,
 }));
 
 jest.unstable_mockModule("../infrastructure/queue/queueManager.js", () => ({
@@ -177,6 +184,7 @@ describe("instruction-only revision preparation", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockDbFind.mockResolvedValue([]);
+    mockPoolQuery.mockResolvedValue({ rows: [{ id: null, completed_count: 0 }] });
     mockPrepareInitialTestRevision.mockResolvedValue({ prepared: true });
   });
   it("returns only readiness and creates no learner attempt", async () => {
@@ -247,6 +255,109 @@ describe("Standard test revision integrity & option identity (BE-01, BE-02, BE-0
     mockClientQuery.mockResolvedValue({ rows: [] });
     mockPoolQuery.mockResolvedValue({ rows: [] });
     mockDbFind.mockResolvedValue([]);
+  });
+
+  it("uses one canonical start transaction and exact count after the advisory lock", async()=>{
+    const test = {id:10,status:"published",isActive:true,duration:60};
+    mockClientQuery.mockImplementation(async sql=>({
+      rows: String(sql).includes("SELECT t.* FROM tests t") ? [test]
+        : String(sql).includes("_start_total") ? [{id:null,_start_total:1003,_start_completed:3}]
+        : [],
+    }));
+    mockCheckAttemptLimitFromCount.mockReturnValueOnce({hasReached:true,message:"Limit reached"});
+    const result=await invokeFinalHandler(testRouter,"POST","/:testId/start",{params:{testId:"10"},body:{}});
+    expect(result).toMatchObject({statusCode:403,body:{code:"ATTEMPT_LIMIT_REACHED"}});
+    const sqls=mockClientQuery.mock.calls.map(([sql])=>String(sql));
+    expect(sqls[0]).toBe("BEGIN");
+    expect(sqls[1]).toContain("SELECT t.* FROM tests t");
+    expect(sqls[2]).toContain("pg_advisory_xact_lock");
+    expect(sqls[3]).toContain("_start_total");
+    expect(sqls[4]).toBe("ROLLBACK");
+    expect(mockPool.connect).toHaveBeenCalledTimes(1);
+    expect(mockClientRelease).toHaveBeenCalledTimes(1);
+    expect(mockFindTest).not.toHaveBeenCalled();
+    expect(mockDbFind).not.toHaveBeenCalled();
+    expect(mockDbInsertOne).not.toHaveBeenCalled();
+  });
+
+  it("rolls back the canonical metadata transaction on lifecycle denial before acquiring the start lock", async()=>{
+    mockClientQuery.mockImplementation(async sql=>({rows:String(sql).includes("SELECT t.* FROM tests t")?[{id:10,status:"draft"}]:[]}));
+    const result=await invokeFinalHandler(testRouter,"POST","/:testId/start",{params:{testId:"10"},body:{}});
+    expect(result).toMatchObject({statusCode:403,body:{code:"TEST_NOT_AVAILABLE"}});
+    expect(mockClientQuery.mock.calls.map(([sql])=>String(sql))).toEqual(["BEGIN",expect.stringContaining("SELECT t.* FROM tests t"),"ROLLBACK"]);
+    expect(mockClientRelease).toHaveBeenCalledTimes(1);
+    expect(mockDbInsertOne).not.toHaveBeenCalled();
+    expect(mockFindTest).not.toHaveBeenCalled();
+  });
+
+  it("releases an exact miss before resolving a number-like legacy slug", async()=>{
+    mockFindTest.mockImplementationOnce(async()=>{
+      expect(mockClientRelease).toHaveBeenCalledTimes(1);
+      return {id:11,status:"draft"};
+    });
+    const result=await invokeFinalHandler(testRouter,"POST","/:testId/start",{params:{testId:"10"},body:{}});
+    expect(result).toMatchObject({statusCode:403,body:{code:"TEST_NOT_AVAILABLE"}});
+    expect(mockFindTest).toHaveBeenCalledTimes(1);
+    expect(mockPool.connect).toHaveBeenCalledTimes(1);
+    expect(mockClientQuery).toHaveBeenLastCalledWith("ROLLBACK");
+  });
+
+  it("does not turn a canonical lookup outage into an alias retry", async()=>{
+    mockClientQuery.mockImplementation(async sql=>{
+      if(String(sql).includes("SELECT t.* FROM tests t"))
+        throw Object.assign(new Error("DB busy"),{code:"DATABASE_BUSY"});
+      return {rows:[]};
+    });
+    const result=await invokeFinalHandler(testRouter,"POST","/:testId/start",{params:{testId:"10"},body:{}});
+    expect(result).toMatchObject({statusCode:503,body:{code:"SERVICE_UNAVAILABLE"}});
+    expect(mockFindTest).not.toHaveBeenCalled();
+    expect(mockClientQuery).toHaveBeenLastCalledWith("ROLLBACK");
+    expect(mockClientRelease).toHaveBeenCalledTimes(1);
+  });
+  it("retains a legacy public-id-like alias on optional-column absence after rollback", async()=>{
+    mockClientQuery.mockImplementation(async sql=>{
+      if(String(sql).includes("SELECT t.* FROM tests t"))
+        throw Object.assign(new Error("column absent"),{code:"42703"});
+      return {rows:[]};
+    });
+    mockFindTest.mockResolvedValueOnce({id:11,status:"draft"});
+    const result=await invokeFinalHandler(testRouter,"POST","/:testId/start",{
+      params:{testId:"tst_12345678-89ab-4def-8123-456789abcdef"},body:{},
+    });
+    expect(result).toMatchObject({statusCode:403,body:{code:"TEST_NOT_AVAILABLE"}});
+    expect(mockClientQuery).toHaveBeenLastCalledWith("ROLLBACK");
+    expect(mockFindTest).toHaveBeenCalledTimes(1);
+    expect(mockClientRelease).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails closed for exact completed history beyond the generic 1000-row cap", async () => {
+    mockFindTest.mockResolvedValue({ id: 10, status: "published", isActive: true });
+    mockClientQuery.mockImplementation(async (sql) => ({
+      rows: String(sql).includes("AS completed") ? [{ total: 1003, completed: 3 }] : [],
+    }));
+    mockCheckAttemptLimitFromCount.mockReturnValueOnce({ hasReached: true, message: "Limit reached" });
+    const result = await invokeFinalHandler(testRouter, "POST", "/:testId/start", {
+      params: { testId: "10" }, body: {},
+    });
+    expect(result).toMatchObject({ statusCode: 403, body: { code: "ATTEMPT_LIMIT_REACHED" } });
+    expect(mockCheckAttemptLimitFromCount).toHaveBeenCalledWith(expect.objectContaining({ id: 42 }), 3, expect.objectContaining({ id: 10 }));
+    expect(mockClientQuery).toHaveBeenCalledWith(expect.stringContaining("COUNT(*) FILTER"), [42, 10]);
+    expect(mockDbInsertOne).not.toHaveBeenCalled();
+    expect(mockClientQuery).toHaveBeenLastCalledWith("ROLLBACK");
+  });
+
+  it("does not interpret a failed history query as zero attempts", async () => {
+    mockFindTest.mockResolvedValue({ id: 10, status: "published", isActive: true });
+    mockClientQuery.mockImplementation(async (sql) => {
+      if (String(sql).includes("AS completed")) throw Object.assign(new Error("DB busy"), { code: "DATABASE_BUSY" });
+      return { rows: [] };
+    });
+    const result = await invokeFinalHandler(testRouter, "POST", "/:testId/start", {
+      params: { testId: "10" }, body: {},
+    });
+    expect(result).toMatchObject({ statusCode: 503, body: { code: "SERVICE_UNAVAILABLE" } });
+    expect(mockDbInsertOne).not.toHaveBeenCalled();
+    expect(mockClientQuery).toHaveBeenLastCalledWith("ROLLBACK");
   });
 
   it("BE-01 & BE-07: pins published revision BEFORE loading questions/timing/sections so draft edits cannot leak", async () => {
@@ -562,6 +673,36 @@ describe("Standard test revision integrity & option identity (BE-01, BE-02, BE-0
       expect(mockClientQuery).toHaveBeenLastCalledWith("ROLLBACK");
     },
   );
+
+  it.each([2, 1])("metadata-only resume validates the exact pinned snapshot count (%s rows)", async (count) => {
+    const started = new Date().toISOString();
+    const revision = { id: REV_ID, test_id: 10, version_number: 1,
+      snapshot: { test: { id: 10, duration: 60, totalQuestions: 2 }, sections: [] } };
+    mockFindTest.mockResolvedValue({ id: 10, _id: 10, status: "published", isActive: true, duration: 60 });
+    mockDbFind.mockResolvedValueOnce([{id:200,testId:10,userId:42,status:"in_progress",startTime:started,
+      testRevisionId:REV_ID,metadata:{questionSnapshotCount:2,testRevisionId:REV_ID}}]);
+    mockClientQuery.mockImplementation(async sql=>({
+      rows: String(sql).includes("AS requires_full_read")
+        ? [{question_count:count,requires_full_read:false,revision}] : [],
+    }));
+    const result = await invokeFinalHandler(testRouter,"POST","/:testId/start",{
+      params:{testId:"10"},body:{resumeAttemptId:200},
+    });
+    if (count===2) {
+      expect(result).toMatchObject({statusCode:200,body:{action:"resume",data:{
+        attemptId:200,questionsPinned:true,testRevisionId:REV_ID,serverStartTime:started,
+      }}});
+      expect(result.body.data).not.toHaveProperty("preloadedQuestions");
+      expect(mockClientQuery).toHaveBeenLastCalledWith("COMMIT");
+    } else {
+      expect(result).toMatchObject({statusCode:409,body:{code:"REVISION_UNAVAILABLE"}});
+      expect(mockClientQuery).toHaveBeenLastCalledWith("ROLLBACK");
+    }
+    expect(mockGetTestRevisionById).not.toHaveBeenCalled();
+    expect(mockDbInsertOne).not.toHaveBeenCalled();
+    expect(mockDbUpdateById).not.toHaveBeenCalled();
+    expect(mockClientQuery.mock.calls.some(([sql])=>String(sql).includes("SELECT aqs.id"))).toBe(false);
+  });
 
   it("resume-only keeps the exact in-progress attempt even with a stale reattempt flag", async () => {
     const publicId = "att_5d78ab61-5248-4102-8c8b-bc2c5be5221f";
@@ -1038,10 +1179,9 @@ describe("Answer save receipts and section transactions", () => {
   });
 
   it("reads only this test's status and mode metadata for the instruction policy", async () => {
-    mockDbFind.mockResolvedValue([
-      { id: 11, test_id: 10, status: "in_progress", is_completed: false },
-      { id: 12, test_id: 99, status: "completed", is_completed: true },
-    ]);
+    mockPoolQuery.mockResolvedValue({ rows: [
+      { id: 11, test_id: 10, status: "in_progress", is_completed: false, completed_count: 1500 },
+    ] });
     const result = await invokeFinalHandler(
       testRouter,
       "get",
@@ -1051,26 +1191,21 @@ describe("Answer save receipts and section transactions", () => {
       },
     );
     expect(result.statusCode).toBe(200);
-    expect(mockDbFind).toHaveBeenCalledWith(
-      "attempts",
-      { userId: 42, testId: 10 },
-      null,
-      null,
-      ["id", "test_id", "status", "is_completed", "metadata"],
+    expect(mockPoolQuery).toHaveBeenCalledWith(
+      expect.stringContaining("COUNT(*)::int AS completed_count"), [42, 10],
     );
+    expect(mockPoolQuery.mock.calls[0][0]).toContain("AND status = 'in_progress'");
+    expect(mockDbFind).not.toHaveBeenCalled();
     expect(result.body.data.canResume).toBe(true);
   });
 
   it("does not advertise an adaptive attempt as a standard resumption", async () => {
-    mockDbFind.mockResolvedValue([
+    mockPoolQuery.mockResolvedValue({ rows: [
       {
-        id: 11,
-        test_id: 10,
-        status: "in_progress",
-        is_completed: false,
-        metadata: { adaptiveSession: true },
+        id: 11, test_id: 10, status: "in_progress", is_completed: false,
+        metadata: { adaptiveSession: true }, completed_count: 0,
       },
-    ]);
+    ] });
     const result = await invokeFinalHandler(
       testRouter,
       "get",

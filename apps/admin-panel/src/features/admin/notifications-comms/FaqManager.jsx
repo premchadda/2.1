@@ -1,5 +1,5 @@
 import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
 import {
@@ -19,6 +19,9 @@ import { confirmOnce } from "../../../shared/components/common/ConfirmModal";
 export default function FaqManager() {
   const [faqs, setFaqs] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [expandedId, setExpandedId] = useState(null);
@@ -36,15 +39,18 @@ export default function FaqManager() {
   }, []);
 
   const fetchFaqs = async () => {
+    setLoading(true);
+    setLoadError(null);
     try {
       const response = await adminAPI.getFaqs();
       if (response.data.success) {
         setFaqs(response.data.data || []);
+      } else {
+        throw new Error(response.data.message || "Failed to fetch FAQs");
       }
     } catch (error) {
       logger.error("Failed to fetch FAQs:", error);
-      // Don't fall back to fake data — show empty state so admin knows to add real FAQs
-      setFaqs([]);
+      setLoadError(error.message || "Failed to fetch FAQs");
     } finally {
       setLoading(false);
     }
@@ -52,6 +58,9 @@ export default function FaqManager() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
 
     try {
       const orderVal = Number(formData.order) || 0;
@@ -73,10 +82,15 @@ export default function FaqManager() {
         fetchFaqs();
         resetForm();
         toast.success(editingId ? "FAQ updated!" : "FAQ created!");
+      } else {
+        toast.error(response.data?.message || "Failed to save FAQ");
       }
     } catch (error) {
       logger.error("Failed to save FAQ:", error);
       toast.error("Failed to save FAQ");
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
     }
   };
 
@@ -117,21 +131,6 @@ export default function FaqManager() {
     }
   };
 
-  const _toggleActive = async (faq) => {
-    try {
-      const faqId = faq.id || faq._id;
-      const response = await adminAPI.updateFaq(faqId, {
-        ...faq,
-        isActive: !faq.isActive,
-      });
-      if (response.data.success) {
-        fetchFaqs();
-      }
-    } catch (error) {
-      logger.error("Failed to toggle FAQ:", error);
-    }
-  };
-
   const resetForm = () => {
     setFormData({
       question: "",
@@ -142,6 +141,10 @@ export default function FaqManager() {
     });
     setEditingId(null);
     setShowForm(false);
+  };
+
+  const closeForm = () => {
+    if (!savingRef.current) resetForm();
   };
 
   const categories = [
@@ -248,6 +251,28 @@ export default function FaqManager() {
               </div>
             </div>
           ))}
+        </div>
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="p-4">
+        <h1 className="text-2xl font-bold text-gray-900 dark:text-white">
+          FAQ Management
+        </h1>
+        <div
+          role="alert"
+          className="mt-4 text-center p-8 bg-white dark:bg-gray-800 rounded-xl"
+        >
+          <p>{loadError}</p>
+          <button
+            className="mt-3 text-indigo-600 underline"
+            onClick={fetchFaqs}
+          >
+            Retry
+          </button>
         </div>
       </div>
     );
@@ -397,7 +422,9 @@ export default function FaqManager() {
         createPortal(
           <DialogSurface
             labelledBy="admin-dialog-99-title"
-            onDismiss={resetForm}
+            onDismiss={closeForm}
+            dismissDisabled={saving}
+            aria-busy={saving}
             className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[9999] p-4 animate-fade-in"
           >
             <div className="bg-white dark:bg-gray-800 rounded-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto shadow-2xl border border-gray-200 dark:border-gray-700">
@@ -412,128 +439,135 @@ export default function FaqManager() {
                   <button
                     aria-label="Close dialog"
                     type="button"
-                    onClick={resetForm}
+                    onClick={closeForm}
+                    disabled={saving}
                     className="p-1.5 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition"
                   >
                     <X className="w-5 h-5" />
                   </button>
                 </div>
 
-                <form onSubmit={handleSubmit} className="space-y-4">
-                  <div>
-                    <label
-                      htmlFor="question"
-                      className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-                    >
-                      Question *
+                <form onSubmit={handleSubmit}>
+                  <fieldset disabled={saving} className="space-y-4">
+                    <div>
+                      <label
+                        htmlFor="question"
+                        className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                      >
+                        Question *
+                      </label>
+                      <input
+                        id="question"
+                        type="text"
+                        required
+                        value={formData.question}
+                        onChange={(e) =>
+                          setFormData({ ...formData, question: e.target.value })
+                        }
+                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 dark:text-white"
+                        placeholder="e.g., How do I start a test?"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="category"
+                        className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                      >
+                        Category
+                      </label>
+                      <select
+                        id="category"
+                        value={formData.category}
+                        onChange={(e) =>
+                          setFormData({ ...formData, category: e.target.value })
+                        }
+                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 dark:text-white"
+                      >
+                        <option value="general">General</option>
+                        <option value="account">Account</option>
+                        <option value="tests">Tests & Quizzes</option>
+                        <option value="payments">Payments & Billing</option>
+                        <option value="technical">Technical Issues</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="answer"
+                        className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                      >
+                        Answer *
+                      </label>
+                      <textarea
+                        id="answer"
+                        required
+                        rows={4}
+                        value={formData.answer}
+                        onChange={(e) =>
+                          setFormData({ ...formData, answer: e.target.value })
+                        }
+                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 dark:text-white"
+                        placeholder="Provide a helpful answer..."
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="display-order"
+                        className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
+                      >
+                        Display Order
+                      </label>
+                      <input
+                        id="display-order"
+                        type="number"
+                        value={formData.order}
+                        onChange={(e) =>
+                          setFormData({
+                            ...formData,
+                            order: parseInt(e.target.value) || 0,
+                          })
+                        }
+                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 dark:text-white"
+                      />
+                    </div>
+
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={formData.isActive}
+                        onChange={(e) =>
+                          setFormData({
+                            ...formData,
+                            isActive: e.target.checked,
+                          })
+                        }
+                        className="w-4 h-4 text-indigo-600 rounded"
+                      />
+                      <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                        Active
+                      </span>
                     </label>
-                    <input
-                      id="question"
-                      type="text"
-                      required
-                      value={formData.question}
-                      onChange={(e) =>
-                        setFormData({ ...formData, question: e.target.value })
-                      }
-                      className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 dark:text-white"
-                      placeholder="e.g., How do I start a test?"
-                    />
-                  </div>
 
-                  <div>
-                    <label
-                      htmlFor="category"
-                      className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-                    >
-                      Category
-                    </label>
-                    <select
-                      id="category"
-                      value={formData.category}
-                      onChange={(e) =>
-                        setFormData({ ...formData, category: e.target.value })
-                      }
-                      className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 dark:text-white"
-                    >
-                      <option value="general">General</option>
-                      <option value="account">Account</option>
-                      <option value="tests">Tests & Quizzes</option>
-                      <option value="payments">Payments & Billing</option>
-                      <option value="technical">Technical Issues</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="answer"
-                      className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-                    >
-                      Answer *
-                    </label>
-                    <textarea
-                      id="answer"
-                      required
-                      rows={4}
-                      value={formData.answer}
-                      onChange={(e) =>
-                        setFormData({ ...formData, answer: e.target.value })
-                      }
-                      className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 dark:text-white"
-                      placeholder="Provide a helpful answer..."
-                    />
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="display-order"
-                      className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-                    >
-                      Display Order
-                    </label>
-                    <input
-                      id="display-order"
-                      type="number"
-                      value={formData.order}
-                      onChange={(e) =>
-                        setFormData({
-                          ...formData,
-                          order: parseInt(e.target.value) || 0,
-                        })
-                      }
-                      className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 dark:text-white"
-                    />
-                  </div>
-
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={formData.isActive}
-                      onChange={(e) =>
-                        setFormData({ ...formData, isActive: e.target.checked })
-                      }
-                      className="w-4 h-4 text-indigo-600 rounded"
-                    />
-                    <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                      Active
-                    </span>
-                  </label>
-
-                  <div className="flex gap-3 pt-4 border-t border-gray-100 dark:border-gray-700">
-                    <button
-                      type="button"
-                      onClick={resetForm}
-                      className="flex-1 px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700 text-sm font-semibold text-gray-700 dark:text-gray-300 transition"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      className="flex-1 flex items-center justify-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 text-sm font-semibold shadow-md shadow-indigo-500/20 transition"
-                    >
-                      <Save className="w-4 h-4" />
-                      {editingId ? "Update" : "Create"}
-                    </button>
-                  </div>
+                    <div className="flex gap-3 pt-4 border-t border-gray-100 dark:border-gray-700">
+                      <button
+                        type="button"
+                        onClick={closeForm}
+                        disabled={saving}
+                        className="flex-1 px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700 text-sm font-semibold text-gray-700 dark:text-gray-300 transition"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        className="flex-1 flex items-center justify-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 text-sm font-semibold shadow-md shadow-indigo-500/20 transition"
+                      >
+                        <Save className="w-4 h-4" />
+                        {saving ? "Saving…" : editingId ? "Update" : "Create"}
+                      </button>
+                    </div>
+                  </fieldset>
                 </form>
               </div>
             </div>

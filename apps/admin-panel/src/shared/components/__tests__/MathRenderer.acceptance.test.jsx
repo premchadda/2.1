@@ -125,6 +125,17 @@ describe("M3 Acceptance (Admin Panel): MathRenderer escaped dollar and .exp-* CS
     );
   });
 
+  it("updates the rendered question on prop changes and preserves plain text", async () => {
+    const { container, rerender } = render(<MathRenderer text="पुराना $x^2$" />);
+    await waitFor(() => expect(container.querySelector(".katex")).not.toBeNull());
+    rerender(<MathRenderer text="नया प्रश्न" />);
+    expect(container.textContent).toBe("नया प्रश्न");
+    expect(container.querySelector(".katex")).toBeNull();
+    rerender(<MathRenderer text={'<strong>safe</strong><img src="x" onerror="bad()"><script>bad()</script>'} />);
+    expect(container.querySelector("strong")?.textContent).toBe("safe");
+    expect(container.querySelector("script,[onerror]")).toBeNull();
+  });
+
   it("loads the shared stylesheet containing .exp-steps and .exp-fig-box rules", () => {
     const appCss = fs.readFileSync(
       path.join(ADMIN_ROOT, "src/styles/index.css"),

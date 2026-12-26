@@ -438,12 +438,16 @@ export function useDebouncedCallback<A extends any[]>(
 // ─── searchUtils ────────────────────────────────────────────────────────────
 
 export function normalizeSearchText(text: any): string;
-export function calculateFuzzyScore(query: string, target: string): number;
+export function calculateFuzzyScore(
+  query: string,
+  target: string,
+  allowTypos?: boolean,
+): number;
 export function filterAndRank<T = any>(
   items: T[],
   query: string,
   getFields: (item: T) => string[],
-  options?: { threshold?: number; maxResults?: number },
+  options?: { threshold?: number; maxResults?: number; allowTypos?: boolean },
 ): T[];
 
 // ─── apiClientConfig ────────────────────────────────────────────────────────

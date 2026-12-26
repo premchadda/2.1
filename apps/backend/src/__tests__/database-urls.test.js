@@ -156,6 +156,57 @@ describe("RLS posture at startup (production)", () => {
     }
   });
 
+  test("strict mode denies startup when any configured runtime pool cannot verify its role", async () => {
+    const con = captureConsole();
+    try {
+      const mod = await loadPoolsWithEnv({
+        DATABASE_URL: OWNER,
+        DATABASE_APP_URL: APP,
+        DATABASE_APP_READ_URL:
+          "postgresql://trstprep_app:YOUR_PASSWORD@replica:5432/trstprep",
+        NODE_ENV: "production",
+        REQUIRE_RLS_APP_ROLE: "true",
+      });
+      expect(mod.getReadPool()).not.toBe(mod.getWritePool());
+      jest.spyOn(mod.getWritePool(), "query").mockResolvedValue({
+        rows: [
+          { current_user: "trstprep_app", bypassrls: false, restricted: true },
+        ],
+      });
+      jest
+        .spyOn(mod.getReadPool(), "query")
+        .mockRejectedValue(new Error("fixture connection failure"));
+      await expect(mod.verifyRuntimeDatabaseRoles()).rejects.toMatchObject({
+        code: "RLS_NOT_ENFORCED",
+        message: "Could not verify restricted runtime database role",
+      });
+    } finally {
+      con.restore();
+    }
+  });
+
+  test("warn-only mode preserves the role-check failure report", async () => {
+    const con = captureConsole();
+    try {
+      const mod = await loadPoolsWithEnv({
+        DATABASE_URL: OWNER,
+        DATABASE_APP_URL: APP,
+        NODE_ENV: "production",
+      });
+      jest
+        .spyOn(mod.getWritePool(), "query")
+        .mockRejectedValue(new Error("fixture connection failure"));
+      await expect(mod.verifyRuntimeDatabaseRoles()).resolves.toMatchObject([
+        {
+          event: "rls_runtime_role_check_failed",
+          error: "fixture connection failure",
+        },
+      ]);
+    } finally {
+      con.restore();
+    }
+  });
+
   test("REQUIRE_RLS_APP_ROLE=true hard-fails when the role is not restricted", async () => {
     const con = captureConsole();
     try {

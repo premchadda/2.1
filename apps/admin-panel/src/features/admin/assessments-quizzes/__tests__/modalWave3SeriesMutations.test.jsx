@@ -150,7 +150,11 @@ describe("actual series mutation entries", () => {
     const second = await screen.findByRole("dialog", {
       name: "Delete Orphaned Test",
     });
-    fireEvent.click(within(second).getByRole("button", { name: "Confirm" }));
+    const confirmedDelete = within(second).getByRole("button", {
+      name: "Delete",
+    });
+    expect(confirmedDelete).toHaveClass("bg-red-600");
+    fireEvent.click(confirmedDelete);
     await waitFor(() => expect(mocks.deleteTest).toHaveBeenCalledWith(88));
     expect(dialog).toHaveAttribute("aria-busy", "true");
     fireEvent.keyDown(document.activeElement, { key: "Escape" });
@@ -209,5 +213,114 @@ describe("actual series mutation entries", () => {
       ).toBeNull(),
     );
     expect(trigger).toHaveFocus();
+  });
+});
+
+describe("test series catalogue navigation", () => {
+  const makeSeries = (count) =>
+    Array.from({ length: count }, (_, i) => ({
+      id: i + 1,
+      title: `Fixture series ${i + 1}`,
+      slug: `fixture-${i + 1}`,
+      category: "cat-1",
+      examId: "exam-1",
+      isActive: true,
+      order: i,
+    }));
+
+  it("opens a direct seriesId link once the catalogue loads", async () => {
+    mocks.getTestSeries.mockResolvedValue({
+      data: { success: true, data: makeSeries(3) },
+    });
+    render(
+      <MemoryRouter initialEntries={["/admin/test-series?seriesId=2"]}>
+        <TestSeriesManager />
+      </MemoryRouter>,
+    );
+    expect(
+      await screen.findByRole("heading", { name: "Fixture series 2" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "Fixture series 1" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("pages native catalogue cards with selection across pages and correct global reorder boundaries", async () => {
+    mocks.getTestSeries.mockResolvedValue({
+      data: { success: true, data: makeSeries(45) },
+    });
+    mount();
+    await screen.findByRole("heading", { name: "Fixture series 1" });
+    expect(
+      screen.getAllByRole("checkbox", {
+        name: /Select test series Fixture series/,
+      }),
+    ).toHaveLength(20);
+    expect(
+      screen.queryByRole("heading", { name: "Fixture series 21" }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("checkbox", {
+        name: "Select test series Fixture series 1",
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Next page" }));
+    expect(
+      await screen.findByRole("heading", { name: "Fixture series 21" }),
+    ).toBeInTheDocument();
+    expect(screen.getAllByTitle("Move Up")[0]).toBeEnabled();
+    fireEvent.click(
+      screen.getByRole("checkbox", {
+        name: "Select test series Fixture series 21",
+      }),
+    );
+    expect(screen.getByText("Selected: 2")).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Select all test series" }),
+    );
+    expect(screen.getByText("Selected: 45")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Last page" }));
+    expect(
+      screen.getAllByRole("checkbox", {
+        name: /Select test series Fixture series/,
+      }),
+    ).toHaveLength(5);
+    expect(screen.getAllByTitle("Move Down").at(-1)).toBeDisabled();
+    expect(
+      screen.getByRole("checkbox", {
+        name: "Select test series Fixture series 45",
+      }),
+    ).toBeChecked();
+  });
+  it("retains unconfirmed deletions and labels the destructive request", async () => {
+    mocks.getTestSeries.mockResolvedValue({
+      data: { success: true, data: makeSeries(2) },
+    });
+    mocks.deleteTestSeries.mockImplementation((id) =>
+      Promise.resolve({ data: { success: id === 1 } }),
+    );
+    mount();
+    await screen.findByRole("heading", { name: "Fixture series 1" });
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Select all test series" }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Delete Selected (2)" }),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "Delete Selected Series",
+    });
+    const submit = within(dialog).getByRole("button", { name: "Delete All" });
+    expect(submit).toHaveClass("bg-red-600");
+    fireEvent.click(submit);
+    await waitFor(() =>
+      expect(mocks.deleteTestSeries).toHaveBeenCalledTimes(2),
+    );
+    expect(await screen.findByText("Selected: 1")).toBeInTheDocument();
+    expect(
+      screen.getByRole("checkbox", {
+        name: "Select test series Fixture series 2",
+      }),
+    ).toBeChecked();
   });
 });

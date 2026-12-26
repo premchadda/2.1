@@ -1,3 +1,4 @@
+import { getStudyViewerScope } from "../../shared/lib/accountStorage";
 import { useState, useEffect } from "react";
 import { logger } from "@trstprep/shared-config";
 import { Link } from "react-router-dom";
@@ -60,6 +61,12 @@ const GROUP_META = {
 
 function StudyMaterial() {
   const { user } = useAuth();
+  const viewerScope = getStudyViewerScope(user);
+  return <StudyMaterialContent key={viewerScope} viewerScope={viewerScope} />;
+}
+
+function StudyMaterialContent({ viewerScope }) {
+  const { user } = useAuth();
   const userId = user?.id ?? user?._id;
   const accountId = userId ?? user?.email ?? null;
   const [refreshCount, setRefreshCount] = useState(0);
@@ -91,6 +98,7 @@ function StudyMaterial() {
           : Promise.resolve(null);
         const materials = await getStudyMaterials({
           forceRefresh: refreshCount > 0,
+          viewerScope,
         });
         if (controller.signal.aborted) return;
         if (!Array.isArray(materials))
@@ -249,7 +257,7 @@ function StudyMaterial() {
     };
     fetchData();
     return () => controller.abort();
-  }, [accountId, userId, refreshCount]);
+  }, [accountId, userId, refreshCount, viewerScope]);
 
   const handleRefresh = () => setRefreshCount((count) => count + 1);
 

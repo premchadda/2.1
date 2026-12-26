@@ -1,11 +1,13 @@
+import { validVideoTimestamp } from "./videoTimestamp.js";
 /**
  * Detect if a URL is an embeddable hosted video (YouTube, Vimeo, Google Drive)
  * Keeps original regex from VideoPlayer.jsx getEmbedInfo
  * @param {string} url
  * @returns {{ type: string, embedUrl: string } | null}
  */
-export function getEmbedInfo(url) {
+export function getEmbedInfo(url, startAt = null) {
   if (!url) return null;
+  const timestamp = validVideoTimestamp(startAt) ? startAt : null;
 
   // YouTube: youtube.com/watch?v=ID or youtu.be/ID or youtube.com/embed/ID
   const ytMatch = url.match(
@@ -14,7 +16,8 @@ export function getEmbedInfo(url) {
   if (ytMatch) {
     return {
       type: "youtube",
-      embedUrl: `https://www.youtube.com/embed/${ytMatch[1]}?autoplay=1&rel=0&modestbranding=1`,
+      embedUrl: `https://www.youtube.com/embed/${ytMatch[1]}?autoplay=1&rel=0&modestbranding=1${timestamp === null ? "" : `&start=${timestamp}`}`,
+      timestampSupported: true,
     };
   }
 
@@ -25,7 +28,8 @@ export function getEmbedInfo(url) {
   if (vimeoMatch) {
     return {
       type: "vimeo",
-      embedUrl: `https://player.vimeo.com/video/${vimeoMatch[1]}?autoplay=1`,
+      embedUrl: `https://player.vimeo.com/video/${vimeoMatch[1]}?autoplay=1${timestamp === null ? "" : `#t=${timestamp}s`}`,
+      timestampSupported: true,
     };
   }
 
@@ -35,6 +39,7 @@ export function getEmbedInfo(url) {
     return {
       type: "gdrive",
       embedUrl: `https://drive.google.com/file/d/${driveMatch[1]}/preview`,
+      timestampSupported: false,
     };
   }
 

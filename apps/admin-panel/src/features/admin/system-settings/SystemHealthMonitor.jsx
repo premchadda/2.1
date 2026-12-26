@@ -1,3 +1,4 @@
+import { startVisiblePolling } from "../../../shared/hooks/visiblePolling.js";
 import { useState, useEffect, useCallback } from "react";
 import { logger } from "@trstprep/shared-config";
 import { Link } from "react-router-dom";
@@ -215,10 +216,7 @@ function SystemHealthMonitor() {
 
   useEffect(() => {
     if (!autoRefresh) return;
-    const interval = setInterval(() => {
-      if (!document.hidden) refreshHealth();
-    }, 30000);
-    return () => clearInterval(interval);
+    return startVisiblePolling(refreshHealth, 30000);
   }, [autoRefresh, refreshHealth]);
 
   const getStatusColor = (status) => {

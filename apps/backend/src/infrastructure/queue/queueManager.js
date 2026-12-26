@@ -28,6 +28,21 @@ const DEFAULT_JOB_OPTIONS = Object.freeze({
 const queueMap = new Map();
 const workerMap = new Map();
 let queueEnabled = false;
+let standaloneDlqQueue = null;
+
+// The API already owns a canonical producer Queue. Worker-only processes
+// create one lazy owned connection, then close it on shutdown. Never open
+// and retire a new TCP connection on every DLQ operation.
+const deadLetterQueue = () => {
+  const existing = queueMap.get(QUEUE_NAMES.DEAD_LETTER);
+  if (existing) return existing;
+  if (!standaloneDlqQueue) {
+    standaloneDlqQueue = new Queue(QUEUE_NAMES.DEAD_LETTER, {
+      connection: { ...getRedisClient().options },
+    });
+  }
+  return standaloneDlqQueue;
+};
 
 export const initQueues = () => {
   if (queueMap.size > 0) {
@@ -61,7 +76,8 @@ export const initQueues = () => {
   return true;
 };
 
-export const isQueueEnabled = () => queueEnabled;
+// Boot initialization is not a live broker health check.
+export const isQueueEnabled = () => queueEnabled && isRedisReady();
 
 export const getQueue = (queueName) => queueMap.get(queueName);
 
@@ -72,8 +88,8 @@ export const addJob = async (
   options = {},
 ) => {
   const { outboxReplay = false, ...jobOptions } = options;
-  if (!queueEnabled) {
-    // This event already has a durable outbox row; its poller owns retries.
+  if (!isQueueEnabled()) {
+    // A domain-dispatch coordinator (or claimed row's poller) owns retries.
     if (outboxReplay) return null;
     // Fallback: persist DOMAIN EVENT envelopes to outbox_events so the
     // event is not silently dropped when Redis is down; the outbox poller
@@ -223,9 +239,6 @@ export const startWorkers = (handlersByQueue = {}, concurrencyByQueue = {}) => {
         logger.warn(
           `[Worker][${queueName}] Job ${jobId} exhausted ${maxAttempts} attempts — moving to dead letter queue`,
         );
-        // BullMQ requires separate connections per Queue — never reuse the worker connection
-        const dlqConnection = { ...getRedisClient().options };
-        let dlq = null;
         try {
           // Log to PostgreSQL dead_letter_jobs table
           const { pool } = await import("../database/postgres-helpers.js");
@@ -246,10 +259,7 @@ export const startWorkers = (handlersByQueue = {}, concurrencyByQueue = {}) => {
           // "dead-letter" queue (QUEUE_NAMES.DEAD_LETTER). No per-queue
           // "<queue>:dead-letter" throwaway queues — they fragment ops and
           // the retry tooling only watches the canonical queue.
-          dlq = new Queue(QUEUE_NAMES.DEAD_LETTER, {
-            connection: dlqConnection,
-          });
-          await dlq.add("failed-job", {
+          await deadLetterQueue().add("failed-job", {
             originalQueue: queueName,
             jobId,
             jobName: job.name,
@@ -263,8 +273,6 @@ export const startWorkers = (handlersByQueue = {}, concurrencyByQueue = {}) => {
             `[Worker][${queueName}] Failed to write to DLQ:`,
             dlqError.message,
           );
-        } finally {
-          if (dlq) await dlq.close().catch(() => {});
         }
       }
     });
@@ -302,71 +310,47 @@ export const closeQueueResources = async () => {
     await withTimeout(queue.close(), 5000, `queue:${name}`);
   }
   queueMap.clear();
+  if (standaloneDlqQueue) {
+    await withTimeout(standaloneDlqQueue.close(), 5000, "standalone-dlq");
+    standaloneDlqQueue = null;
+  }
 
   queueEnabled = false;
 };
 
 export const getDeadLetterJobs = async (queueName) => {
   if (!isRedisReady()) return [];
-  const connection = getRedisClient().duplicate();
-  // Canonical DLQ: filter by originalQueue == queueName when a specific
-  // queue's dead letters are requested.
-  const dlq = new Queue(QUEUE_NAMES.DEAD_LETTER, { connection });
-  try {
-    const jobs = await dlq.getJobs([
-      "waiting",
-      "active",
-      "completed",
-      "failed",
-    ]);
-    const filtered = queueName
-      ? jobs.filter(
-          (job) => (job.data?.originalQueue || job.data?.queue) === queueName,
-        )
-      : jobs;
-    return filtered.map((job) => ({
-      id: job.id,
-      name: job.name,
-      data: job.data,
-      timestamp: job.timestamp,
-      failedReason: job.failedReason,
-    }));
-  } finally {
-    await dlq.close().catch(() => {});
-    await connection.quit().catch(() => {});
-  }
+  const dlq = deadLetterQueue();
+  const jobs = await dlq.getJobs(["waiting", "active", "completed", "failed"]);
+  const filtered = queueName
+    ? jobs.filter((job) => (job.data?.originalQueue || job.data?.queue) === queueName)
+    : jobs;
+  return filtered.map((job) => ({
+    id: job.id,
+    name: job.name,
+    data: job.data,
+    timestamp: job.timestamp,
+    failedReason: job.failedReason,
+  }));
 };
 
 export const retryDeadLetterJob = async (queueName, jobId) => {
   if (!isRedisReady()) return false;
-  const connection = getRedisClient().duplicate();
-  const dlq = new Queue(QUEUE_NAMES.DEAD_LETTER, { connection });
-  try {
-    const job = await dlq.getJob(jobId);
-    if (!job) return false;
-    // Canonical DLQ stores originalQueue in job data; fall back to it when
-    // the caller retries without specifying the target queue.
-    const targetName = queueName || job.data?.originalQueue;
-    const targetQueue = queueMap.get(targetName);
-    if (!targetQueue) return false;
-    // Preserve the original job's retry/backoff/delay options (repeat is
-    // intentionally dropped — re-adding a repeatable schedule would fork it).
-    const { repeat: _droppedRepeat, ...restOpts } = job.opts || {};
-    // Unwrap the canonical DLQ envelope: the stored job is a wrapper
-    // ({ originalQueue, jobName, data, ... }) — re-add the INNER payload
-    // under its ORIGINAL job name so the target worker dispatches correctly.
-    const originalName = job.data?.jobName || job.name;
-    const originalData =
-      job.data && "data" in job.data ? job.data.data : job.data;
-    await targetQueue.add(originalName, originalData, {
-      attempts: restOpts.attempts ?? DEFAULT_JOB_OPTIONS.attempts,
-      backoff: restOpts.backoff ?? DEFAULT_JOB_OPTIONS.backoff,
-      ...(restOpts.delay !== undefined ? { delay: restOpts.delay } : {}),
-    });
-    await job.remove();
-    return true;
-  } finally {
-    await dlq.close().catch(() => {});
-    await connection.quit().catch(() => {});
-  }
+  const dlq = deadLetterQueue();
+  const job = await dlq.getJob(jobId);
+  if (!job) return false;
+  // Preserve existing target and inner-payload semantics.
+  const targetName = queueName || job.data?.originalQueue;
+  const targetQueue = queueMap.get(targetName);
+  if (!targetQueue) return false;
+  const { repeat: _droppedRepeat, ...restOpts } = job.opts || {};
+  const originalName = job.data?.jobName || job.name;
+  const originalData = job.data && "data" in job.data ? job.data.data : job.data;
+  await targetQueue.add(originalName, originalData, {
+    attempts: restOpts.attempts ?? DEFAULT_JOB_OPTIONS.attempts,
+    backoff: restOpts.backoff ?? DEFAULT_JOB_OPTIONS.backoff,
+    ...(restOpts.delay !== undefined ? { delay: restOpts.delay } : {}),
+  });
+  await job.remove();
+  return true;
 };

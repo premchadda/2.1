@@ -34,8 +34,13 @@ const SENSITIVE_PATTERNS = [
   /(pan|full[_-]?name|avatar(?:[_-]?url)?|razorpay(?:[_-]?key(?:[_-]?id|[_-]?secret)?)?|pgcrypto(?:[_-]?key)?|db[_-]?encryption[_-]?key|encryption[_-]?key)["':\s=]+([^"'\s&,]+)/gi,
 ];
 
+// Every sensitive pattern above requires one of these literal prefixes,
+// an @ sign, or a run of four digits. Only skip the full redaction passes
+// when none can possibly match. The redaction patterns/order are unchanged.
+const POSSIBLE_SENSITIVE = /password|bearer|jwt|secret|token|authorization|cookie|api[_-]?key|eyJ|otp|phone|mobile|@|aadhaar?|\d{4}|pan|full[_-]?name|avatar|razorpay|pgcrypto|encryption/i;
+
 function redactString(str) {
-  if (typeof str !== "string") return str;
+  if (typeof str !== "string" || !POSSIBLE_SENSITIVE.test(str)) return str;
   let sanitized = str;
   for (const pattern of SENSITIVE_PATTERNS) {
     sanitized = sanitized.replace(pattern, (match, p1) => {

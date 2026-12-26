@@ -10,6 +10,8 @@
  */
 
 import { EventEmitter } from "events";
+import { randomUUID } from "node:crypto";
+import { validateDomainEvent as assertEventContract } from "./eventSchemas.js";
 import { addJob, isQueueEnabled, QUEUE_NAMES } from "../queue/queueManager.js";
 import logger from "../logger/logger.js";
 
@@ -17,8 +19,9 @@ const eventEmitter = new EventEmitter();
 eventEmitter.setMaxListeners(100);
 
 // Domain events that must reach WebSocket clients pinned to ANY replica.
-// emitDomainEvent publishes these remote-only (no local re-trigger); each
-// sibling's websocketManager bridge re-emits them on its local bus.
+// The Redis adapter is primary when ready; broker pub/sub remains fallback
+// for replicas without a working adapter. Never fan out through both paths
+// globally.
 const WS_FANOUT_EVENTS = new Set([
   "test:result_ready",
   "leaderboard:updated",
@@ -26,6 +29,17 @@ const WS_FANOUT_EVENTS = new Set([
   "series:updated",
   "test_submitted",
 ]);
+
+let clusterTransportReady = () => false;
+
+// The composition root registers a live readiness checker, not a static
+// boot flag. A worker-only process has no Socket.IO transport.
+export function registerWebSocketTransport(checkReady) {
+  clusterTransportReady = checkReady;
+  return () => {
+    if (clusterTransportReady === checkReady) clusterTransportReady = () => false;
+  };
+}
 
 const EVENT_QUEUE_MAP = Object.freeze({
   scheduled_reminder_email: [
@@ -101,57 +115,71 @@ export const emitDomainEvent = async (eventName, payload = {}, opts = {}) => {
   };
 
   const publishLocalAndRemote = () => {
-    eventEmitter.emit(eventName, envelope);
-    eventEmitter.emit("__all__", envelope);
-    if (WS_FANOUT_EVENTS.has(eventName)) {
+    const wsEvent = WS_FANOUT_EVENTS.has(eventName);
+    const adapterFanout = wsEvent && clusterTransportReady();
+    const localEnvelope = wsEvent
+      ? { ...envelope, wsDelivery: adapterFanout ? "adapter" : "local" }
+      : envelope;
+    eventEmitter.emit(eventName, localEnvelope);
+    eventEmitter.emit("__all__", localEnvelope);
+    if (wsEvent) {
       import("./messageBroker.js")
         .then(({ messageBroker }) =>
-          messageBroker.publishRemote(eventName, payload),
+          messageBroker.publishRemote(eventName, payload, { adapterFanout }),
         )
         .catch(() => {});
     }
   };
 
-  // Outbox replay may retry after a partial enqueue. Do not emit to local
-  // subscribers until every target acknowledges, or re-spool an existing row.
+  // Realtime-only notifications have no worker targets and must never
+  // create poison outbox rows. Normal domain events own exactly one spool
+  // record, with a stable BullMQ ID shared by initial and replay attempts.
+  const queueTargets = EVENT_QUEUE_MAP[eventName] || [];
+  const eventId = !opts.replay && queueTargets.length ? randomUUID() : null;
+  const jobId = opts.jobId ? String(opts.jobId) : eventId ? `outbox-${eventId}` : undefined;
+  const alreadyPublished = opts.replay && opts.realtimePublished === true;
   if (!opts.replay) publishLocalAndRemote();
 
-  if (!isQueueEnabled()) {
-    if (opts.replay) return { queuedJobs: 0, queueEnabled: false };
-    // Queue down: spool ONE outbox row per event (single-row, before the
-    // per-target fan-out loop) so poller replay emits the domain event once.
-    // Routing through per-target addJob here would write N duplicate rows
-    // (one per queue target) for the same event.
+  const spool = async () => {
+    if (!eventId || !queueTargets.length) return;
     try {
-      const { pool } = await import("../database/postgres-helpers.js");
-      await pool.query(
-        `INSERT INTO outbox_events (event_type, payload, status, retry_count)
-         VALUES ($1, $2::jsonb, 'pending', 0)`,
-        [eventName, JSON.stringify(payload ?? {})],
+      // Only known valid contract events enter the trusted service spool.
+      // Keep the original payload (optional UI metadata must not disappear).
+      assertEventContract(eventName, payload);
+      const { getServicePool } = await import("../../../config/database-replicas.js");
+      await getServicePool().query(
+        `INSERT INTO outbox_events (id, event_type, payload, status, retry_count)
+         VALUES ($1::uuid, $2, $3::jsonb, 'pending', 0)
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          eventId, eventName, JSON.stringify({
+            ...payload, _outboxJobId: jobId, _outboxRealtimePublished: true,
+          }),
+        ],
       );
-      logger.warn(
-        `[EventBus] Queue down — event "${eventName}" spooled to outbox_events for replay`,
-      );
+      logger.warn(`[EventBus] Pending event "${eventName}" spooled for replay`);
     } catch (err) {
       logger.error("[EventBus] Outbox spool failed:", err.message);
     }
+  };
+
+  if (!isQueueEnabled()) {
+    if (!opts.replay) await spool();
     return { queuedJobs: 0, queueEnabled: false };
   }
 
-  const queueTargets = EVENT_QUEUE_MAP[eventName] || [];
   // Test submission targets are separate queues with independent workers.
   // Preserve acknowledgement and per-target failures without serial waits.
   const enqueue = async (target) => {
     try {
       // Idempotent replay: outbox poller passes jobId=`outbox-${row.id}` so
       // BullMQ dedups redeliveries of the same outbox row.
-      const jobId = opts?.jobId
-        ? String(opts.jobId)
-        : `${eventName}-${target.queue}-${payload.userId || "system"}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const job = await addJob(target.queue, target.jobName, envelope, {
-        // BullMQ custom job IDs cannot contain ":" - use "-" separators
+        // eventBus, not a queue target, owns one durable row on partial
+        // dispatch. Prevent per-target fallback duplication if Redis drops
+        // between the first readiness check and an individual queue write.
         jobId,
-        ...(opts.replay ? { outboxReplay: true } : {}),
+        outboxReplay: true,
       });
       return job ? 1 : 0;
     } catch (err) {
@@ -173,7 +201,9 @@ export const emitDomainEvent = async (eventName, payload = {}, opts = {}) => {
 
   const queueEnabled = isQueueEnabled();
   if (opts.replay && queueEnabled && queuedJobs === queueTargets.length) {
-    publishLocalAndRemote();
+    if (!alreadyPublished) publishLocalAndRemote();
+  } else if (!opts.replay && queuedJobs < queueTargets.length) {
+    await spool();
   }
   return { queuedJobs, queueEnabled };
 };

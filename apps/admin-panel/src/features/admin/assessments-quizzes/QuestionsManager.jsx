@@ -1,3 +1,4 @@
+import { useSeriesPagination } from "./components/useSeriesPagination.js";
 import { useState, useEffect, useMemo, useRef, useCallback, memo } from "react";
 import { logger } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
@@ -77,6 +78,8 @@ import {
   buildStageRefs,
   stageMatchesExam,
   buildTestCategoryRefs,
+  countQuestionCategoryTabs,
+  buildTestQuestionStats,
   buildCategorySelectionRefs,
   getAssessmentCategoryRoot,
   getCanonicalTestCategoryId,
@@ -490,41 +493,16 @@ function QuestionsManager() {
   const [statsLoading, setStatsLoading] = useState(true);
 
   // Category counts for tab badges
-  const categoryCounts = useMemo(() => {
-    const flatCategories = flattenCategories(allTestCategories);
-    return QUESTION_CATEGORIES.reduce((acc, category) => {
-      const refs = buildTestCategoryRefs(category.id, flatCategories);
-      const matchingTests = testsList.filter((test) => {
-        if (category.id === "live-tests") {
-          return test.isLive || recordMatchesTestCategory(test, refs);
-        }
-        return recordMatchesTestCategory(test, refs);
-      });
-      const testsQuestionSum = matchingTests.reduce(
-        (sum, t) =>
-          sum +
-          (t.totalQuestions ||
-            t.total_questions ||
-            t.linked_question_count ||
-            t.questions ||
-            0),
-        0,
-      );
-
-      acc[category.id] =
-        testsQuestionSum > 0
-          ? testsQuestionSum
-          : questions.filter((question) => {
-              if (category.id === "live-tests") {
-                return (
-                  question.isLive || recordMatchesTestCategory(question, refs)
-                );
-              }
-              return recordMatchesTestCategory(question, refs);
-            }).length;
-      return acc;
-    }, {});
-  }, [questions, testsList, allTestCategories]);
+  const categoryCounts = useMemo(
+    () =>
+      countQuestionCategoryTabs(
+        testsList,
+        questions,
+        flattenCategories(allTestCategories),
+        QUESTION_CATEGORIES.map((category) => category.id),
+      ),
+    [questions, testsList, allTestCategories],
+  );
 
   // Fetch questions with server-side pagination (merging so test questions are never wiped)
   const fetchQuestionsPage = useCallback(
@@ -887,9 +865,7 @@ function QuestionsManager() {
   // Precomputed stats maps to eliminate nested O(N*M) scans during card rendering
   const seriesStatsMap = useMemo(() => {
     const map = new Map();
-    const testToSeriesMap = new Map();
     for (const t of testsList) {
-      const tId = String(getTestId(t) ?? "");
       const sId = String(getTestSeriesIdFromTest(t) ?? "");
       const testQCount = Number(
         t.totalQuestions ??
@@ -900,7 +876,6 @@ function QuestionsManager() {
           t.question_count ??
           0,
       );
-      if (tId) testToSeriesMap.set(tId, sId);
       if (sId) {
         if (!map.has(sId)) map.set(sId, { testsCount: 0, questionsCount: 0 });
         const stat = map.get(sId);
@@ -911,37 +886,10 @@ function QuestionsManager() {
     return map;
   }, [testsList]);
 
-  const testStatsMap = useMemo(() => {
-    const map = new Map();
-    for (const t of testsList) {
-      const tId = String(getTestId(t) ?? "");
-      if (tId) {
-        const testQCount = Number(
-          t.totalQuestions ??
-            t.total_questions ??
-            t.linked_question_count ??
-            t.questionsCount ??
-            t.questions_count ??
-            t.question_count ??
-            0,
-        );
-        map.set(tId, { totalCount: testQCount, activeCount: testQCount });
-      }
-    }
-    for (const q of questions) {
-      const tId = String(getTestIdFromQuestion(q) ?? "");
-      if (!tId) continue;
-      if (!map.has(tId)) {
-        map.set(tId, { totalCount: 0, activeCount: 0 });
-      }
-      const stat = map.get(tId);
-      if (stat.totalCount === 0) {
-        stat.totalCount += 1;
-        if (q.status === "active") stat.activeCount += 1;
-      }
-    }
-    return map;
-  }, [testsList, questions]);
+  const testStatsMap = useMemo(
+    () => buildTestQuestionStats(testsList, questions),
+    [testsList, questions],
+  );
 
   useEffect(() => {
     if (pendingUrlHydrationRef.current) return;
@@ -1108,6 +1056,16 @@ function QuestionsManager() {
     activeTestCategoryRefs,
     flatTestCategories,
   ]);
+
+  const seriesPagination = useSeriesPagination(
+    filteredSeriesList,
+    JSON.stringify([
+      activeCategory,
+      activeExamCategoryId,
+      activeExamId,
+      activeStageId,
+    ]),
+  );
 
   const seriesTests = useMemo(() => {
     if (!selectedSeries) return [];
@@ -2389,6 +2347,7 @@ function QuestionsManager() {
           drillLevel === "series" && (
             <SeriesDrillGrid
               seriesList={filteredSeriesList}
+              pagination={seriesPagination}
               seriesStatsMap={seriesStatsMap}
               onSelectSeries={setSelectedSeries}
             />

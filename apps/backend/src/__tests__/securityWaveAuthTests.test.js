@@ -50,6 +50,16 @@ jest.unstable_mockModule("../infrastructure/cache/redisClient.js", () => ({
           del: async (k) => {
             mockRedisStore.delete(k);
           },
+          eval: async (script, keyCount, k, value) => {
+            expect(keyCount).toBe(1);
+            const prior = JSON.parse(mockRedisStore.get(k) ?? "null");
+            if (prior?.revoked === true) return 0;
+            if (script.includes('redis.call("SET"')) {
+              mockRedisStore.set(k, value);
+              return 1;
+            }
+            return mockRedisStore.delete(k) ? 1 : 0;
+          },
         }
       : null,
   isRedisReady: () => mockRedisReady,
@@ -247,17 +257,51 @@ describe("Security Wave: Auth, Tests & Attempts Hardening", () => {
     });
   });
 
-  describe("SessionCaptureService.invalidateSession: L1 cache eviction", () => {
-    it("evicts L1 session cache when invalidateSession is called", async () => {
-      await setCachedSession("sess-l1-test", { isActive: true });
-      mockPoolQuery.mockResolvedValue({ rows: [{ user_id: "1" }] });
-      await invalidateSession("sess-l1-test", "admin:1");
-      // Calling invalidateSessionCache directly also works cleanly
-      await invalidateSessionCache("sess-l1-test");
-      expect(mockPoolQuery).toHaveBeenCalledWith(
-        expect.stringContaining("UPDATE user_sessions SET is_active = false"),
-        ["sess-l1-test"],
-      );
+  describe("SessionCaptureService.invalidateSession: revocation tombstones", () => {
+    it("revokes the owned legacy alias and canonical session, blocking delayed cache writes", async () => {
+      mockRedisReady = true;
+      const aliases = ["sess-primary-test", "sess-canonical-test"];
+      const active = { isActive: true, userId: 1 };
+      for (const alias of aliases) {
+        expect(await setCachedSession(alias, active)).toBe(true);
+      }
+      mockPoolQuery.mockResolvedValueOnce({
+        rows: [{ id: aliases[0], session_id: aliases[1], user_id: 1 }],
+      });
+      expect(
+        await invalidateSession(aliases[0], "1", { expectedUserId: 1 }),
+      ).toBe(true);
+      expect(mockPoolQuery).toHaveBeenCalledTimes(1);
+      const [sql, params] = mockPoolQuery.mock.calls[0];
+      expect(sql).toContain("(session_id = $1 OR id = $1)");
+      expect(sql).toContain("user_id = $2");
+      expect(sql).toContain("ORDER BY CASE WHEN session_id = $1");
+      expect(sql).toContain("UPDATE user_sessions s SET is_active = false");
+      expect(sql).toContain("RETURNING s.id, s.session_id, s.user_id");
+      expect(params).toEqual([aliases[0], 1]);
+
+      for (const alias of aliases) {
+        const tombstone = { isActive: false, revoked: true };
+        expect(JSON.parse(mockRedisStore.get(`session:${alias}`))).toEqual(tombstone);
+        // An ordinary cache clear cannot erase a confirmed revocation.
+        await invalidateSessionCache(alias);
+        expect(await setCachedSession(alias, active)).toBe(false);
+        expect(JSON.parse(mockRedisStore.get(`session:${alias}`))).toEqual(tombstone);
+      }
+      // Without Redis, the local tombstone still rejects an active write.
+      mockRedisReady = false;
+      expect(await setCachedSession(aliases[0], active)).toBe(false);
+    });
+
+    it("does not revoke another user's session or write a tombstone for an unmatched owner", async () => {
+      mockRedisReady = true;
+      const alias = "sess-other-owner-test";
+      const active = { isActive: true, userId: 2 };
+      expect(await setCachedSession(alias, active)).toBe(true);
+      mockPoolQuery.mockResolvedValueOnce({ rows: [] });
+      expect(await invalidateSession(alias, "1", { expectedUserId: 1 })).toBe(false);
+      expect(mockPoolQuery).toHaveBeenCalledWith(expect.stringContaining("user_id = $2"), [alias, 1]);
+      expect(JSON.parse(mockRedisStore.get(`session:${alias}`))).toEqual(expect.objectContaining({ ...active, validUntil: expect.any(Number) }));
     });
   });
 });

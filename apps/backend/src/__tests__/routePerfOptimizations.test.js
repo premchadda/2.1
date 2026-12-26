@@ -113,7 +113,7 @@ describe("Backend hot-path response-time optimizations", () => {
     jest.clearAllMocks();
   });
 
-  it("notifications GET / fetches rows + total in one query (plus parallel unreadCount) and joins test_series", async () => {
+  it("notifications GET / fetches rows, exact filtered total and unread count in one query and joins test_series", async () => {
     const sqlLog = [];
     mockPoolQuery.mockImplementation(async (sql, params) => {
       sqlLog.push({ sql, params });
@@ -130,12 +130,10 @@ describe("Backend hot-path response-time optimizations", () => {
               link_url: null,
               metadata: { testId: 46 },
               _total_count: 1,
+              _unread_count: 1,
             },
           ],
         };
-      }
-      if (/is_read = false/i.test(sql)) {
-        return { rows: [{ count: 1 }] };
       }
       if (/INNER JOIN test_series ts/i.test(sql)) {
         return { rows: [{ test_id: 46, series_slug: "ssc-cgl-2026" }] };
@@ -156,10 +154,11 @@ describe("Backend hot-path response-time optimizations", () => {
     expect(body.pagination.total).toBe(1);
     expect(body.data[0].link).toBe("/ssc-cgl-2026/tests/46/result");
     expect(body.data[0]._total_count).toBeUndefined();
-    // Window-function query + unreadCount + 1 joined slug query = 3 total queries (down from 5 sequential)
-    expect(sqlLog).toHaveLength(3);
-    expect(sqlLog[0].sql).toContain("COUNT(*) OVER()::int AS _total_count");
-    expect(sqlLog[2].sql).toContain("INNER JOIN test_series ts");
+    // Counts + page in one query and a bounded slug join.
+    expect(sqlLog).toHaveLength(2);
+    expect(sqlLog[0].sql).toContain("COUNT(*) FILTER (WHERE");
+    expect(sqlLog[0].sql).toContain("LEFT JOIN page_rows ON true");
+    expect(sqlLog[1].sql).toContain("INNER JOIN test_series ts");
   });
 
   it("coalesces cold series metadata requests and reports actual published catalog counts", async () => {

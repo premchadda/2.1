@@ -266,10 +266,13 @@ describe("AI Test Builder workflow", () => {
           questionCount: 3,
         }),
       );
-    mock.getQuestions
-      .mockResolvedValueOnce(ok([question(1, "f1")]))
-      .mockResolvedValueOnce(ok([question(2, "f2")]))
-      .mockResolvedValueOnce(ok([question(3, "f3")]));
+    mock.getQuestions.mockImplementation(async ({ subjectId }) =>
+      ok(
+        subjectId === "35"
+          ? [question(1, "f1"), question(3, "f3")]
+          : [question(2, "f2")],
+      ),
+    );
     mock.createTest.mockResolvedValueOnce(ok({ id: 70, status: "draft" }));
     mock.post
       .mockResolvedValueOnce(ok({ id: 101 }))
@@ -315,6 +318,7 @@ describe("AI Test Builder workflow", () => {
       screen.getByRole("button", { name: "Build question preview" }),
     );
     await screen.findByText(/Reasoning: 1\/1 questions · \+1\.5 \/ −0\.25/);
+    expect(mock.getQuestions).toHaveBeenCalledTimes(2);
     expect(
       screen.getByText(/Sections use different negative markings/),
     ).toBeInTheDocument();
@@ -376,6 +380,12 @@ describe("AI Test Builder workflow", () => {
       .mockResolvedValueOnce(ok([{ id: 35, name: "Reasoning" }]))
       .mockResolvedValueOnce(ok(initialDraft))
       .mockResolvedValueOnce(ok(existingDetail))
+      .mockResolvedValueOnce(
+        ok([
+          { id: 41, section_id: 201 },
+          { id: 44, section_id: 201 },
+        ]),
+      )
       .mockResolvedValueOnce(ok(existingDetail));
 
     mount();
@@ -385,6 +395,93 @@ describe("AI Test Builder workflow", () => {
 
     expect(mock.createTest).not.toHaveBeenCalled();
     expect(mock.post).not.toHaveBeenCalled();
+    expect(mock.attachTestQuestions).not.toHaveBeenCalled();
+  });
+
+  it("reads all canonical placements and attaches only missing IDs on a partial draft", async () => {
+    const detail = {
+      id: 88,
+      status: "draft",
+      version: 1,
+      sections: [{ id: 201, name: "Reasoning" }],
+      questionCount: 1,
+    };
+    mock.get
+      .mockResolvedValueOnce(ok([{ id: 35, name: "Reasoning" }]))
+      .mockResolvedValueOnce(ok(detail))
+      .mockResolvedValueOnce(ok(detail))
+      .mockResolvedValueOnce(
+        ok([{ id: 41, section_id: 201, marks: 2, negative_marks: 0 }]),
+      )
+      .mockResolvedValueOnce(ok({ ...detail, questionCount: 2 }));
+    mock.attachTestQuestions.mockResolvedValue(
+      ok([{ question_id: 44, section_id: 201 }]),
+    );
+    mount();
+    await enterBlueprint();
+    fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+    await screen.findByLabelText("Live start");
+    expect(mock.get).toHaveBeenCalledWith("/test-builder/88/questions");
+    expect(mock.attachTestQuestions).toHaveBeenCalledWith("88", {
+      questionIds: [44],
+      sectionId: 201,
+      marks: 2,
+      negativeMarks: 0,
+    });
+    expect(mock.createTest).not.toHaveBeenCalled();
+  });
+
+  it("does not accept a recovered draft with matching counts but different question IDs", async () => {
+    const detail = {
+      id: 88,
+      status: "draft",
+      version: 1,
+      sections: [{ id: 201, name: "Reasoning" }],
+      questionCount: 2,
+    };
+    mock.get.mockImplementation(async (url) => {
+      if (url === "/admin/subjects") return ok([{ id: 35, name: "Reasoning" }]);
+      if (url === "/test-builder/88/questions")
+        return ok([
+          { id: 91, section_id: 201 },
+          { id: 92, section_id: 201 },
+        ]);
+      return ok(detail);
+    });
+    mount();
+    await enterBlueprint();
+    fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+    expect(
+      await screen.findByText(/draft contains different question placements/i),
+    ).toBeInTheDocument();
+    expect(mock.attachTestQuestions).not.toHaveBeenCalled();
+    expect(mock.post).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText("Live start")).not.toBeInTheDocument();
+  });
+
+  it("does not adopt reordered questions from a recovered draft", async () => {
+    const detail = {
+      id: 88,
+      status: "draft",
+      version: 1,
+      sections: [{ id: 201, name: "Reasoning" }],
+      questionCount: 2,
+    };
+    mock.get.mockImplementation(async (url) => {
+      if (url === "/admin/subjects") return ok([{ id: 35, name: "Reasoning" }]);
+      if (url === "/test-builder/88/questions")
+        return ok([
+          { id: 44, section_id: 201 },
+          { id: 41, section_id: 201 },
+        ]);
+      return ok(detail);
+    });
+    mount();
+    await enterBlueprint();
+    fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+    expect(
+      await screen.findByText(/draft contains different question placements/i),
+    ).toBeInTheDocument();
     expect(mock.attachTestQuestions).not.toHaveBeenCalled();
   });
 

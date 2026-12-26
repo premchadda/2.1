@@ -431,6 +431,9 @@ export default function GuidedTestBuilder({
         throw new Error("Choose at most 200 questions across all sections.");
       const results = [];
       const seen = { ids: new Set(), stems: new Set(), families: new Set() };
+      // Identical filters in separate sections share the same bank page
+      // within this preview; selection still de-duplicates globally.
+      const bankPages = new Map();
       for (const row of sections) {
         const topicId = String(row.topicId ?? "").trim();
         const sourceTestId = String(row.sourceTestId ?? "").trim();
@@ -452,9 +455,13 @@ export default function GuidedTestBuilder({
           page <= 10 && questions.length < Number(row.count);
           page++
         ) {
-          const candidates = arrayData(
-            await adminAPI.getQuestions({ ...criteria, page }),
-          );
+          const params = { ...criteria, page };
+          const key = JSON.stringify(params);
+          if (!bankPages.has(key)) {
+            const response = await adminAPI.getQuestions(params);
+            bankPages.set(key, arrayData(response));
+          }
+          const candidates = bankPages.get(key);
           scanned += candidates.length;
           questions.push(
             ...chooseGuidedQuestions(
@@ -561,48 +568,91 @@ export default function GuidedTestBuilder({
       const existingSections = Array.isArray(detail.sections)
         ? detail.sections
         : [];
-      const allSectionsExist = built.sections.every((row) =>
-        existingSections.some(
-          (item) =>
-            String(item.name ?? "")
-              .trim()
-              .toLowerCase() === row.name.trim().toLowerCase(),
-        ),
+      const sectionKey = (name) =>
+        String(name ?? "")
+          .trim()
+          .toLowerCase();
+      const expectedByName = new Map(
+        built.sections.map((row) => [sectionKey(row.name), row]),
       );
-      const totalAlreadyAttached =
-        allSectionsExist && Number(detail.questionCount) === totalQuestions;
-      let placedBySection = null;
-      const loadPlacements = async () => {
-        if (placedBySection !== null) return placedBySection;
-        placedBySection = new Map();
-        if (Number(detail.questionCount) <= 0) return placedBySection;
-        try {
-          const existingQuestions = arrayData(
-            await adminAPI.getQuestions({
-              testId,
-              includeInactive: true,
-              limit: 200,
-            }),
+      const existingByName = new Map();
+      const existingById = new Map();
+      for (const section of existingSections) {
+        const name = sectionKey(section.name);
+        if (
+          !expectedByName.has(name) ||
+          existingByName.has(name) ||
+          !intId(id(section))
+        ) {
+          throw new Error(
+            "The draft contains different sections. Review it in Tests Manager.",
           );
-          for (const q of existingQuestions) {
-            const secId = String(q.section_id ?? q.sectionId ?? "");
-            if (!secId) continue;
-            if (!placedBySection.has(secId))
-              placedBySection.set(secId, new Set());
-            placedBySection.get(secId).add(Number(id(q)));
-          }
-        } catch {
-          placedBySection = new Map();
         }
-        return placedBySection;
-      };
-      for (const [index, row] of built.sections.entries()) {
-        const existing = existingSections.find(
-          (item) =>
-            String(item.name ?? "")
-              .trim()
-              .toLowerCase() === row.name.trim().toLowerCase(),
+        existingByName.set(name, section);
+        existingById.set(id(section), expectedByName.get(name));
+      }
+      const placedBySection = new Map();
+      const existingCount = Number(detail.questionCount ?? 0);
+      if (
+        !Number.isInteger(existingCount) ||
+        existingCount < 0 ||
+        existingCount > totalQuestions
+      ) {
+        throw new Error(
+          "The draft contains different question placements. Review it in Tests Manager.",
         );
+      }
+      if (existingCount > 0) {
+        // This route returns all actual placements, unlike /admin/questions
+        // whose standard page is capped at 100 even if a larger limit is sent.
+        const placements = responseData(
+          await apiClient.get(
+            `/test-builder/${encodeURIComponent(testId)}/questions`,
+          ),
+        );
+        if (!Array.isArray(placements) || placements.length !== existingCount) {
+          throw new Error(
+            "Could not confirm every existing question placement. Review it in Tests Manager.",
+          );
+        }
+        // Stored canonical placements are ordered by test question order.
+        // An interrupted serial save can only leave a prefix; appending to a
+        // differently ordered or edited draft would silently change its paper.
+        const expectedOrder = built.sections.flatMap((row) =>
+          row.questions.map((question) => ({
+            row,
+            questionId: Number(id(question)),
+          })),
+        );
+        for (const [index, question] of placements.entries()) {
+          const sectionId = String(
+            question.section_id ?? question.sectionId ?? "",
+          );
+          const row = existingById.get(sectionId);
+          const questionId = Number(id(question));
+          const expected = expectedOrder[index];
+          const placed = placedBySection.get(sectionId) || new Set();
+          if (
+            !row ||
+            row !== expected?.row ||
+            questionId !== expected?.questionId ||
+            placed.has(questionId) ||
+            (question.marks != null &&
+              Number(question.marks) !== Number(row.marks)) ||
+            ((question.negative_marks ?? question.negativeMarks) != null &&
+              Number(question.negative_marks ?? question.negativeMarks) !==
+                Number(row.negative))
+          ) {
+            throw new Error(
+              "The draft contains different question placements or marks. Review it in Tests Manager.",
+            );
+          }
+          placed.add(questionId);
+          placedBySection.set(sectionId, placed);
+        }
+      }
+      for (const [index, row] of built.sections.entries()) {
+        const existing = existingByName.get(sectionKey(row.name));
         const savedSection =
           existing ??
           responseData(
@@ -624,38 +674,32 @@ export default function GuidedTestBuilder({
             `Could not confirm the section for ${row.name}. Retry the same draft.`,
           );
         const sectionId = Number(id(savedSection));
-        const rawAttachedCount =
-          existing?.questionCount ??
-          existing?.question_count ??
-          existing?.attachedCount ??
-          existing?.attached_count;
-        let alreadyAttached =
-          totalAlreadyAttached ||
-          (rawAttachedCount !== undefined &&
-            rawAttachedCount !== null &&
-            Number(rawAttachedCount) === row.questions.length);
-        if (!alreadyAttached && existing && Number(detail.questionCount) > 0) {
-          const placedMap = await loadPlacements();
-          const sectionPlaced = placedMap.get(String(sectionId));
-          if (
-            sectionPlaced &&
-            row.questions.every((q) => sectionPlaced.has(Number(id(q))))
-          ) {
-            alreadyAttached = true;
-          }
-        }
-        if (!alreadyAttached) {
+        const alreadyPlaced =
+          placedBySection.get(String(sectionId)) ?? new Set();
+        const questionIds = row.questions
+          .map((q) => Number(id(q)))
+          .filter((questionId) => !alreadyPlaced.has(questionId));
+        if (questionIds.length) {
           const attached = await adminAPI.attachTestQuestions(testId, {
-            questionIds: row.questions.map((q) => Number(id(q))),
+            questionIds,
             sectionId,
             marks: Number(row.marks),
             negativeMarks: Number(row.negative),
           });
           const placements = arrayData(attached);
-          if (placements.length !== row.questions.length)
+          const confirmedIds = new Set(
+            placements.map((placement) =>
+              Number(placement.question_id ?? placement.questionId),
+            ),
+          );
+          if (
+            placements.length !== questionIds.length ||
+            !questionIds.every((questionId) => confirmedIds.has(questionId))
+          ) {
             throw new Error(
               `Some questions in ${row.name} could not be linked. Check the draft in Tests Manager.`,
             );
+          }
         }
       }
       const verified = await getBuilderTest(testId);

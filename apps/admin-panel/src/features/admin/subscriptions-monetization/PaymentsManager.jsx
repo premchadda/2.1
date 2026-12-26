@@ -63,6 +63,8 @@ export default function PaymentsManager() {
   const [transactions, setTransactions] = useState([]);
   const [stats, setStats] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
+  const requestRef = useRef(null);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [total, setTotal] = useState(0);
@@ -75,30 +77,41 @@ export default function PaymentsManager() {
   const closeRefund = () => {
     if (!refundActionRef.current) setRefundTarget(null);
   };
-  const debounceRef = useRef(null);
-  const didMountFiltersRef = useRef(false);
+  const previousFilters = useRef({ search, statusFilter });
 
   const fetchTransactions = useCallback(
     async (pageToFetch, searchToUse, statusToUse) => {
+      requestRef.current?.abort();
+      const controller = new AbortController();
+      requestRef.current = controller;
       try {
         setLoading(true);
-        const response = await adminAPI.getTransactions({
-          page: pageToFetch,
-          limit: 20,
-          search: searchToUse || undefined,
-          status: statusToUse || undefined,
-        });
+        setLoadError(null);
+        const response = await adminAPI.getTransactions(
+          {
+            page: pageToFetch,
+            limit: 20,
+            search: searchToUse || undefined,
+            status: statusToUse || undefined,
+          },
+          { signal: controller.signal },
+        );
+        if (controller.signal.aborted) return;
         const body = response.data || {};
         if (body.success) {
           setTransactions(body.data || []);
           setTotal(body.total || 0);
           setTotalPages(body.totalPages || 1);
+        } else {
+          throw new Error(body.message || "Failed to load transactions");
         }
       } catch (error) {
+        if (controller.signal.aborted) return;
+        setLoadError(error.message || "Failed to load transactions");
         logger.error("Failed to fetch transactions:", error);
         toast.error("Failed to load transactions");
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     },
     [],
@@ -123,18 +136,21 @@ export default function PaymentsManager() {
   }, [fetchStats]);
 
   useEffect(() => {
-    if (!didMountFiltersRef.current) {
-      didMountFiltersRef.current = true;
-      fetchTransactions(1, search, statusFilter);
-      return;
-    }
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => {
+    const changed =
+      previousFilters.current.search !== search ||
+      previousFilters.current.statusFilter !== statusFilter;
+    previousFilters.current = { search, statusFilter };
+    let timer;
+    if (changed) {
+      setLoading(true);
       setPage(1);
+      timer = setTimeout(() => fetchTransactions(1, search, statusFilter), 350);
+    } else {
       fetchTransactions(1, search, statusFilter);
-    }, 350);
+    }
     return () => {
-      if (debounceRef.current) clearTimeout(debounceRef.current);
+      clearTimeout(timer);
+      requestRef.current?.abort();
     };
   }, [search, statusFilter, fetchTransactions]);
 
@@ -226,6 +242,7 @@ export default function PaymentsManager() {
             fetchStats();
             fetchTransactions(page, search, statusFilter);
           }}
+          disabled={loading}
           className="mt-4 md:mt-0 flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition"
         >
           <RefreshCw className="w-4 h-4" />
@@ -372,6 +389,16 @@ export default function PaymentsManager() {
               </tbody>
             </table>
           </div>
+        ) : loadError ? (
+          <div role="alert" className="p-8 text-center">
+            <p>{loadError}</p>
+            <button
+              className="mt-3 text-indigo-600 underline"
+              onClick={() => fetchTransactions(page, search, statusFilter)}
+            >
+              Retry
+            </button>
+          </div>
         ) : transactions.length === 0 ? (
           <div className="text-center py-8">
             <CreditCard className="w-12 h-12 mx-auto mb-4 text-gray-300" />
@@ -476,7 +503,7 @@ export default function PaymentsManager() {
           </div>
         )}
 
-        {!loading && transactions.length > 0 && (
+        {!loading && !loadError && transactions.length > 0 && (
           <div className="flex items-center justify-between px-4 py-3 border-t border-gray-200 dark:border-gray-700">
             <p className="text-sm text-gray-600 dark:text-gray-400">
               Showing <span className="font-medium">{transactions.length}</span>{" "}

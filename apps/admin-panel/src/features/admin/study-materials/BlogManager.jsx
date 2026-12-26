@@ -1,5 +1,5 @@
 import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import {
   FileText,
   Plus,
@@ -44,6 +44,8 @@ export default function BlogManager() {
   const [blogs, setBlogs] = useState([]);
   const [categories, setCategories] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
+  const requestRef = useRef(null);
   const [refreshing, setRefreshing] = useState(false);
 
   // Filters & Pagination
@@ -85,22 +87,32 @@ export default function BlogManager() {
       });
       if (res.data?.success && Array.isArray(res.data?.data)) {
         setCategories(res.data.data);
+        return true;
       }
+      return false;
     } catch (err) {
       logger.warn("Failed to fetch blog categories:", err);
+      return false;
     }
   }, []);
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      setDebouncedSearch(searchQuery.trim());
+      if (searchQuery.trim() !== debouncedSearch) {
+        setDebouncedSearch(searchQuery.trim());
+        setCurrentPage(1);
+      }
     }, 250);
     return () => clearTimeout(timer);
-  }, [searchQuery]);
+  }, [searchQuery, debouncedSearch]);
 
   const fetchBlogs = useCallback(async () => {
+    requestRef.current?.abort();
+    const controller = new AbortController();
+    requestRef.current = controller;
     try {
       setLoading(true);
+      setLoadError(null);
       const params = new URLSearchParams();
       params.set("page", String(currentPage));
       params.set("limit", "20");
@@ -114,7 +126,11 @@ export default function BlogManager() {
         params.set("search", debouncedSearch);
       }
 
-      const res = await apiClient.get(`/blogs/admin/list?${params.toString()}`);
+      const res = await apiClient.get(
+        `/blogs/admin/list?${params.toString()}`,
+        { signal: controller.signal },
+      );
+      if (controller.signal.aborted) return false;
       if (res.data?.success) {
         const list = res.data.data || [];
         setBlogs(list);
@@ -144,17 +160,23 @@ export default function BlogManager() {
             totalPages: Math.ceil(total / 20) || 1,
           });
         }
+        return true;
       }
+      throw new Error(res.data?.message || "Failed to load blog posts");
     } catch (err) {
+      if (controller.signal.aborted) return false;
+      setLoadError(err.message || "Failed to load blog posts");
       logger.error("Failed to fetch blogs:", err);
       toast.error("Failed to load blog posts");
+      return false;
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, [currentPage, selectedCategory, selectedStatus, debouncedSearch]);
 
   useEffect(() => {
     fetchBlogs();
+    return () => requestRef.current?.abort();
   }, [fetchBlogs]);
 
   useEffect(() => {
@@ -163,9 +185,9 @@ export default function BlogManager() {
 
   const handleRefresh = async () => {
     setRefreshing(true);
-    await Promise.all([fetchBlogs(), fetchCategories()]);
+    const results = await Promise.all([fetchBlogs(), fetchCategories()]);
     setRefreshing(false);
-    toast.success("Articles refreshed");
+    if (results.every(Boolean)) toast.success("Articles refreshed");
   };
 
   const [slugManuallyEdited, setSlugManuallyEdited] = useState(false);
@@ -321,25 +343,8 @@ export default function BlogManager() {
     }
   };
 
-  // Filtered view by search and status in UI
-  const filteredBlogs = useMemo(() => {
-    return blogs.filter((b) => {
-      const matchSearch =
-        !searchQuery ||
-        (b.title &&
-          b.title.toLowerCase().includes(searchQuery.toLowerCase())) ||
-        (b.slug && b.slug.toLowerCase().includes(searchQuery.toLowerCase())) ||
-        (b.category &&
-          b.category.toLowerCase().includes(searchQuery.toLowerCase()));
-
-      const matchStatus =
-        selectedStatus === "all" ||
-        (selectedStatus === "published" && b.status === "published") ||
-        (selectedStatus === "draft" && b.status !== "published");
-
-      return matchSearch && matchStatus;
-    });
-  }, [blogs, searchQuery, selectedStatus]);
+  // The backend already filters the full catalogue before pagination.
+  const searching = searchQuery.trim() !== debouncedSearch;
 
   return (
     <div className="p-4 sm:p-6 space-y-6 max-w-7xl mx-auto">
@@ -359,7 +364,7 @@ export default function BlogManager() {
         <div className="flex items-center gap-2">
           <button
             onClick={handleRefresh}
-            disabled={refreshing || loading}
+            disabled={refreshing || loading || searching}
             className="p-2 border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800 rounded-xl transition text-gray-600 dark:text-gray-300 disabled:opacity-50"
             title="Refresh articles"
           >
@@ -437,11 +442,10 @@ export default function BlogManager() {
           <input
             aria-label="Search blog articles"
             type="text"
-            placeholder="Search by title, slug, or keywords..."
+            placeholder="Search by title, excerpt, or author..."
             value={searchQuery}
             onChange={(e) => {
               setSearchQuery(e.target.value);
-              setCurrentPage(1);
             }}
             className="w-full pl-9 pr-3 py-2 text-sm bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
           />
@@ -483,7 +487,7 @@ export default function BlogManager() {
 
       {/* Articles Table */}
       <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 shadow-xs overflow-hidden">
-        {loading ? (
+        {loading || searching ? (
           <div
             className="overflow-x-auto"
             role="status"
@@ -585,7 +589,17 @@ export default function BlogManager() {
               </tbody>
             </table>
           </div>
-        ) : filteredBlogs.length === 0 ? (
+        ) : loadError ? (
+          <div role="alert" className="p-12 text-center">
+            <p>{loadError}</p>
+            <button
+              className="mt-3 text-indigo-600 underline"
+              onClick={fetchBlogs}
+            >
+              Retry
+            </button>
+          </div>
+        ) : blogs.length === 0 ? (
           <div className="p-12 text-center">
             <FileText className="w-12 h-12 text-gray-300 dark:text-gray-600 mx-auto mb-3" />
             <h3 className="text-base font-semibold text-gray-800 dark:text-gray-200">
@@ -609,7 +623,7 @@ export default function BlogManager() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
-                {filteredBlogs.map((blog) => (
+                {blogs.map((blog) => (
                   <tr
                     key={blog.id || blog._id}
                     className="hover:bg-gray-50/50 dark:hover:bg-gray-750 transition-colors"
@@ -684,7 +698,7 @@ export default function BlogManager() {
         )}
 
         {/* Pagination Bar */}
-        {pagination.totalPages > 1 && (
+        {!loading && !searching && !loadError && pagination.totalPages > 1 && (
           <div className="p-3 border-t border-gray-200 dark:border-gray-700 flex items-center justify-between text-xs text-gray-500">
             <span>
               Page {pagination.page} of {pagination.totalPages} (
