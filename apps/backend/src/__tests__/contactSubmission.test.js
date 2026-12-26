@@ -7,8 +7,10 @@ jest.unstable_mockModule(
 );
 
 const { default: router } = await import("../api/routes/contact.js");
-const submit = router.stack.find((layer) => layer.route?.path === "/").route
-  .stack[0].handle;
+const contactRoute = router.stack.find(
+  (layer) => layer.route?.path === "/",
+).route;
+const submit = contactRoute.stack.at(-1).handle;
 
 async function callRoute(body) {
   const response = {

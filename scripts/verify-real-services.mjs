@@ -3,6 +3,7 @@ import pg from "pg";
 import path from "path";
 import fs from "fs";
 import { fileURLToPath } from "url";
+import { buildPgSslConfig } from "./lib/pg-ssl.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -27,7 +28,7 @@ if (!connectionString) {
 
 const pool = new pg.Pool({
   connectionString,
-  ssl: { rejectUnauthorized: false },
+  ssl: buildPgSslConfig(),
 });
 
 // Import the actual services directly from apps/backend

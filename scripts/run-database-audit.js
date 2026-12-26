@@ -1,5 +1,6 @@
 import dotenv from "dotenv";
 import { requireDisposableDatabaseUrl } from "./disposable-database.mjs";
+import { buildPgSslConfig, stripSslQueryParams } from "./lib/pg-ssl.mjs";
 import pg from "pg";
 import path from "path";
 import fs from "fs";
@@ -31,24 +32,15 @@ if (!connectionString) {
   process.exit(1);
 }
 
-const sslConfig = (url) => {
-  const hostname = new URL(url).hostname;
-  return ["localhost", "127.0.0.1", "[::1]", "host.docker.internal"].includes(
-    hostname,
-  )
-    ? false
-    : {
-        rejectUnauthorized: process.env.PG_SSL_REJECT_UNAUTHORIZED !== "false",
-      };
-};
+const sslConfig = (url) => buildPgSslConfig(url);
 const pool = new pg.Pool({
-  connectionString,
+  connectionString: stripSslQueryParams(connectionString),
   ssl: sslConfig(connectionString),
 });
 const readPool =
   readConnectionString !== connectionString
     ? new pg.Pool({
-        connectionString: readConnectionString,
+        connectionString: stripSslQueryParams(readConnectionString),
         ssl: sslConfig(readConnectionString),
       })
     : pool;
@@ -100,7 +92,7 @@ async function runAudit() {
         // Junction is critical but allow soft fail if legacy array still present
         if (table === "test_category_series") {
           console.error(
-            `❌ Table "${table}" is MISSING! (Run pending migrations: next is 143_*)`,
+            `❌ Table "${table}" is MISSING! (Run pending migrations; next free prefix is 210_*)`,
           );
           failed = true;
         } else if (["certificates", "audit_logs"].includes(table)) {

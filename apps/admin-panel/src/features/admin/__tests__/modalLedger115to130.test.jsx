@@ -334,7 +334,7 @@ describe("modal audit ledger 115–130 (actual component entry points)", () => {
     });
     expect(first).toHaveFocus();
     expect(within(dialog).getByText("Text")).toBeInTheDocument();
-    assertTrap(dialog, first, within(dialog).getByTitle("Bookmark"));
+    assertTrap(dialog, first, within(dialog).getByTitle("Share"));
     trigger.focus();
     expect(first).toHaveFocus();
     closeEscape(dialog, trigger);

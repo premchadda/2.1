@@ -1,5 +1,8 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { createBoundedTextCache } from "@trstprep/shared-config/src/boundedTextCache.js";
+// `?url` emits katex.min.css as a standalone hashed asset so it stays out of
+// the eager admin stylesheet until MathRenderer actually renders a formula.
+import katexCssHref from "katex/dist/katex.min.css?url";
 import sanitizeHtml from "../lib/sanitizeHtml";
 
 // A render-only environment may provide a DOM without supporting sanitization.
@@ -137,12 +140,45 @@ function formatExplanationTables(htmlString) {
 const MAX_FORMULA_LENGTH = 2000;
 const renderCache = createBoundedTextCache();
 let katexPromise;
+const KATEX_STYLESHEET_TIMEOUT_MS = 300;
+let katexStylesheetPromise = null;
+
+function ensureKatexStylesheet() {
+  if (typeof document === "undefined" || typeof window === "undefined") {
+    return Promise.resolve();
+  }
+  if (!katexStylesheetPromise) {
+    katexStylesheetPromise = new Promise((resolve) => {
+      if (document.getElementById("katex-stylesheet")) {
+        resolve();
+        return;
+      }
+      const link = document.createElement("link");
+      link.id = "katex-stylesheet";
+      link.rel = "stylesheet";
+      link.href = katexCssHref;
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(finish, KATEX_STYLESHEET_TIMEOUT_MS);
+      link.onload = finish;
+      link.onerror = finish;
+      document.head.appendChild(link);
+    });
+  }
+  return katexStylesheetPromise;
+}
+
 let katexInstance;
 function loadKatex() {
   if (katexInstance) return Promise.resolve(katexInstance);
   if (!katexPromise)
-    katexPromise = import("katex")
-      .then(({ default: katex }) => {
+    katexPromise = Promise.all([import("katex"), ensureKatexStylesheet()])
+      .then(([{ default: katex }]) => {
         katexInstance = katex;
         return katex;
       })
@@ -183,7 +219,8 @@ function renderPlain(input) {
   // Text with no HTML/entity delimiters or parser-normalized characters cannot
   // create markup in this element's HTML text context. Keep canonical sanitizer
   // for every other input and all generated KaTeX markup.
-  if (!/[<>&\r]/.test(plain) && !plain.includes(String.fromCharCode(0))) return plain;
+  if (!/[<>&\r]/.test(plain) && !plain.includes(String.fromCharCode(0)))
+    return plain;
   return sanitizeHtml(formatExplanationTables(plain));
 }
 

@@ -1,6 +1,7 @@
 import dotenv from "dotenv";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { buildPgSslConfig } from "./lib/pg-ssl.mjs";
 
 const requireBackend = createRequire(
   new URL("../apps/backend/package.json", import.meta.url),
@@ -25,7 +26,7 @@ if (!targetEmail) {
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
-  ssl: { rejectUnauthorized: false },
+  ssl: buildPgSslConfig(process.env.DATABASE_URL),
 });
 
 async function main() {

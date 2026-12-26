@@ -113,9 +113,16 @@ router.post("/batch", protect, aiRateLimiter, async (req, res) => {
  */
 router.post("/reset/:topicId", protect, aiRateLimiter, async (req, res) => {
   try {
+    const parsedTopicId = parseInt(req.params.topicId, 10);
+    if (!Number.isInteger(parsedTopicId) || parsedTopicId <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: "A valid topicId is required",
+      });
+    }
     const data = await adaptiveDifficultyService.resetDifficulty(
       req.user.id,
-      parseInt(req.params.topicId),
+      parsedTopicId,
     );
     res.json({ success: true, data });
   } catch (error) {

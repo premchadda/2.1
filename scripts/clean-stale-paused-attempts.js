@@ -3,6 +3,7 @@ import pg from "pg";
 import path from "path";
 import fs from "fs";
 import { fileURLToPath } from "url";
+import { buildPgSslConfig } from "./lib/pg-ssl.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -20,13 +21,15 @@ if (fs.existsSync(backendEnvPath)) {
 
 const pool = new pg.Pool({
   connectionString: process.env.DATABASE_URL,
-  ssl: process.env.NODE_ENV === "production" ? { rejectUnauthorized: true } : { rejectUnauthorized: false }
+  ssl: buildPgSslConfig(process.env.DATABASE_URL),
 });
 
 async function cleanStaleAttempts() {
   const client = await pool.connect();
   try {
-    console.log("=== CLEANING STALE EMPTY PAUSED ATTEMPTS FOR COMPLETED TESTS ===");
+    console.log(
+      "=== CLEANING STALE EMPTY PAUSED ATTEMPTS FOR COMPLETED TESTS ===",
+    );
 
     // Mark PAUSED/IN_PROGRESS attempts as 'abandoned' if the user already has a completed attempt for that test and 0 answers
     const res = await client.query(`
@@ -40,8 +43,9 @@ async function cleanStaleAttempts() {
         AND (a.answers IS NULL OR a.answers = '[]'::jsonb OR jsonb_array_length(a.answers) = 0);
     `);
 
-    console.log(`Updated ${res.rowCount} stale paused/in-progress attempt rows to 'abandoned'.`);
-
+    console.log(
+      `Updated ${res.rowCount} stale paused/in-progress attempt rows to 'abandoned'.`,
+    );
   } finally {
     client.release();
     await pool.end();

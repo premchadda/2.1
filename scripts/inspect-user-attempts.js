@@ -3,6 +3,7 @@ import pg from "pg";
 import path from "path";
 import fs from "fs";
 import { fileURLToPath } from "url";
+import { buildPgSslConfig } from "./lib/pg-ssl.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -20,7 +21,7 @@ if (fs.existsSync(backendEnvPath)) {
 
 const pool = new pg.Pool({
   connectionString: process.env.DATABASE_URL,
-  ssl: process.env.NODE_ENV === "production" ? { rejectUnauthorized: true } : { rejectUnauthorized: false }
+  ssl: buildPgSslConfig(process.env.DATABASE_URL),
 });
 
 async function inspectAttempts() {
@@ -44,7 +45,6 @@ async function inspectAttempts() {
     `);
 
     console.table(res.rows);
-
   } finally {
     client.release();
     await pool.end();

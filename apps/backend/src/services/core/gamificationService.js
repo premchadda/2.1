@@ -211,7 +211,15 @@ export function calculateUserLevel(totalXp = 0) {
 
 // Use the primary database, not per-process memory or an evictable cache.
 // A row per user/month preserves the quota across replicas and restarts.
-const getFreezeMonth = () => new Date().toISOString().slice(0, 7);
+// Compute the calendar month in IST (Asia/Kolkata) to match learner day boundaries.
+const getFreezeMonth = (now = new Date()) =>
+  new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+  })
+    .format(now)
+    .slice(0, 7);
 
 function makeFreezeStatus(month, maxFreezes, usedCount) {
   const availableFreezes = Math.max(0, maxFreezes - usedCount);

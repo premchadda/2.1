@@ -30,14 +30,13 @@ export function attachLogStream(req, res, buffer = logBuffer) {
   let closed = false;
   let draining = false;
   let lastSentId = 0;
-  let heartbeat;
-  let listener;
+  const refs = { heartbeat: null, listener: null };
 
   function cleanup() {
     if (closed) return;
     closed = true;
-    clearInterval(heartbeat);
-    if (listener) buffer.off("log", listener);
+    clearInterval(refs.heartbeat);
+    if (refs.listener) buffer.off("log", refs.listener);
     res.off?.("drain", onDrain);
     res.off?.("close", cleanup);
     req.off?.("close", cleanup);
@@ -45,7 +44,9 @@ export function attachLogStream(req, res, buffer = logBuffer) {
     buffer.activeSSEClients.delete(clientId);
     try {
       if (!res.writableEnded && !res.destroyed) res.end();
-    } catch { /* transport already closed */ }
+    } catch {
+      /* transport already closed */
+    }
   }
 
   // A false return from Node's write still accepted the frame into its
@@ -74,7 +75,10 @@ export function attachLogStream(req, res, buffer = logBuffer) {
     if (closed) return;
     // No per-client unbounded queue. Replay from the existing bounded ring
     // buffer and report a gap if it has aged out or exceeded catch-up cap.
-    const missing = buffer.getLogs({ sinceId: lastSentId, limit: MAX_CATCH_UP });
+    const missing = buffer.getLogs({
+      sinceId: lastSentId,
+      limit: MAX_CATCH_UP,
+    });
     if (missing.length && missing[0].id > lastSentId + 1) {
       const skipped = missing[0].id - lastSentId - 1;
       if (write(encode({ type: "gap", skipped }))) {
@@ -93,23 +97,30 @@ export function attachLogStream(req, res, buffer = logBuffer) {
   const initial = buffer.getLogs({ limit: 50 });
   // sequenceId also covers a currently empty/cleared ring.
   lastSentId = initial.at(-1)?.id ?? buffer.sequenceId;
-  if (!write(encode({
-    type: "init",
-    message: "Connected to live server terminal stream",
-    stats: buffer.getStats(),
-    logs: initial,
-  }))) return cleanup();
+  if (
+    !write(
+      encode({
+        type: "init",
+        message: "Connected to live server terminal stream",
+        stats: buffer.getStats(),
+        logs: initial,
+      }),
+    )
+  )
+    return cleanup();
 
-  listener = (item) => {
+  refs.listener = (item) => {
     if (!draining) sendLog(item);
   };
-  buffer.on("log", listener);
-  heartbeat = setInterval(() => {
-    write(encode({
-      type: "ping",
-      timestamp: new Date().toISOString(),
-      stats: buffer.getStats(),
-    }));
+  buffer.on("log", refs.listener);
+  refs.heartbeat = setInterval(() => {
+    write(
+      encode({
+        type: "ping",
+        timestamp: new Date().toISOString(),
+        stats: buffer.getStats(),
+      }),
+    );
   }, 15000);
-  heartbeat.unref?.();
+  refs.heartbeat.unref?.();
 }

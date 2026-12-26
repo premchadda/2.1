@@ -59,7 +59,7 @@ test("previous compatible vendor split and lazy chart behavior retained", () => 
   );
   assert.equal(
     webManualChunkName("/repo/node_modules/recharts/index.js", "frontend"),
-    "recharts",
+    undefined,
   );
   assert.equal(
     webManualChunkName(

@@ -1696,208 +1696,73 @@ router.get(
 // @route   GET /api/users/attempts
 // @desc    Get user's test attempts (completed only)
 // @access  Private
-router.get(
-  "/attempts",
-  protect,
-  async (req, res) => {
-    // This bounded private query is a mutable ordered history. Do not allow
-    // cached pages on another instance to hide newly committed attempts/quizzes.
-    res.set("Cache-Control", "private, no-store");
-    try {
-      const rawLimit = parseInt(req.query.limit, 10);
-      const rawPage = parseInt(req.query.page, 10);
-      const limit = Math.min(100, Math.max(1, Number.isSafeInteger(rawLimit) && rawLimit !== 0 ? rawLimit : 50));
-      const page = Math.max(1, Number.isSafeInteger(rawPage) ? rawPage : 1);
-      const offset = Math.min(Number.MAX_SAFE_INTEGER, (page - 1) * limit);
-      const userId = Number(req.user.id);
+router.get("/attempts", protect, async (req, res) => {
+  // This bounded private query is a mutable ordered history. Do not allow
+  // cached pages on another instance to hide newly committed attempts/quizzes.
+  res.set("Cache-Control", "private, no-store");
+  try {
+    const rawLimit = parseInt(req.query.limit, 10);
+    const rawPage = parseInt(req.query.page, 10);
+    const limit = Math.min(
+      100,
+      Math.max(
+        1,
+        Number.isSafeInteger(rawLimit) && rawLimit !== 0 ? rawLimit : 50,
+      ),
+    );
+    const page = Math.max(1, Number.isSafeInteger(rawPage) ? rawPage : 1);
+    const offset = Math.min(Number.MAX_SAFE_INTEGER, (page - 1) * limit);
+    const userId = Number(req.user.id);
 
-      // Merge lightweight keys before limiting so older attempts are not
-      // silently lost to the generic helper's 1000-row cap. A stable source/id
-      // tie-break matches the prior stable JS sort for equal timestamps.
-      // Count and page use one statement snapshot, including empty pages.
-      const { rows } = await dbHelpers.pool.query(
-        `WITH history_keys AS MATERIALIZED (
-           SELECT id, 0 AS source, COALESCE(submitted_at, created_at, TIMESTAMP 'epoch') AS activity_at
-           FROM attempts
-           WHERE user_id = $1 AND is_active = true
-             AND (is_completed = true OR LOWER(COALESCE(status, '')) IN ('completed', 'submitted', 'finish', 'finished'))
-           UNION ALL
-           SELECT id, 1 AS source, COALESCE(created_at, TIMESTAMP 'epoch') AS activity_at
-           FROM quizzes WHERE created_by = $1 AND is_active = true
-         ), page_keys AS (
-           SELECT id, source, activity_at FROM history_keys
-           ORDER BY activity_at DESC, source ASC, id ASC
-           LIMIT $2 OFFSET $3
-         )
-         SELECT k.source AS _source, k.id,
-           c.total AS _history_total,
-           a.public_id, a.public_id_uuid, a.user_id, a.test_id, a.series_id,
-           a.test_title, a.status, a.is_completed, a.score, a.total_marks,
-           a.correct, a.wrong, a.unattempted, a.accuracy, a.rank, a.time_spent,
-           a.total_time_spent, a.submitted_at, a.created_at, a.is_reattempt,
-           q.slug, q.title AS quiz_title, cardinality(q.question_ids) AS quiz_question_count,
-           q.created_at AS quiz_created_at
-         FROM (SELECT COUNT(*)::int AS total FROM history_keys) c
-         LEFT JOIN page_keys k ON true
-         LEFT JOIN attempts a ON k.source = 0 AND a.id = k.id AND a.user_id = $1
-         LEFT JOIN quizzes q ON k.source = 1 AND q.id = k.id AND q.created_by = $1
-         ORDER BY k.activity_at DESC, k.source ASC, k.id ASC`,
-        [userId, limit, offset],
-      );
-      const total = Number(rows[0]?._history_total);
-      if (!Number.isSafeInteger(total) || total < 0) {
-        throw new Error("Attempt history unavailable");
-      }
-      const completedAttempts = rows.filter((row) => row._source === 0 && row.id != null)
-        .map((row) => dbHelpers.toCamel(row));
-      const quizzes = rows.filter((row) => row._source === 1 && row.id != null);
+    // Share one read-only transaction across the history query and its
+    // test/series hydration lookups so Postgres only executes BEGIN /
+    // set_config / COMMIT once instead of 5 separate 4-RTT cycles.
+    const { rows, total, completedAttempts, quizzes, tests, series } =
+      await dbHelpers.withTransaction(
+        async (client) => {
+          const { rows } = await client.query(
+            `WITH history_keys AS MATERIALIZED (
+                 SELECT id, 0 AS source, COALESCE(submitted_at, created_at, TIMESTAMP 'epoch') AS activity_at
+                 FROM attempts
+                 WHERE user_id = $1 AND is_active = true
+                   AND (is_completed = true OR LOWER(COALESCE(status, '')) IN ('completed', 'submitted', 'finish', 'finished'))
+                 UNION ALL
+                 SELECT id, 1 AS source, COALESCE(created_at, TIMESTAMP 'epoch') AS activity_at
+                 FROM quizzes WHERE created_by = $1 AND is_active = true
+               ), page_keys AS (
+                 SELECT id, source, activity_at FROM history_keys
+                 ORDER BY activity_at DESC, source ASC, id ASC
+                 LIMIT $2 OFFSET $3
+               )
+               SELECT k.source AS _source, k.id,
+                 c.total AS _history_total,
+                 a.public_id, a.public_id_uuid, a.user_id, a.test_id, a.series_id,
+                 a.test_title, a.status, a.is_completed, a.score, a.total_marks,
+                 a.correct, a.wrong, a.unattempted, a.accuracy, a.rank, a.time_spent,
+                 a.total_time_spent, a.submitted_at, a.created_at, a.is_reattempt,
+                 q.slug, q.title AS quiz_title, cardinality(q.question_ids) AS quiz_question_count,
+                 q.created_at AS quiz_created_at
+               FROM (SELECT COUNT(*)::int AS total FROM history_keys) c
+               LEFT JOIN page_keys k ON true
+               LEFT JOIN attempts a ON k.source = 0 AND a.id = k.id AND a.user_id = $1
+               LEFT JOIN quizzes q ON k.source = 1 AND q.id = k.id AND q.created_by = $1
+               ORDER BY k.activity_at DESC, k.source ASC, k.id ASC`,
+            [userId, limit, offset],
+          );
+          const totalCount = Number(rows[0]?._history_total);
+          if (!Number.isSafeInteger(totalCount) || totalCount < 0) {
+            throw new Error("Attempt history unavailable");
+          }
+          const completed = rows
+            .filter((row) => row._source === 0 && row.id != null)
+            .map((row) => dbHelpers.toCamel(row));
+          const quizRows = rows.filter(
+            (row) => row._source === 1 && row.id != null,
+          );
 
-      // Collect ONLY the specific test and series IDs needed for completed attempts
-      const rawTestIds = completedAttempts.flatMap((a) =>
-        recordIdentifierValues(a, [
-          "testId",
-          "test_id",
-          "testPublicId",
-          "test_public_id",
-          "testUuid",
-          "test_uuid",
-          "testSlug",
-          "test_slug",
-        ]),
-      );
-      const numTestIds = rawTestIds
-        .filter((id) => typeof id === "number" || /^\d+$/.test(id))
-        .map(Number);
-      const strTestIds = rawTestIds.filter(
-        (id) => typeof id === "string" && !/^\d+$/.test(id),
-      );
-
-      const TEST_LIGHT_COLS = [
-        "id",
-        "public_id",
-        "public_id_uuid",
-        "slug",
-        "title",
-        "series_id",
-        "total_marks",
-        "is_live",
-        "category",
-        "tags",
-        "type",
-      ];
-      const [numTests, strTests] = await Promise.all([
-        numTestIds.length
-          ? dbHelpers.find(
-              "tests",
-              { id: { $in: [...new Set(numTestIds)] } },
-              null,
-              null,
-              TEST_LIGHT_COLS,
-            )
-          : Promise.resolve([]),
-        strTestIds.length
-          ? dbHelpers.find(
-              "tests",
-              {
-                public_id: { $in: [...new Set(strTestIds)] },
-              },
-              null,
-              null,
-              TEST_LIGHT_COLS,
-            )
-          : Promise.resolve([]),
-      ]);
-      const tests = [...numTests, ...strTests];
-
-      const rawSeriesIds = [
-        ...completedAttempts.flatMap((a) =>
-          recordIdentifierValues(a, [
-            "seriesId",
-            "series_id",
-            "seriesPublicId",
-            "series_public_id",
-            "seriesSlug",
-            "series_slug",
-          ]),
-        ),
-        ...tests.flatMap((t) =>
-          recordIdentifierValues(t, ["seriesId", "series_id"]),
-        ),
-      ];
-      const numSeriesIds = rawSeriesIds
-        .filter((id) => typeof id === "number" || /^\d+$/.test(id))
-        .map(Number);
-      const strSeriesIds = rawSeriesIds.filter(
-        (id) => typeof id === "string" && !/^\d+$/.test(id),
-      );
-
-      const SERIES_LIGHT_COLS = [
-        "id",
-        "public_id",
-        "public_id_uuid",
-        "slug",
-        "title",
-      ];
-      const [numSeries, strSeries] = await Promise.all([
-        numSeriesIds.length
-          ? dbHelpers.find(
-              "testSeries",
-              {
-                id: { $in: [...new Set(numSeriesIds)] },
-              },
-              null,
-              null,
-              SERIES_LIGHT_COLS,
-            )
-          : Promise.resolve([]),
-        strSeriesIds.length
-          ? dbHelpers.find(
-              "testSeries",
-              {
-                public_id: { $in: [...new Set(strSeriesIds)] },
-              },
-              null,
-              null,
-              SERIES_LIGHT_COLS,
-            )
-          : Promise.resolve([]),
-      ]);
-      const series = [...numSeries, ...strSeries];
-
-      const testMap = {};
-      tests.forEach((test) =>
-        addLookupAliases(testMap, test, [
-          "_id",
-          "id",
-          "publicId",
-          "public_id",
-          "publicIdUuid",
-          "public_id_uuid",
-          "uuid",
-          "slug",
-        ]),
-      );
-
-      const seriesMap = {};
-      series.forEach((entry) =>
-        addLookupAliases(seriesMap, entry, [
-          "_id",
-          "id",
-          "publicId",
-          "public_id",
-          "publicIdUuid",
-          "public_id_uuid",
-          "uuid",
-          "slug",
-        ]),
-      );
-
-      // Format attempts with test and series details
-      const formattedAttempts = completedAttempts.map((attempt) => {
-        const test =
-          findLookupRecord(
-            testMap,
-            recordIdentifierValues(attempt, [
+          // Collect ONLY the specific test and series IDs needed for completed attempts
+          const rawTestIds = completed.flatMap((a) =>
+            recordIdentifierValues(a, [
               "testId",
               "test_id",
               "testPublicId",
@@ -1907,20 +1772,54 @@ router.get(
               "testSlug",
               "test_slug",
             ]),
-          ) || {};
+          );
+          const numTestIds = rawTestIds
+            .filter((id) => typeof id === "number" || /^\d+$/.test(id))
+            .map(Number);
+          const strTestIds = rawTestIds.filter(
+            (id) => typeof id === "string" && !/^\d+$/.test(id),
+          );
 
-        const resolvedSeriesId =
-          attempt.seriesId ||
-          attempt.series_id ||
-          attempt.seriesPublicId ||
-          attempt.series_public_id ||
-          test.seriesId ||
-          test.series_id;
-        const testSeries =
-          findLookupRecord(
-            seriesMap,
-            recordIdentifierValues(test, ["seriesId", "series_id"]).concat(
-              recordIdentifierValues(attempt, [
+          const TEST_LIGHT_COLS = [
+            "id",
+            "public_id",
+            "public_id_uuid",
+            "slug",
+            "title",
+            "series_id",
+            "total_marks",
+            "is_live",
+            "category",
+            "tags",
+            "type",
+          ];
+          const numTests = numTestIds.length
+            ? await dbHelpers.find(
+                "tests",
+                { id: { $in: [...new Set(numTestIds)] } },
+                null,
+                null,
+                TEST_LIGHT_COLS,
+                client,
+              )
+            : [];
+          const strTests = strTestIds.length
+            ? await dbHelpers.find(
+                "tests",
+                {
+                  public_id: { $in: [...new Set(strTestIds)] },
+                },
+                null,
+                null,
+                TEST_LIGHT_COLS,
+                client,
+              )
+            : [];
+          const testRows = [...numTests, ...strTests];
+
+          const rawSeriesIds = [
+            ...completed.flatMap((a) =>
+              recordIdentifierValues(a, [
                 "seriesId",
                 "series_id",
                 "seriesPublicId",
@@ -1929,147 +1828,266 @@ router.get(
                 "series_slug",
               ]),
             ),
-          ) || {};
+            ...testRows.flatMap((t) =>
+              recordIdentifierValues(t, ["seriesId", "series_id"]),
+            ),
+          ];
+          const numSeriesIds = rawSeriesIds
+            .filter((id) => typeof id === "number" || /^\d+$/.test(id))
+            .map(Number);
+          const strSeriesIds = rawSeriesIds.filter(
+            (id) => typeof id === "string" && !/^\d+$/.test(id),
+          );
 
-        const formatted = {
-          id: getPublicResponseId(
-            dbHelpers,
-            "attempts",
-            attempt,
-            attempt._id || attempt.id,
-          ),
-          testId: getPublicResponseId(
-            dbHelpers,
-            "tests",
-            test,
-            attempt.testId || attempt.test_id || test.id || test._id,
-          ),
-          testSlug: test.slug || attempt.testSlug || attempt.test_slug || null,
-          seriesId: getPublicResponseId(
-            dbHelpers,
-            "testSeries",
-            testSeries,
-            resolvedSeriesId,
-          ),
-          seriesSlug:
-            testSeries.slug ||
-            attempt.seriesSlug ||
-            attempt.series_slug ||
-            null,
-          title: attempt.testTitle || test.title || "Unknown Test",
-          seriesTitle: testSeries.title || "Unknown Series",
-          score: attempt.score || 0,
-          totalMarks: attempt.totalMarks || test.totalMarks || 200,
-          correct: attempt.correct || attempt.correctAnswers || 0,
-          wrong: attempt.wrong || attempt.wrongAnswers || 0,
-          skipped: attempt.unattempted || attempt.skippedQuestions || 0,
-          accuracy: attempt.accuracy || 0,
-          rank: attempt.rank || null,
-          totalParticipants: attempt.totalParticipants || 0,
-          timeSpent: attempt.timeSpent || attempt.timeTaken || 0,
-          date: attempt.submittedAt || attempt.createdAt,
-          submittedAt: attempt.submittedAt || attempt.createdAt,
-          isReattempt: !!(attempt.isReattempt || attempt.is_reattempt),
-          is_reattempt: !!(attempt.isReattempt || attempt.is_reattempt),
-          isLive: Boolean(
-            test.isLive ||
-            test.is_live ||
-            attempt.isLive ||
-            attempt.is_live ||
-            attempt.source === "live-tests" ||
-            test.source === "live-tests" ||
-            (Array.isArray(test.tags) &&
-              (test.tags.includes("live-tests") ||
-                test.tags.includes("live") ||
-                test.tags.includes("live-quizzes"))) ||
-            test.category === "live-tests" ||
-            String(test.title || attempt.testTitle || "")
-              .toLowerCase()
-              .includes("live test") ||
-            String(test.title || attempt.testTitle || "")
-              .toLowerCase()
-              .includes("live quiz"),
-          ),
-          is_live: Boolean(
-            test.isLive ||
-            test.is_live ||
-            attempt.isLive ||
-            attempt.is_live ||
-            attempt.source === "live-tests" ||
-            test.source === "live-tests" ||
-            (Array.isArray(test.tags) &&
-              (test.tags.includes("live-tests") ||
-                test.tags.includes("live") ||
-                test.tags.includes("live-quizzes"))) ||
-            test.category === "live-tests" ||
-            String(test.title || attempt.testTitle || "")
-              .toLowerCase()
-              .includes("live test") ||
-            String(test.title || attempt.testTitle || "")
-              .toLowerCase()
-              .includes("live quiz"),
-          ),
-          type:
-            attempt.type ||
-            test.type ||
-            (test.category === "quiz" ||
-            String(test.title || "")
-              .toLowerCase()
-              .includes("quiz")
-              ? "quiz"
-              : test.is_live || test.isLive
-                ? "live"
-                : "mock"),
-        };
-        return formatted;
-      });
+          const SERIES_LIGHT_COLS = [
+            "id",
+            "public_id",
+            "public_id_uuid",
+            "slug",
+            "title",
+          ];
+          const numSeries = numSeriesIds.length
+            ? await dbHelpers.find(
+                "testSeries",
+                {
+                  id: { $in: [...new Set(numSeriesIds)] },
+                },
+                null,
+                null,
+                SERIES_LIGHT_COLS,
+                client,
+              )
+            : [];
+          const strSeries = strSeriesIds.length
+            ? await dbHelpers.find(
+                "testSeries",
+                {
+                  public_id: { $in: [...new Set(strSeriesIds)] },
+                },
+                null,
+                null,
+                SERIES_LIGHT_COLS,
+                client,
+              )
+            : [];
+          const seriesRows = [...numSeries, ...strSeries];
 
-      // Created quizzes remain in history. The former camel/snake mismatch
-      // lost their created date and count; use the selected raw SQL values.
-      const formattedQuizzes = quizzes.map((q) => ({
-        id: q.id,
-        type: "quiz",
-        testId: q.id,
-        testSlug: q.slug,
-        seriesId: null,
-        seriesSlug: null,
-        title: q.quiz_title || "Quiz",
-        seriesTitle: "Practice Quiz",
-        score: null,
-        totalMarks: q.quiz_question_count || 0,
-        correct: null,
-        wrong: null,
-        skipped: null,
-        accuracy: null,
-        rank: null,
-        totalParticipants: null,
-        timeSpent: null,
-        date: q.quiz_created_at,
-        submittedAt: q.quiz_created_at,
-      }));
+          return {
+            rows,
+            total: totalCount,
+            completedAttempts: completed,
+            quizzes: quizRows,
+            tests: testRows,
+            series: seriesRows,
+          };
+        },
+        { lockTimeout: "none" },
+      );
 
-      // Preserve SQL ordering even when the page interleaves sources.
-      const bySource = [formattedAttempts, formattedQuizzes];
-      const positions = [0, 0];
-      const paginatedAttempts = rows
-        .filter((row) => row.id != null && (row._source === 0 || row._source === 1))
-        .map((row) => bySource[row._source][positions[row._source]++]);
+    const testMap = {};
+    tests.forEach((test) =>
+      addLookupAliases(testMap, test, [
+        "_id",
+        "id",
+        "publicId",
+        "public_id",
+        "publicIdUuid",
+        "public_id_uuid",
+        "uuid",
+        "slug",
+      ]),
+    );
 
-      res.json({
-        success: true,
-        data: paginatedAttempts,
-        total,
-        pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
-      });
-    } catch (error) {
-      logger.error("Get attempts error:", error);
-      res.status(500).json({
-        success: false,
-        message: sanitizeErrorMessage(error),
-      });
-    }
-  },
-);
+    const seriesMap = {};
+    series.forEach((entry) =>
+      addLookupAliases(seriesMap, entry, [
+        "_id",
+        "id",
+        "publicId",
+        "public_id",
+        "publicIdUuid",
+        "public_id_uuid",
+        "uuid",
+        "slug",
+      ]),
+    );
+
+    // Format attempts with test and series details
+    const formattedAttempts = completedAttempts.map((attempt) => {
+      const test =
+        findLookupRecord(
+          testMap,
+          recordIdentifierValues(attempt, [
+            "testId",
+            "test_id",
+            "testPublicId",
+            "test_public_id",
+            "testUuid",
+            "test_uuid",
+            "testSlug",
+            "test_slug",
+          ]),
+        ) || {};
+
+      const resolvedSeriesId =
+        attempt.seriesId ||
+        attempt.series_id ||
+        attempt.seriesPublicId ||
+        attempt.series_public_id ||
+        test.seriesId ||
+        test.series_id;
+      const testSeries =
+        findLookupRecord(
+          seriesMap,
+          recordIdentifierValues(test, ["seriesId", "series_id"]).concat(
+            recordIdentifierValues(attempt, [
+              "seriesId",
+              "series_id",
+              "seriesPublicId",
+              "series_public_id",
+              "seriesSlug",
+              "series_slug",
+            ]),
+          ),
+        ) || {};
+
+      const formatted = {
+        id: getPublicResponseId(
+          dbHelpers,
+          "attempts",
+          attempt,
+          attempt._id || attempt.id,
+        ),
+        testId: getPublicResponseId(
+          dbHelpers,
+          "tests",
+          test,
+          attempt.testId || attempt.test_id || test.id || test._id,
+        ),
+        testSlug: test.slug || attempt.testSlug || attempt.test_slug || null,
+        seriesId: getPublicResponseId(
+          dbHelpers,
+          "testSeries",
+          testSeries,
+          resolvedSeriesId,
+        ),
+        seriesSlug:
+          testSeries.slug || attempt.seriesSlug || attempt.series_slug || null,
+        title: attempt.testTitle || test.title || "Unknown Test",
+        seriesTitle: testSeries.title || "Unknown Series",
+        score: attempt.score || 0,
+        totalMarks: attempt.totalMarks || test.totalMarks || 200,
+        correct: attempt.correct || attempt.correctAnswers || 0,
+        wrong: attempt.wrong || attempt.wrongAnswers || 0,
+        skipped: attempt.unattempted || attempt.skippedQuestions || 0,
+        accuracy: attempt.accuracy || 0,
+        rank: attempt.rank || null,
+        totalParticipants: attempt.totalParticipants || 0,
+        timeSpent: attempt.timeSpent || attempt.timeTaken || 0,
+        date: attempt.submittedAt || attempt.createdAt,
+        submittedAt: attempt.submittedAt || attempt.createdAt,
+        isReattempt: !!(attempt.isReattempt || attempt.is_reattempt),
+        is_reattempt: !!(attempt.isReattempt || attempt.is_reattempt),
+        isLive: Boolean(
+          test.isLive ||
+          test.is_live ||
+          attempt.isLive ||
+          attempt.is_live ||
+          attempt.source === "live-tests" ||
+          test.source === "live-tests" ||
+          (Array.isArray(test.tags) &&
+            (test.tags.includes("live-tests") ||
+              test.tags.includes("live") ||
+              test.tags.includes("live-quizzes"))) ||
+          test.category === "live-tests" ||
+          String(test.title || attempt.testTitle || "")
+            .toLowerCase()
+            .includes("live test") ||
+          String(test.title || attempt.testTitle || "")
+            .toLowerCase()
+            .includes("live quiz"),
+        ),
+        is_live: Boolean(
+          test.isLive ||
+          test.is_live ||
+          attempt.isLive ||
+          attempt.is_live ||
+          attempt.source === "live-tests" ||
+          test.source === "live-tests" ||
+          (Array.isArray(test.tags) &&
+            (test.tags.includes("live-tests") ||
+              test.tags.includes("live") ||
+              test.tags.includes("live-quizzes"))) ||
+          test.category === "live-tests" ||
+          String(test.title || attempt.testTitle || "")
+            .toLowerCase()
+            .includes("live test") ||
+          String(test.title || attempt.testTitle || "")
+            .toLowerCase()
+            .includes("live quiz"),
+        ),
+        type:
+          attempt.type ||
+          test.type ||
+          (test.category === "quiz" ||
+          String(test.title || "")
+            .toLowerCase()
+            .includes("quiz")
+            ? "quiz"
+            : test.is_live || test.isLive
+              ? "live"
+              : "mock"),
+      };
+      return formatted;
+    });
+
+    // Created quizzes remain in history. The former camel/snake mismatch
+    // lost their created date and count; use the selected raw SQL values.
+    const formattedQuizzes = quizzes.map((q) => ({
+      id: q.id,
+      type: "quiz",
+      testId: q.id,
+      testSlug: q.slug,
+      seriesId: null,
+      seriesSlug: null,
+      title: q.quiz_title || "Quiz",
+      seriesTitle: "Practice Quiz",
+      score: null,
+      totalMarks: q.quiz_question_count || 0,
+      correct: null,
+      wrong: null,
+      skipped: null,
+      accuracy: null,
+      rank: null,
+      totalParticipants: null,
+      timeSpent: null,
+      date: q.quiz_created_at,
+      submittedAt: q.quiz_created_at,
+    }));
+
+    // Preserve SQL ordering even when the page interleaves sources.
+    const bySource = [formattedAttempts, formattedQuizzes];
+    const positions = [0, 0];
+    const paginatedAttempts = rows
+      .filter(
+        (row) => row.id != null && (row._source === 0 || row._source === 1),
+      )
+      .map((row) => bySource[row._source][positions[row._source]++]);
+
+    res.json({
+      success: true,
+      data: paginatedAttempts,
+      total,
+      pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
+    });
+  } catch (error) {
+    logger.error("Get attempts error:", error);
+    res.status(500).json({
+      success: false,
+      message: sanitizeErrorMessage(error),
+    });
+  }
+});
 
 // @route   GET /api/users/sessions
 // @desc    Get user's active sessions
@@ -2141,7 +2159,10 @@ router.delete("/sessions/:sessionId", protect, async (req, res) => {
       String(req.user.id),
       { expectedUserId: req.user.id },
     );
-    if (!revoked) return res.status(404).json({ success: false, message: "Active session not found" });
+    if (!revoked)
+      return res
+        .status(404)
+        .json({ success: false, message: "Active session not found" });
 
     res.json({ success: true, message: "Session revoked" });
   } catch (error) {

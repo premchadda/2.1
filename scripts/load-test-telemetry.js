@@ -5,6 +5,7 @@ import fs from "fs";
 import { fileURLToPath } from "url";
 import crypto from "crypto";
 import jwt from "jsonwebtoken";
+import { buildPgSslConfig } from "./lib/pg-ssl.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -25,7 +26,7 @@ if (!connectionString) {
 
 const pool = new pg.Pool({
   connectionString,
-  ssl: { rejectUnauthorized: false }
+  ssl: buildPgSslConfig(),
 });
 
 const TARGET_URL = "http://localhost:5001";
@@ -46,13 +47,21 @@ async function runLoadTest() {
 
   try {
     // A. Get or create test user
-    let userRes = await pool.query("SELECT id FROM users WHERE email = $1", ["telemetry-load-tester@trstprep.com"]);
+    let userRes = await pool.query("SELECT id FROM users WHERE email = $1", [
+      "telemetry-load-tester@trstprep.com",
+    ]);
     if (userRes.rows.length > 0) {
       userId = userRes.rows[0].id;
     } else {
       const insertUser = await pool.query(
         "INSERT INTO users (name, email, password, role, is_active) VALUES ($1, $2, $3, $4, $5) RETURNING id",
-        ["Telemetry Load Tester", "telemetry-load-tester@trstprep.com", "$2b$10$dummyhash", "user", true]
+        [
+          "Telemetry Load Tester",
+          "telemetry-load-tester@trstprep.com",
+          "$2b$10$dummyhash",
+          "user",
+          true,
+        ],
       );
       userId = insertUser.rows[0].id;
     }
@@ -64,7 +73,7 @@ async function runLoadTest() {
     } else {
       const insertTest = await pool.query(
         "INSERT INTO tests (title, duration, is_active) VALUES ($1, $2, $3) RETURNING id",
-        ["Load Test Dummy Test", 60, true]
+        ["Load Test Dummy Test", 60, true],
       );
       testId = insertTest.rows[0].id;
     }
@@ -72,12 +81,14 @@ async function runLoadTest() {
     const attemptRes = await pool.query(
       `INSERT INTO attempts (user_id, test_id, is_completed, status, created_at)
        VALUES ($1, $2, $3, $4, NOW()) RETURNING id, public_id`,
-      [userId, testId, false, "IN_PROGRESS"]
+      [userId, testId, false, "IN_PROGRESS"],
     );
     attemptId = attemptRes.rows[0].id;
     publicAttemptId = attemptRes.rows[0].public_id;
 
-    console.log(`Setup complete: User ID ${userId}, Test ID ${testId}, Attempt ID ${attemptId} (${publicAttemptId})`);
+    console.log(
+      `Setup complete: User ID ${userId}, Test ID ${testId}, Attempt ID ${attemptId} (${publicAttemptId})`,
+    );
   } catch (dbErr) {
     console.error("❌ Database setup failed:", dbErr.message);
     await pool.end();
@@ -85,11 +96,9 @@ async function runLoadTest() {
   }
 
   // 2. Generate Auth Token
-  const token = jwt.sign(
-    { id: userId, role: "user" },
-    process.env.JWT_SECRET,
-    { expiresIn: "1h" }
-  );
+  const token = jwt.sign({ id: userId, role: "user" }, process.env.JWT_SECRET, {
+    expiresIn: "1h",
+  });
 
   // 3. Bootstrap CSRF token
   let csrfToken = "";
@@ -97,13 +106,15 @@ async function runLoadTest() {
     const bootstrapRes = await fetch(`${TARGET_URL}/api/tests`, {
       method: "GET",
       headers: {
-        "Authorization": `Bearer ${token}`,
-        "X-Load-Test": "true"
-      }
+        Authorization: `Bearer ${token}`,
+        "X-Load-Test": "true",
+      },
     });
     csrfToken = bootstrapRes.headers.get("x-csrf-token") || "";
     if (!csrfToken) {
-      console.warn("⚠️ CSRF token not returned in header, trying to continue...");
+      console.warn(
+        "⚠️ CSRF token not returned in header, trying to continue...",
+      );
     } else {
       console.log(`Bootstrapped CSRF token: ${csrfToken.slice(0, 10)}...`);
     }
@@ -133,23 +144,26 @@ async function runLoadTest() {
             metadata: { workerId, step: i },
             clientTime: new Date().toISOString(),
             severity: "low",
-            timeLeft: 1800
-          }
-        ]
+            timeLeft: 1800,
+          },
+        ],
       };
 
       const start = Date.now();
       try {
-        const response = await fetch(`${TARGET_URL}/api/attempt/${publicAttemptId}/events`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "Authorization": `Bearer ${token}`,
-            "X-CSRF-Token": localCsrf,
-            "X-Load-Test": "true"
+        const response = await fetch(
+          `${TARGET_URL}/api/attempt/${publicAttemptId}/events`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${token}`,
+              "X-CSRF-Token": localCsrf,
+              "X-Load-Test": "true",
+            },
+            body: JSON.stringify(payload),
           },
-          body: JSON.stringify(payload)
-        });
+        );
 
         const text = await response.text();
         const duration = Date.now() - start;
@@ -162,7 +176,9 @@ async function runLoadTest() {
           if (nextCsrf) localCsrf = nextCsrf;
         } else {
           failures++;
-          console.error(`Worker ${workerId} step ${i} failed [${response.status}]: ${text}`);
+          console.error(
+            `Worker ${workerId} step ${i} failed [${response.status}]: ${text}`,
+          );
         }
       } catch (reqErr) {
         failures++;
@@ -185,7 +201,7 @@ async function runLoadTest() {
   try {
     const countRes = await pool.query(
       "SELECT COUNT(*)::int FROM attempt_events WHERE attempt_id = $1",
-      [attemptId]
+      [attemptId],
     );
     dbEventCount = countRes.rows[0].count;
   } catch (countErr) {
@@ -200,7 +216,7 @@ async function runLoadTest() {
   latencies.sort((a, b) => a - b);
   const sum = latencies.reduce((a, b) => a + b, 0);
   const avg = sum / latencies.length || 0;
-  const p50 = latencies[Math.floor(latencies.length * 0.50)] || 0;
+  const p50 = latencies[Math.floor(latencies.length * 0.5)] || 0;
   const p95 = latencies[Math.floor(latencies.length * 0.95)] || 0;
   const p99 = latencies[Math.floor(latencies.length * 0.99)] || 0;
   const throughput = (successes / (totalDuration / 1000)).toFixed(2);
@@ -212,19 +228,21 @@ async function runLoadTest() {
   console.table({
     "Total Requests Sent": TOTAL_REQUESTS,
     "Successes (HTTP 2xx)": successes,
-    "Failures": failures,
+    Failures: failures,
     "Events Verified in DB": dbEventCount,
     "Total Time (ms)": totalDuration,
     "Throughput (req/sec)": throughput,
     "Average Latency (ms)": avg.toFixed(1),
     "p50 Latency (ms)": p50,
     "p95 Latency (ms)": p95,
-    "p99 Latency (ms)": p99
+    "p99 Latency (ms)": p99,
   });
   console.log("=========================================");
 
   if (dbEventCount === TOTAL_REQUESTS && failures === 0) {
-    console.log("🎉 SUCCESS: Telemetry pipeline withstood 1000 concurrent events without data loss.");
+    console.log(
+      "🎉 SUCCESS: Telemetry pipeline withstood 1000 concurrent events without data loss.",
+    );
     process.exit(0);
   } else {
     console.error("❌ FAILURE: Data loss or request failures detected.");
@@ -235,7 +253,9 @@ async function runLoadTest() {
 async function cleanup(attemptId, userId) {
   try {
     if (attemptId) {
-      await pool.query("DELETE FROM attempt_events WHERE attempt_id = $1", [attemptId]);
+      await pool.query("DELETE FROM attempt_events WHERE attempt_id = $1", [
+        attemptId,
+      ]);
       await pool.query("DELETE FROM attempts WHERE id = $1", [attemptId]);
     }
     console.log("Cleanup complete.");
@@ -244,7 +264,7 @@ async function cleanup(attemptId, userId) {
   }
 }
 
-runLoadTest().catch(err => {
+runLoadTest().catch((err) => {
   console.error("Fatal error in load test runner:", err);
   process.exit(1);
 });

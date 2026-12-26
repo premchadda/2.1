@@ -3,15 +3,45 @@
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!**/*.test.*",
+        "!**/*.spec.*",
+        "!**/__tests__/**",
+        "!src/test/**",
+        "!tests/**",
+        "!**/*.md"
+      ],
       "outputs": ["dist/**", ".next/**"]
     },
     "trstprep-backend#build": {
+      "inputs": ["package.json"],
       "outputs": []
     },
     "trstprep-frontend#build": {
+      "dependsOn": ["^build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!**/*.test.*",
+        "!**/*.spec.*",
+        "!**/__tests__/**",
+        "!src/test/**",
+        "!tests/**",
+        "!**/*.md"
+      ],
       "outputs": ["dist/**"]
     },
     "trstprep-admin#build": {
+      "dependsOn": ["^build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!**/*.test.*",
+        "!**/*.spec.*",
+        "!**/__tests__/**",
+        "!src/test/**",
+        "!tests/**",
+        "!**/*.md"
+      ],
       "outputs": ["dist/**"]
     },
     "test": {

@@ -1,9 +1,9 @@
 export {
-  ErrorBoundary as default,
+  default,
   SimpleErrorBoundary,
-} from "@trstprep/shared-config";
+} from "@trstprep/shared-config/ErrorBoundary";
 
-import { ErrorBoundary } from "@trstprep/shared-config";
+import ErrorBoundary from "@trstprep/shared-config/ErrorBoundary";
 
 /**
  * Page-level error boundary

@@ -441,7 +441,12 @@ function formatExplanationTables(htmlString) {
 
               const title = doc.createElement("div");
               title.className = `text-xs font-bold uppercase tracking-wider ${textColor} mb-2 flex items-center gap-1.5`;
-              title.innerHTML = `<span>${icon}</span><span>${headerText}</span>`;
+              const iconSpan = doc.createElement("span");
+              iconSpan.textContent = icon;
+              const textSpan = doc.createElement("span");
+              textSpan.textContent = headerText;
+              title.appendChild(iconSpan);
+              title.appendChild(textSpan);
 
               const body = doc.createElement("div");
               body.className =

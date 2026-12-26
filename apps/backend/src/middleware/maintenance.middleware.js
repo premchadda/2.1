@@ -96,10 +96,7 @@ export const maintenanceMiddleware = async (req, res, next) => {
       estimatedDowntime: maintenance.estimatedDowntime || "30 minutes",
     });
   } catch (settingsErr) {
-    logger.error(
-      "[Maintenance] settings lookup failed:",
-      settingsErr?.message || settingsErr,
-    );
+    logger.error({ err: settingsErr }, "[Maintenance] settings lookup failed");
     return res.status(503).json({
       success: false,
       code: "MAINTENANCE_MODE",

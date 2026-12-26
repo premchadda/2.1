@@ -281,7 +281,7 @@ const syncTestSections = async (
   if (foreignIds.length > 0) {
     const colsRes = await client.query(
       `SELECT column_name FROM information_schema.columns
-       WHERE table_name = 'test_sections'
+       WHERE table_schema = 'public' AND table_name = 'test_sections'
        AND column_name NOT IN ('id','_id','created_at','updated_at')
        ORDER BY ordinal_position`,
     );

@@ -1,10 +1,36 @@
 import express from "express";
-import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
+import {
+  dbHelpers,
+  pool,
+} from "../../infrastructure/database/postgres-helpers.js";
 import { protect, admin } from "../../middleware/auth.middleware.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import { sanitizeUser } from "../../shared/utils/user-utils.js";
 
 const router = express.Router();
+
+const buildDateSeries = (days, now, rowMap, valueKey) => {
+  const series = [];
+  for (let i = days - 1; i >= 0; i--) {
+    const d = new Date(now.getTime() - i * 24 * 60 * 60 * 1000);
+    d.setUTCHours(0, 0, 0, 0);
+    const key = d.toISOString().split("T")[0];
+    series.push({ date: key, [valueKey]: rowMap.get(key) ?? 0 });
+  }
+  return series;
+};
+
+const toDayMap = (rows, col = "cnt") => {
+  const map = new Map();
+  for (const r of rows) {
+    const key =
+      r.day instanceof Date
+        ? r.day.toISOString().split("T")[0]
+        : String(r.day || "").slice(0, 10);
+    map.set(key, Number(r[col]) || 0);
+  }
+  return map;
+};
 
 // ===== ANALYTICS MODULE =====
 // All analytics routes are admin-only for security
@@ -16,181 +42,163 @@ router.get("/dashboard", protect, admin, async (req, res) => {
   try {
     const { period = "30d" } = req.query;
     const now = new Date();
-    let days = 30;
-
-    switch (period) {
-      case "7d":
-        days = 7;
-        break;
-      case "30d":
-        days = 30;
-        break;
-      case "90d":
-        days = 90;
-        break;
-      case "1y":
-        days = 365;
-        break;
-      default:
-        days = 30;
-    }
-
+    const days =
+      period === "7d" ? 7 : period === "90d" ? 90 : period === "1y" ? 365 : 30;
     const startDate = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+    const startIso = startDate.toISOString();
 
-    // Concurrent fetches for all analytics data
     const [
-      allUsers,
-      allAttempts,
-      allTests,
-      allSeries,
-      allSubscriptions,
-      allStudyMaterials,
+      usersAgg,
+      testsCountRes,
+      seriesCountRes,
+      attemptsAgg,
+      topTestsRes,
+      subsAgg,
+      materialsByTypeRes,
+      dailyUsersRes,
+      dailyAttemptsRes,
     ] = await Promise.all([
-      dbHelpers.find("users"),
-      dbHelpers.find("attempts"),
-      dbHelpers.find("tests", { isActive: true }),
-      dbHelpers.find("testSeries", { isActive: true }),
-      dbHelpers.find("subscriptions"),
-      dbHelpers.find("studyMaterials", { isActive: true }),
+      pool.query(
+        `SELECT
+           COUNT(*)::int AS all_users,
+           COUNT(*) FILTER (WHERE is_active IS NOT FALSE)::int AS active_total,
+           COUNT(*) FILTER (WHERE created_at >= $1)::int AS new_in_period,
+           COUNT(*) FILTER (WHERE COALESCE(updated_at, created_at) >= $1)::int AS active_in_period
+         FROM users
+        WHERE COALESCE(is_deleted, false) = false`,
+        [startIso],
+      ),
+      pool.query(
+        `SELECT COUNT(*)::int AS cnt FROM tests WHERE is_active = true AND COALESCE(is_deleted, false) = false`,
+      ),
+      pool.query(
+        `SELECT COUNT(*)::int AS cnt FROM test_series WHERE is_active = true AND COALESCE(is_deleted, false) = false`,
+      ),
+      pool.query(
+        `SELECT
+           COUNT(*)::int AS attempts_in_period,
+           COUNT(*) FILTER (WHERE is_completed IS TRUE)::int AS completions_in_period,
+           COALESCE(AVG(score::float) FILTER (WHERE is_completed IS TRUE), 0)::float AS avg_score,
+           COALESCE(AVG(time_spent::float) FILTER (WHERE is_completed IS TRUE), 0)::float AS avg_time_sec
+         FROM attempts
+        WHERE COALESCE(created_at, started_at) >= $1
+          AND COALESCE(is_deleted, false) = false`,
+        [startIso],
+      ),
+      pool.query(
+        `SELECT
+           a.test_id,
+           COALESCE(t.title, 'Unknown Test') AS test_name,
+           COUNT(*)::int AS total_attempts,
+           COUNT(*) FILTER (WHERE a.is_completed IS TRUE)::int AS completed_attempts
+         FROM attempts a
+         LEFT JOIN tests t ON t.id = a.test_id
+        WHERE COALESCE(a.created_at, a.started_at) >= $1
+          AND a.test_id IS NOT NULL
+          AND COALESCE(a.is_deleted, false) = false
+        GROUP BY a.test_id, t.title
+        ORDER BY total_attempts DESC
+        LIMIT 10`,
+        [startIso],
+      ),
+      pool.query(
+        `SELECT
+           COUNT(*) FILTER (WHERE status = 'active')::int AS active_subscriptions,
+           COALESCE(SUM(amount_paid::float) FILTER (WHERE created_at >= $1 AND amount_paid IS NOT NULL), 0)::float AS revenue_in_period,
+           COALESCE(SUM(amount_paid::float) FILTER (WHERE amount_paid IS NOT NULL), 0)::float AS total_revenue
+         FROM subscriptions
+        WHERE COALESCE(is_deleted, false) = false`,
+        [startIso],
+      ),
+      pool.query(
+        `SELECT COALESCE(type, 'other') AS type, COUNT(*)::int AS cnt
+           FROM study_materials
+          WHERE is_active = true AND COALESCE(is_deleted, false) = false
+          GROUP BY 1`,
+      ),
+      pool.query(
+        `SELECT DATE_TRUNC('day', created_at AT TIME ZONE 'UTC') AS day, COUNT(*)::int AS cnt
+           FROM users
+          WHERE created_at >= $1 AND COALESCE(is_deleted, false) = false
+          GROUP BY 1`,
+        [startIso],
+      ),
+      pool.query(
+        `SELECT DATE_TRUNC('day', COALESCE(created_at, started_at) AT TIME ZONE 'UTC') AS day, COUNT(*)::int AS cnt
+           FROM attempts
+          WHERE COALESCE(created_at, started_at) >= $1 AND COALESCE(is_deleted, false) = false
+          GROUP BY 1`,
+        [startIso],
+      ),
     ]);
 
-    // User growth
-    const newUserGrowth = allUsers.filter(
-      (u) => new Date(u.createdAt) >= startDate,
-    );
-    const activeUsers = allUsers.filter((u) => {
-      const lastActive = new Date(u.updatedAt || u.createdAt);
-      return lastActive >= startDate;
-    });
+    const u = usersAgg.rows[0] || {};
+    const a = attemptsAgg.rows[0] || {};
+    const s = subsAgg.rows[0] || {};
+    const allUsersCount = Number(u.all_users) || 0;
+    const newInPeriod = Number(u.new_in_period) || 0;
+    const topTests = topTestsRes.rows.map((r) => ({
+      testId: r.test_id,
+      testName: r.test_name,
+      totalAttempts: Number(r.total_attempts) || 0,
+      completionRate:
+        r.total_attempts > 0
+          ? ((r.completed_attempts / r.total_attempts) * 100).toFixed(1)
+          : 0,
+    }));
 
-    // Test performance
-    const testAttempts = allAttempts.filter(
-      (a) => new Date(a.createdAt || a.startedAt) >= startDate,
-    );
-    const completedTests = testAttempts.filter((a) => a.isCompleted);
-    const avgScore =
-      completedTests.length > 0
-        ? (
-            completedTests.reduce(
-              (sum, a) => sum + (parseFloat(a.score) || 0),
-              0,
-            ) / completedTests.length
-          ).toFixed(2)
-        : 0;
-
-    const avgCompletionTime =
-      completedTests.length > 0
-        ? (
-            completedTests.reduce(
-              (sum, a) => sum + (parseFloat(a.timeSpent) || 0),
-              0,
-            ) /
-            completedTests.length /
-            60
-          ).toFixed(1)
-        : 0;
-
-    // Revenue
-    const activeSubscriptions = allSubscriptions.filter(
-      (s) => s.status === "active",
-    );
-    const revenueThisPeriod = allSubscriptions
-      .filter((s) => new Date(s.createdAt) >= startDate && s.amountPaid)
-      .reduce((sum, s) => sum + (parseFloat(s.amountPaid) || 0), 0);
-
-    // Top performing tests by completion rate
-    const testAttemptCounts = {};
-    testAttempts.forEach((a) => {
-      if (!testAttemptCounts[a.testId]) {
-        testAttemptCounts[a.testId] = { total: 0, completed: 0 };
-      }
-      testAttemptCounts[a.testId].total++;
-      if (a.isCompleted) testAttemptCounts[a.testId].completed++;
-    });
-
-    const topTests = Object.entries(testAttemptCounts)
-      .map(([testId, counts]) => {
-        const test = allTests.find(
-          (t) => String(t.id || t._id) === String(testId),
-        );
-        return {
-          testId,
-          testName: test?.title || "Unknown Test",
-          totalAttempts: counts.total,
-          completionRate:
-            counts.total > 0
-              ? ((counts.completed / counts.total) * 100).toFixed(1)
-              : 0,
-        };
-      })
-      .filter((t) => t.totalAttempts > 0)
-      .sort((a, b) => b.totalAttempts - a.totalAttempts)
-      .slice(0, 10);
-
-    // Daily activity data for charts
+    const userDayMap = toDayMap(dailyUsersRes.rows);
+    const attemptDayMap = toDayMap(dailyAttemptsRes.rows);
     const dailyActivity = [];
     for (let i = days - 1; i >= 0; i--) {
-      const dateStart = new Date(now.getTime() - i * 24 * 60 * 60 * 1000);
-      dateStart.setHours(0, 0, 0, 0);
-      const dateEnd = new Date(dateStart.getTime() + 24 * 60 * 60 * 1000);
-
-      const dayNewUsers = allUsers.filter((u) => {
-        const created = new Date(u.createdAt);
-        return created >= dateStart && created < dateEnd;
-      }).length;
-
-      const dayAttempts = testAttempts.filter((a) => {
-        const started = new Date(a.createdAt || a.startedAt);
-        return started >= dateStart && started < dateEnd;
-      }).length;
-
+      const d = new Date(now.getTime() - i * 24 * 60 * 60 * 1000);
+      d.setUTCHours(0, 0, 0, 0);
+      const key = d.toISOString().split("T")[0];
       dailyActivity.push({
-        date: dateStart.toISOString().split("T")[0],
-        newUsers: dayNewUsers,
-        attempts: dayAttempts,
+        date: key,
+        newUsers: userDayMap.get(key) ?? 0,
+        attempts: attemptDayMap.get(key) ?? 0,
       });
     }
 
-    // Study material stats
-    const studyMaterialsByType = {};
-    allStudyMaterials.forEach((m) => {
-      const type = m.type || "other";
-      studyMaterialsByType[type] = (studyMaterialsByType[type] || 0) + 1;
-    });
+    const studyMaterialsByType = Object.fromEntries(
+      materialsByTypeRes.rows.map((r) => [r.type, Number(r.cnt) || 0]),
+    );
+    const totalStudyMaterials = Object.values(studyMaterialsByType).reduce(
+      (sum, c) => sum + c,
+      0,
+    );
 
     res.json({
       success: true,
       data: {
         users: {
-          total: allUsers.filter((u) => u.isActive !== false).length,
-          newInPeriod: newUserGrowth.length,
-          activeInPeriod: activeUsers.length,
+          total: Number(u.active_total) || 0,
+          newInPeriod,
+          activeInPeriod: Number(u.active_in_period) || 0,
           growthRate:
             days > 0
-              ? ((newUserGrowth.length / (allUsers.length || 1)) * 100).toFixed(
-                  1,
-                )
+              ? ((newInPeriod / (allUsersCount || 1)) * 100).toFixed(1)
               : 0,
         },
         tests: {
-          totalTests: allTests.length,
-          totalSeries: allSeries.length,
-          attemptsInPeriod: testAttempts.length,
-          completionsInPeriod: completedTests.length,
-          avgScore: parseFloat(avgScore),
-          avgCompletionTime: parseFloat(avgCompletionTime),
+          totalTests: Number(testsCountRes.rows[0]?.cnt) || 0,
+          totalSeries: Number(seriesCountRes.rows[0]?.cnt) || 0,
+          attemptsInPeriod: Number(a.attempts_in_period) || 0,
+          completionsInPeriod: Number(a.completions_in_period) || 0,
+          avgScore: Number(Number(a.avg_score || 0).toFixed(2)),
+          avgCompletionTime: Number(
+            (Number(a.avg_time_sec || 0) / 60).toFixed(1),
+          ),
           topTests,
         },
         revenue: {
-          activeSubscriptions: activeSubscriptions.length,
-          revenueInPeriod: revenueThisPeriod,
-          totalRevenue: allSubscriptions.reduce(
-            (sum, s) => sum + (parseFloat(s.amountPaid) || 0),
-            0,
-          ),
+          activeSubscriptions: Number(s.active_subscriptions) || 0,
+          revenueInPeriod: Number(s.revenue_in_period) || 0,
+          totalRevenue: Number(s.total_revenue) || 0,
         },
         content: {
-          totalStudyMaterials: allStudyMaterials.length,
+          totalStudyMaterials,
           byType: studyMaterialsByType,
         },
         dailyActivity,
@@ -213,55 +221,55 @@ router.get("/users", protect, admin, async (req, res) => {
     const { period = "30d" } = req.query;
     const now = new Date();
     const days = period === "7d" ? 7 : period === "90d" ? 90 : 30;
-    const startDate = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+    const startIso = new Date(
+      now.getTime() - days * 24 * 60 * 60 * 1000,
+    ).toISOString();
 
-    const allUsers = await dbHelpers.find("users");
+    const [totalsRes, byRoleRes, trendRes] = await Promise.all([
+      pool.query(
+        `SELECT
+           COUNT(*)::int AS total_users,
+           COUNT(*) FILTER (WHERE is_active IS NOT FALSE)::int AS active_users,
+           COUNT(*) FILTER (WHERE is_active IS FALSE)::int AS inactive_users,
+           COUNT(*) FILTER (WHERE is_pro_user IS TRUE)::int AS pro_users,
+           COUNT(*) FILTER (WHERE COALESCE(updated_at, created_at) >= $1)::int AS recent_active_users
+         FROM users
+        WHERE COALESCE(is_deleted, false) = false`,
+        [startIso],
+      ),
+      pool.query(
+        `SELECT COALESCE(role, 'user') AS role, COUNT(*)::int AS cnt
+           FROM users
+          WHERE COALESCE(is_deleted, false) = false
+          GROUP BY 1`,
+      ),
+      pool.query(
+        `SELECT DATE_TRUNC('day', created_at AT TIME ZONE 'UTC') AS day, COUNT(*)::int AS cnt
+           FROM users
+          WHERE created_at >= $1 AND COALESCE(is_deleted, false) = false
+          GROUP BY 1`,
+        [startIso],
+      ),
+    ]);
 
-    // User registration trend
-    const registrationData = [];
-    for (let i = days - 1; i >= 0; i--) {
-      const dateStart = new Date(now.getTime() - i * 24 * 60 * 60 * 1000);
-      dateStart.setHours(0, 0, 0, 0);
-      const dateEnd = new Date(dateStart.getTime() + 24 * 60 * 60 * 1000);
-
-      const dayRegistrations = allUsers.filter((u) => {
-        const created = new Date(u.createdAt);
-        return created >= dateStart && created < dateEnd;
-      }).length;
-
-      registrationData.push({
-        date: dateStart.toISOString().split("T")[0],
-        count: dayRegistrations,
-      });
-    }
-
-    // User demographics/stats
-    const usersByRole = {};
-    const usersByStatus = { active: 0, inactive: 0, pro: 0 };
-
-    allUsers.forEach((u) => {
-      usersByRole[u.role || "user"] = (usersByRole[u.role || "user"] || 0) + 1;
-      if (u.isActive !== false) usersByStatus.active++;
-      else usersByStatus.inactive++;
-      if (u.isProUser) usersByStatus.pro++;
-    });
-
-    // Active users over time (users with activity in last 30 days)
-    const recentlyActiveUsers = allUsers.filter((u) => {
-      const lastActivity = new Date(u.updatedAt || u.createdAt);
-      return lastActivity >= startDate;
-    });
-
+    const t = totalsRes.rows[0] || {};
     res.json({
       success: true,
       data: {
-        totalUsers: allUsers.length,
-        activeUsers: usersByStatus.active,
-        inactiveUsers: usersByStatus.inactive,
-        proUsers: usersByStatus.pro,
-        byRole: usersByRole,
-        recentActiveUsers: recentlyActiveUsers.length,
-        registrationTrend: registrationData,
+        totalUsers: Number(t.total_users) || 0,
+        activeUsers: Number(t.active_users) || 0,
+        inactiveUsers: Number(t.inactive_users) || 0,
+        proUsers: Number(t.pro_users) || 0,
+        byRole: Object.fromEntries(
+          byRoleRes.rows.map((r) => [r.role, Number(r.cnt) || 0]),
+        ),
+        recentActiveUsers: Number(t.recent_active_users) || 0,
+        registrationTrend: buildDateSeries(
+          days,
+          now,
+          toDayMap(trendRes.rows),
+          "count",
+        ),
         period,
       },
     });
@@ -277,60 +285,60 @@ router.get("/users", protect, admin, async (req, res) => {
 // @access  Private/Admin
 router.get("/tests", protect, admin, async (req, res) => {
   try {
-    const allTests = await dbHelpers.find("tests", { isActive: true });
-    const allAttempts = await dbHelpers.find("attempts");
-    const allSeries = await dbHelpers.find("testSeries", { isActive: true });
+    const [totalsRes, seriesStatsRes, difficultyRes] = await Promise.all([
+      pool.query(
+        `SELECT
+           (SELECT COUNT(*)::int FROM tests WHERE is_active = true AND COALESCE(is_deleted, false) = false) AS total_tests,
+           (SELECT COUNT(*)::int FROM test_series WHERE is_active = true AND COALESCE(is_deleted, false) = false) AS total_series,
+           (SELECT COUNT(*)::int FROM questions WHERE is_active = true AND COALESCE(is_deleted, false) = false) AS total_questions`,
+      ),
+      pool.query(
+        `SELECT
+           ts.id AS series_id,
+           COALESCE(ts.name, ts.title) AS series_name,
+           COUNT(DISTINCT t.id)::int AS total_tests,
+           COUNT(a.id)::int AS total_attempts,
+           COUNT(a.id) FILTER (WHERE a.is_completed IS NOT TRUE)::int AS active_attempts,
+           COUNT(a.id) FILTER (WHERE a.is_completed IS TRUE)::int AS completed_attempts,
+           COALESCE(AVG(a.score::float) FILTER (WHERE a.is_completed IS TRUE), 0)::float AS avg_score
+         FROM test_series ts
+         LEFT JOIN tests t ON t.series_id = ts.id AND t.is_active = true AND COALESCE(t.is_deleted, false) = false
+         LEFT JOIN attempts a ON a.test_id = t.id AND COALESCE(a.is_deleted, false) = false
+        WHERE ts.is_active = true AND COALESCE(ts.is_deleted, false) = false
+        GROUP BY ts.id, ts.name, ts.title
+        ORDER BY ts.id ASC`,
+      ),
+      pool.query(
+        `SELECT COALESCE(difficulty, 'medium') AS difficulty, COUNT(*)::int AS cnt
+           FROM questions
+          WHERE is_active = true AND COALESCE(is_deleted, false) = false
+          GROUP BY 1`,
+      ),
+    ]);
 
-    // Test performance by series
-    const seriesStats = {};
-    allSeries.forEach((series) => {
-      const seriesTests = allTests.filter(
-        (t) =>
-          String(t.seriesId || t.series_id) === String(series.id || series._id),
-      );
-      const seriesAttempts = allAttempts.filter((a) =>
-        seriesTests.some((t) => String(t.id || t._id) === String(a.testId)),
-      );
-
-      seriesStats[series.id || series._id] = {
-        seriesId: series.id || series._id,
-        seriesName: series.name || series.title,
-        totalTests: seriesTests.length,
-        totalAttempts: seriesAttempts.length,
-        activeAttempts: seriesAttempts.filter((a) => !a.isCompleted).length,
-        completedAttempts: seriesAttempts.filter((a) => a.isCompleted).length,
-        avgScore:
-          seriesAttempts.filter((a) => a.isCompleted).length > 0
-            ? (
-                seriesAttempts
-                  .filter((a) => a.isCompleted)
-                  .reduce((sum, a) => sum + (parseFloat(a.score) || 0), 0) /
-                seriesAttempts.filter((a) => a.isCompleted).length
-              ).toFixed(2)
-            : 0,
-      };
-    });
-
-    // Question difficulty analysis (if questions available)
-    const allQuestions = await dbHelpers.find("questions", { isActive: true });
-    const questionsByDifficulty = {};
-    allQuestions.forEach((q) => {
-      const difficulty = q.difficulty || "medium";
-      questionsByDifficulty[difficulty] =
-        (questionsByDifficulty[difficulty] || 0) + 1;
-    });
+    const t = totalsRes.rows[0] || {};
+    const seriesStats = seriesStatsRes.rows.map((r) => ({
+      seriesId: r.series_id,
+      seriesName: r.series_name,
+      totalTests: Number(r.total_tests) || 0,
+      totalAttempts: Number(r.total_attempts) || 0,
+      activeAttempts: Number(r.active_attempts) || 0,
+      completedAttempts: Number(r.completed_attempts) || 0,
+      avgScore:
+        r.completed_attempts > 0 ? Number(r.avg_score || 0).toFixed(2) : 0,
+    }));
 
     res.json({
       success: true,
       data: {
-        totalTests: allTests.length,
-        totalSeries: allSeries.length,
-        totalQuestions: allQuestions.length,
-        questionsByDifficulty,
-        seriesStats: Object.values(seriesStats),
-        testsWithAttempts: Object.values(seriesStats).filter(
-          (s) => s.totalAttempts > 0,
+        totalTests: Number(t.total_tests) || 0,
+        totalSeries: Number(t.total_series) || 0,
+        totalQuestions: Number(t.total_questions) || 0,
+        questionsByDifficulty: Object.fromEntries(
+          difficultyRes.rows.map((r) => [r.difficulty, Number(r.cnt) || 0]),
         ),
+        seriesStats,
+        testsWithAttempts: seriesStats.filter((s) => s.totalAttempts > 0),
       },
     });
   } catch (error) {
@@ -349,69 +357,62 @@ router.get("/revenue", protect, admin, async (req, res) => {
     const now = new Date();
     const days =
       period === "7d" ? 7 : period === "30d" ? 30 : period === "1y" ? 365 : 90;
+    const startIso = new Date(
+      now.getTime() - days * 24 * 60 * 60 * 1000,
+    ).toISOString();
 
-    const allSubscriptions = await dbHelpers.find("subscriptions");
-    const allUsers = await dbHelpers.find("users");
+    const [subsRes, usersRes, byPlanRes, trendRes] = await Promise.all([
+      pool.query(
+        `SELECT
+           COUNT(*) FILTER (WHERE status = 'active' AND expiry_date > NOW())::int AS active_subscriptions,
+           COALESCE(SUM(amount_paid::float) FILTER (WHERE amount_paid IS NOT NULL), 0)::float AS total_revenue
+         FROM subscriptions
+        WHERE COALESCE(is_deleted, false) = false`,
+      ),
+      pool.query(
+        `SELECT
+           COUNT(*) FILTER (WHERE is_active IS NOT FALSE)::int AS active_users,
+           COUNT(*) FILTER (WHERE is_pro_user IS TRUE AND is_active IS NOT FALSE)::int AS pro_users
+         FROM users
+        WHERE COALESCE(is_deleted, false) = false`,
+      ),
+      pool.query(
+        `SELECT COALESCE(plan_type, 'unknown') AS plan,
+                COALESCE(SUM(amount_paid::float), 0)::float AS revenue
+           FROM subscriptions
+          WHERE amount_paid IS NOT NULL AND COALESCE(is_deleted, false) = false
+          GROUP BY 1`,
+      ),
+      pool.query(
+        `SELECT DATE_TRUNC('day', created_at AT TIME ZONE 'UTC') AS day,
+                COALESCE(SUM(amount_paid::float), 0)::float AS revenue
+           FROM subscriptions
+          WHERE created_at >= $1 AND amount_paid IS NOT NULL AND COALESCE(is_deleted, false) = false
+          GROUP BY 1`,
+        [startIso],
+      ),
+    ]);
 
-    const activeSubscriptions = allSubscriptions.filter(
-      (s) =>
-        s.status === "active" && new Date(s.expiryDate || s.expiry_date) > now,
-    );
-
-    const proUsers = allUsers.filter(
-      (u) => u.isProUser && u.isActive !== false,
-    );
-
-    // Revenue trend
-    const revenueData = [];
-    for (let i = days - 1; i >= 0; i--) {
-      const dateStart = new Date(now.getTime() - i * 24 * 60 * 60 * 1000);
-      dateStart.setHours(0, 0, 0, 0);
-      const dateEnd = new Date(dateStart.getTime() + 24 * 60 * 60 * 1000);
-
-      const dayRevenue = allSubscriptions
-        .filter((s) => {
-          const created = new Date(s.createdAt);
-          return created >= dateStart && created < dateEnd && s.amountPaid;
-        })
-        .reduce((sum, s) => sum + (parseFloat(s.amountPaid) || 0), 0);
-
-      revenueData.push({
-        date: dateStart.toISOString().split("T")[0],
-        revenue: dayRevenue,
-      });
-    }
-
-    // Revenue sources
-    const revenueByPlan = {};
-    allSubscriptions
-      .filter((s) => s.amountPaid)
-      .forEach((s) => {
-        const plan = s.planType || s.plan_type || "unknown";
-        revenueByPlan[plan] =
-          (revenueByPlan[plan] || 0) + (parseFloat(s.amountPaid) || 0);
-      });
-
-    const totalRevenue = allSubscriptions
-      .filter((s) => s.amountPaid)
-      .reduce((sum, s) => sum + (parseFloat(s.amountPaid) || 0), 0);
+    const activeUsers = Number(usersRes.rows[0]?.active_users) || 0;
+    const proUsers = Number(usersRes.rows[0]?.pro_users) || 0;
 
     res.json({
       success: true,
       data: {
-        totalRevenue,
-        activeSubscriptions: activeSubscriptions.length,
-        totalProUsers: proUsers.length,
+        totalRevenue: Number(subsRes.rows[0]?.total_revenue) || 0,
+        activeSubscriptions: Number(subsRes.rows[0]?.active_subscriptions) || 0,
+        totalProUsers: proUsers,
         conversionRate:
-          allUsers.filter((u) => u.isActive !== false).length > 0
-            ? (
-                (proUsers.length /
-                  allUsers.filter((u) => u.isActive !== false).length) *
-                100
-              ).toFixed(2)
-            : 0,
-        revenueByPlan,
-        revenueTrend: revenueData,
+          activeUsers > 0 ? ((proUsers / activeUsers) * 100).toFixed(2) : 0,
+        revenueByPlan: Object.fromEntries(
+          byPlanRes.rows.map((r) => [r.plan, Number(r.revenue) || 0]),
+        ),
+        revenueTrend: buildDateSeries(
+          days,
+          now,
+          toDayMap(trendRes.rows, "revenue"),
+          "revenue",
+        ),
         period,
       },
     });
@@ -431,50 +432,70 @@ router.get("/content", protect, admin, async (req, res) => {
       100,
       Math.max(1, Number.parseInt(req.query.limit, 10) || 100),
     );
-    const [allStudyMaterials, allVideos, allPdfs, allQuestions, allBlogs] =
-      await Promise.all([
-        dbHelpers.find("studyMaterials", { isActive: true }),
-        dbHelpers.find("subjectVideos", { isActive: true }),
-        dbHelpers.find("subjectPdfs", { isActive: true }),
-        dbHelpers.find("questions", { isActive: true }),
-        dbHelpers.find("blogs", { isActive: true }),
-      ]);
+    const [countsRes, materialsRes, videosRes, pdfsRes] = await Promise.all([
+      pool.query(
+        `SELECT
+           (SELECT COUNT(*)::int FROM study_materials WHERE is_active = true AND COALESCE(is_deleted, false) = false) AS study_materials,
+           (SELECT COUNT(*)::int FROM subject_videos WHERE is_active = true AND COALESCE(is_deleted, false) = false) AS subject_videos,
+           (SELECT COUNT(*)::int FROM subject_pdfs WHERE is_active = true AND COALESCE(is_deleted, false) = false) AS subject_pdfs,
+           (SELECT COUNT(*)::int FROM questions WHERE is_active = true AND COALESCE(is_deleted, false) = false) AS questions,
+           (SELECT COUNT(*)::int FROM blogs WHERE is_active = true AND COALESCE(is_deleted, false) = false) AS blogs`,
+      ),
+      pool.query(
+        `SELECT id, COALESCE(title, name) AS title, created_at
+           FROM study_materials WHERE is_active = true AND COALESCE(is_deleted, false) = false
+          ORDER BY created_at DESC NULLS LAST, id DESC LIMIT $1`,
+        [limit],
+      ),
+      pool.query(
+        `SELECT id, title, study_material_id, created_at
+           FROM subject_videos WHERE is_active = true AND COALESCE(is_deleted, false) = false
+          ORDER BY created_at DESC NULLS LAST, id DESC LIMIT $1`,
+        [limit],
+      ),
+      pool.query(
+        `SELECT id, title, study_material_id, created_at
+           FROM subject_pdfs WHERE is_active = true AND COALESCE(is_deleted, false) = false
+          ORDER BY created_at DESC NULLS LAST, id DESC LIMIT $1`,
+        [limit],
+      ),
+    ]);
 
-    // Content by material type
+    const c = countsRes.rows[0] || {};
     const contentByType = {
-      studyMaterials: allStudyMaterials.length,
-      subjectVideos: allVideos.length,
-      subjectPdfs: allPdfs.length,
-      questions: allQuestions.length,
-      blogs: allBlogs.length,
+      studyMaterials: Number(c.study_materials) || 0,
+      subjectVideos: Number(c.subject_videos) || 0,
+      subjectPdfs: Number(c.subject_pdfs) || 0,
+      questions: Number(c.questions) || 0,
+      blogs: Number(c.blogs) || 0,
     };
 
     res.json({
       success: true,
       data: {
         totalContent:
-          allStudyMaterials.length +
-          allVideos.length +
-          allPdfs.length +
-          allQuestions.length +
-          allBlogs.length,
+          contentByType.studyMaterials +
+          contentByType.subjectVideos +
+          contentByType.subjectPdfs +
+          contentByType.questions +
+          contentByType.blogs,
         byType: contentByType,
-        materials: allStudyMaterials.slice(0, limit).map((m) => ({
-          id: m.id || m._id,
-          title: m.title || m.name,
-          createdAt: m.createdAt,
+        materials: materialsRes.rows.map((m) => ({
+          id: m.id,
+          title: m.title,
+          createdAt: m.created_at,
         })),
-        videos: allVideos.slice(0, limit).map((v) => ({
-          id: v.id || v._id,
+        videos: videosRes.rows.map((v) => ({
+          id: v.id,
           title: v.title,
-          studyMaterialId: v.studyMaterialId || v.study_material_id,
-          createdAt: v.createdAt,
+          studyMaterialId: v.study_material_id,
+          createdAt: v.created_at,
         })),
-        pdfs: allPdfs.slice(0, limit).map((p) => ({
-          id: p.id || p._id,
+        pdfs: pdfsRes.rows.map((p) => ({
+          id: p.id,
           title: p.title,
-          studyMaterialId: p.studyMaterialId || p.study_material_id,
-          createdAt: p.createdAt,
+          studyMaterialId: p.study_material_id,
+          createdAt: p.created_at,
         })),
       },
     });
@@ -503,20 +524,30 @@ router.get("/export", protect, admin, async (req, res) => {
     let exportData;
     switch (type) {
       case "users": {
-        const rawUsers = await dbHelpers.find("users", {}, limit, offset);
+        const rawUsers = await dbHelpers.find(
+          "users",
+          { isDeleted: false },
+          limit,
+          offset,
+        );
         exportData = rawUsers.map((u) => sanitizeUser(u));
         break;
       }
       case "tests":
         exportData = await dbHelpers.find(
           "tests",
-          { isActive: true },
+          { isActive: true, isDeleted: false },
           limit,
           offset,
         );
         break;
       case "subscriptions":
-        exportData = await dbHelpers.find("subscriptions", {}, limit, offset);
+        exportData = await dbHelpers.find(
+          "subscriptions",
+          { isDeleted: false },
+          limit,
+          offset,
+        );
         break;
       default:
         return res.status(400).json({

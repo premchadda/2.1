@@ -63,8 +63,14 @@ const expand = (stack, prefix = "") => {
         bump(`${m.toUpperCase()} ${prefix + tail}`);
       }
     } else if (layer.name === "router" && layer.handle?.stack) {
-      const src = layer.regexp?.source || "";
-      const p = src === "^\\/?(?=\\/|$)" ? "" : decodeMount(src);
+      let p = "";
+      if (typeof layer.rawPath === "string") {
+        // Express 5 exposes the literal mount prefix as layer.rawPath.
+        p = layer.rawPath === "/" ? "" : layer.rawPath;
+      } else {
+        const src = layer.regexp?.source || "";
+        p = src === "^\\/?(?=\\/|$)" ? "" : decodeMount(src);
+      }
       for (const [k, n] of expand(layer.handle.stack, prefix + p)) {
         // ACCUMULATE, never overwrite: admin.js mounts ~24 sub-routers that all
         // use the "" prefix, so a key seen in two of them must sum to 2. Using

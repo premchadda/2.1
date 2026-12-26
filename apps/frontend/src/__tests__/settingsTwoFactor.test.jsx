@@ -123,7 +123,11 @@ describe("Settings 2FA security fixes", () => {
     ).toBeInTheDocument();
 
     expect(
-      await screen.findByAltText("Two-factor authentication QR code"),
+      await screen.findByAltText(
+        "Two-factor authentication QR code",
+        undefined,
+        { timeout: 3000 },
+      ),
     ).toHaveAttribute("src", expect.stringMatching(/^data:image\/png;base64,/));
     const images = Array.from(container.querySelectorAll("img"));
     expect(

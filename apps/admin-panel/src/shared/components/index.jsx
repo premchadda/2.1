@@ -2,11 +2,9 @@ export { default as AdminLayout } from "./AdminLayout.jsx";
 export { default as ProtectedRoute } from "./ProtectedRoute.jsx";
 export { default as Breadcrumb } from "./common/Breadcrumb.jsx";
 export { default as AdminPageHeader } from "./admin/AdminPageHeader.jsx";
-// NOTE: CommandPalette is intentionally NOT re-exported here. AdminLayout
-// lazy-loads it (`lazy(() => import("./common/CommandPalette.jsx"))`); a static
-// re-export pulled it back into the main chunk and defeated the split, which
-// Vite reported as "dynamically imported ... but also statically imported".
-export { default as AdminBottomNav } from "./AdminBottomNav.jsx";
+// NOTE: CommandPalette and AdminBottomNav are intentionally NOT re-exported
+// here. AdminLayout lazy-loads both; a static re-export pulled them back into
+// the main chunk and defeated code-splitting ([INEFFECTIVE_DYNAMIC_IMPORT]).
 export { default as PageTransition } from "./common/PageTransition.jsx";
 export { default as SearchInput } from "./ui/SearchInput.jsx";
 

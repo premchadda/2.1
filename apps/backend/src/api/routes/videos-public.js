@@ -7,6 +7,7 @@ import {
 import { readQuery } from "../../../config/database-replicas.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import { optionalAuth } from "../../middleware/auth.middleware.js";
+import { validateCsrfToken } from "../../middleware/csrf.middleware.js";
 import { requireFeatureAvailable } from "../../middleware/featureAvailability.middleware.js";
 import { EntitlementService } from "../../services/EntitlementService.js";
 import { getClientIp } from "../../shared/utils/clientIp.js";
@@ -426,26 +427,31 @@ router.get("/user/progress-map", optionalAuth, async (req, res) => {
   }
 });
 
-router.post("/:id/progress", optionalAuth, async (req, res) => {
-  try {
-    const userId = viewerId(req);
-    if (!userId) return res.json({ success: true, data: noProgress });
-    const { id } = req.params;
-    const { lastTimestamp, totalTimeSpent } = req.body ?? {};
-    const data = await writeProgress(
-      userId,
-      id,
-      progressNumber(lastTimestamp),
-      progressNumber(totalTimeSpent),
-      "delta",
-    );
-    return res.json({ success: true, data });
-  } catch (error) {
-    return res
-      .status(500)
-      .json({ success: false, message: sanitizeErrorMessage(error) });
-  }
-});
+router.post(
+  "/:id/progress",
+  optionalAuth,
+  validateCsrfToken,
+  async (req, res) => {
+    try {
+      const userId = viewerId(req);
+      if (!userId) return res.json({ success: true, data: noProgress });
+      const { id } = req.params;
+      const { lastTimestamp, totalTimeSpent } = req.body ?? {};
+      const data = await writeProgress(
+        userId,
+        id,
+        progressNumber(lastTimestamp),
+        progressNumber(totalTimeSpent),
+        "delta",
+      );
+      return res.json({ success: true, data });
+    } catch (error) {
+      return res
+        .status(500)
+        .json({ success: false, message: sanitizeErrorMessage(error) });
+    }
+  },
+);
 
 router.get("/:id/progress", optionalAuth, async (req, res) => {
   try {

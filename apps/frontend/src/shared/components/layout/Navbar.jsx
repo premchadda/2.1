@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "../../providers/AuthContext";
 import { useTheme } from "../../context/ThemeContext";
-import { Logo } from "../index";
+import Logo from "../common/Logo.jsx";
 import NavbarSearch from "./NavbarSearch";
 import NavbarNotifications from "./NavbarNotifications";
 import NavbarProfile from "./NavbarProfile";

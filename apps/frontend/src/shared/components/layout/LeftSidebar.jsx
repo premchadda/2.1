@@ -10,7 +10,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { useAuth } from "../../providers/AuthContext";
-import { Logo } from "../index";
+import Logo from "../common/Logo.jsx";
 import {
   userNavSections,
   moreNavItems,

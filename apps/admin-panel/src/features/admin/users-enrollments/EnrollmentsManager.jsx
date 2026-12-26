@@ -326,7 +326,7 @@ export default function EnrollmentsManager() {
         r
           .map((v) => {
             const raw = String(v ?? "");
-            const sanitized = /^[=+\-@]/.test(raw) ? `'${raw}` : raw;
+            const sanitized = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
             return `"${sanitized.replace(/"/g, '""')}"`;
           })
           .join(","),

@@ -11,7 +11,6 @@ import App from "./App.jsx";
 import AdminPwaUpdatePrompt from "./shared/components/pwa/AdminPwaUpdatePrompt.jsx";
 import "./styles/tokens.css";
 import "./styles/index.css";
-import "katex/dist/katex.min.css";
 import { setQueryClient } from "./shared/lib/queryClientRegistry.js";
 import { validateEnvVars } from "./shared/lib/env-validation.js";
 

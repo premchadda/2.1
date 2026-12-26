@@ -270,26 +270,30 @@ router.post("/reattempt", protect, async (req, res) => {
   }
 });
 
-// Get weak topics for a user
-router.get("/weak-topics/:testId?", protect, async (req, res) => {
-  try {
-    const userId = req.user.id;
-    const { testId } = req.params;
+// Get weak topics for a user (array paths are compatible with both Express 4 and Express 5)
+router.get(
+  ["/weak-topics", "/weak-topics/:testId"],
+  protect,
+  async (req, res) => {
+    try {
+      const userId = req.user.id;
+      const { testId } = req.params;
 
-    const weakTopics = await subscriptionService.getWeakTopics(
-      userId,
-      testId || null,
-    );
+      const weakTopics = await subscriptionService.getWeakTopics(
+        userId,
+        testId || null,
+      );
 
-    res.json({ weakTopics });
-  } catch (error) {
-    logger.error("Error fetching weak topics:", error);
-    res.status(500).json({ error: "Failed to fetch weak topics" });
-  }
-});
+      res.json({ weakTopics });
+    } catch (error) {
+      logger.error("Error fetching weak topics:", error);
+      res.status(500).json({ error: "Failed to fetch weak topics" });
+    }
+  },
+);
 
-// Get analytics data
-router.get("/analytics/:testId?", protect, async (req, res) => {
+// Get analytics data (array paths are compatible with both Express 4 and Express 5)
+router.get(["/analytics", "/analytics/:testId"], protect, async (req, res) => {
   try {
     const userId = req.user.id;
     const { testId } = req.params;

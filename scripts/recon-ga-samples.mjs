@@ -4,13 +4,14 @@ import pg from "pg";
 import path from "path";
 import fs from "fs";
 import { fileURLToPath } from "url";
+import { buildPgSslConfig } from "./lib/pg-ssl.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.join(__dirname, "../apps/backend/.env") });
 
 const pool = new pg.Pool({
   connectionString: process.env.DATABASE_URL,
-  ssl: { rejectUnauthorized: false },
+  ssl: buildPgSslConfig(process.env.DATABASE_URL),
 });
 
 function cleanText(html) {

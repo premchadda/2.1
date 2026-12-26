@@ -478,7 +478,7 @@ export default function UsersManager({ activeTab = "users", setActiveTab }) {
 
       const csvField = (val) => {
         const raw = String(val ?? "");
-        const sanitized = /^[=+\-@]/.test(raw) ? `'${raw}` : raw;
+        const sanitized = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
         return /[",\n\r]/.test(sanitized)
           ? `"${sanitized.replace(/"/g, '""')}"`
           : sanitized;

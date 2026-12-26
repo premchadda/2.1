@@ -2,3 +2,16 @@
 /Dev Files/
 scripts/question-classification-audit-*.json
 scripts/taxonomy-cache.json
+
+# Generated / dependency / tooling outputs
+node_modules/
+dist/
+build/
+coverage/
+.turbo/
+.venv/
+graphify-out/
+pnpm-lock.yaml
+uv.lock
+*.min.js
+*.min.css

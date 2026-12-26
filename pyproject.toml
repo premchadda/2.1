@@ -4,13 +4,17 @@ version = "2.1.0"
 description = "AI PDF extraction, AST analysis, and document parsing utilities for Trstprep"
 requires-python = ">=3.11.5"
 dependencies = [
-    "pymupdf4llm>=0.0.17",
+    "docling>=2.132.0",
     "python-dotenv>=1.0.0",
 ]
 
 [project.optional-dependencies]
 ai-ocr = [
-    "docling>=2.0.0",
+    "docling>=2.132.0",
+]
+# Explicit opt-in only: PyMuPDF4LLM is AGPL-3.0 (runtime also requires ALLOW_AGPL_PYMUPDF4LLM=true).
+agpl = [
+    "pymupdf4llm>=0.0.17",
 ]
 ast-tools = [
     "tree-sitter>=0.23.0",

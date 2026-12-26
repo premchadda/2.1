@@ -10,6 +10,7 @@
 import pg from 'pg';
 import dotenv from 'dotenv';
 import crypto from 'crypto';
+import { buildPgSslConfig } from "./lib/pg-ssl.mjs";
 dotenv.config({ path: 'apps/backend/.env' });
 
 function slug(name, parentId) {
@@ -27,7 +28,7 @@ function uuid() { return crypto.randomUUID(); }
 async function main() {
   const pool = new pg.Pool({
     connectionString: process.env.DATABASE_URL,
-    ssl: { rejectUnauthorized: false }
+    ssl: buildPgSslConfig(process.env.DATABASE_URL)
   });
   const client = await pool.connect();
 

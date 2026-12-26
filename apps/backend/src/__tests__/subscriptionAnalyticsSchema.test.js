@@ -50,7 +50,11 @@ jest.unstable_mockModule("../shared/utils/test-utils.js", () => ({
 
 const { default: router } = await import("../api/routes/subscriptions.js");
 const handler = router.stack
-  .find((layer) => layer.route?.path === "/analytics/:testId?")
+  .find(
+    (layer) =>
+      Array.isArray(layer.route?.path) &&
+      layer.route.path.includes("/analytics/:testId"),
+  )
   .route.stack.at(-1).handle;
 
 describe("subscription analytics canonical attempt columns", () => {

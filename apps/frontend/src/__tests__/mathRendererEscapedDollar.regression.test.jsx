@@ -1,4 +1,3 @@
-import React from "react";
 import { describe, it, expect } from "vitest";
 import { render, waitFor } from "@testing-library/react";
 import MathRenderer from "../shared/components/MathRenderer.jsx";

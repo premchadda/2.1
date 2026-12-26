@@ -1,7 +1,7 @@
 import { startVisiblePolling } from "../../../shared/hooks/visiblePolling.js";
 import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
-import { logger } from "@trstprep/shared-config";
+import { logger, exportToCSV } from "@trstprep/shared-config";
 import { createPortal } from "react-dom";
 import { Link, useSearchParams } from "react-router-dom";
 import { canAccessResource } from "../../../shared/lib/rbac";
@@ -446,31 +446,18 @@ export default function LeaderboardResultsUnified() {
     const rows = filteredRealtimeRankings.map((r) => [
       r.rank,
       r.userId,
-      `"${(r.userName || "").replace(/"/g, '""')}"`,
-      `"${(r.userEmail || "").replace(/"/g, '""')}"`,
+      r.userName || "",
+      r.userEmail || "",
       r.score ?? 0,
       r.timeSpent ?? 0,
       r.totalAttempts ?? 1,
       r.percentile ?? 0,
       r.lastAttempt ? new Date(r.lastAttempt).toISOString() : "",
     ]);
-    const csvString = [headers.join(","), ...rows.map((r) => r.join(","))].join(
-      "\n",
-    );
-    const blob = new Blob(["\uFEFF" + csvString], {
-      type: "text/csv;charset=utf-8;",
-    });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.setAttribute("href", url);
-    link.setAttribute(
-      "download",
+    exportToCSV(
       `trstprep_live_leaderboard_${new Date().toISOString().slice(0, 10)}.csv`,
+      [headers, ...rows],
     );
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
     toast.success("Live rankings exported to CSV");
   };
 

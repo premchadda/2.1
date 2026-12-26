@@ -81,21 +81,18 @@ These are real, graph-surfaced landmines. Check them every session:
      columns, exam_id type fix, RLS policies, duplicate table reconciliation,
      achievement consolidation).
 
-- Migrations 102–154 present (143 `.sql` files, numbered 0–154 with
+- Migrations 102–209 present (198 `.sql` files, numbered 000–209 with
   retired gaps 004–017): attempt numbering, bookmarks, Node Engine V2
   tables, practice redesign, `test_category_series` junction ensure,
   webhook events, RLS waves, taxonomy cascades, lifecycle/shuffle seed,
   performance backfills, audit follow-up, subject_topics index rename,
-  138 practice revision pipeline reconciliation, 139 user recommendations reconciliation,
-  140 practice_sessions/practice_answers updated_at column fix,
-  141 subject_videos FortSpy columns, 142 audit-drift hardening,
-  143 remaining drift fixes, 144 single-admin convergence, 145 convergence
-  backstops, 146 stale-bypass cleanup, 147 NOLOGIN `trstprep_app` role +
-  grants, 148 question section/active aggregate index, 149 CSRF + section
-  alias indexes, 150 tests(active,status,created) index, 151 test-category
-  and pro-flag reconciliation, 152 orphan-test retirement + junction dedupe,
-  153 test dedupe + category-link repair, 154 error reports and video progress fix —
-  next file is `155_*`).
+  138–154 practice/recommendations/FortSpy/audit-drift/single-admin
+  convergence/`trstprep_app` role/test-category & error-report fixes,
+  155–184 notes/cutoffs/RLS hardening/identity graph/option & passage
+  versions/section hierarchy/revisions/syllabi/catalog quizzes/video totals,
+  185–208 placements/seasons/phone auth/RLS policies/adaptive exams/KB/
+  simple FTS/nonrow ACL/doubt forum runtime, 209 `video_progress` RLS &
+  default-privilege tightening — next file is `210_*`).
   - NOTE: the live DB has drifted ahead of shipped migrations (verified
     Sept 2026 via information_schema) — e.g. `revision_queue.priority` is
     INTEGER, `practice_answers` carries `is_skipped`/`time_taken_sec`/`mode`.

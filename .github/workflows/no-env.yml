@@ -30,7 +30,7 @@ jobs:
             | grep -E '(^|/)\.env(\.[^/]+)?$|(^|/)\.envrc(\.[^/]+)?$' \
             | grep -vE '(^|/)\.env(rc)?(\.[^/]+)?\.example$'; then
             echo "::error::A .env file is tracked by git. Remove it with 'git rm --cached <path>' and rotate the secrets."
-            echo "::error::See docs/SECRET_ROTATION_RUNBOOK_2026-06-15.md for the rotation procedure."
+            echo "::error::See docs/SECURITY_AI_REMEDIATION.md (section 1: Credential Rotation Runbook) for the rotation procedure."
             exit 1
           fi
           echo "No tracked .env files found ✓"

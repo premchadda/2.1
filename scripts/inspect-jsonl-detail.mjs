@@ -4,6 +4,7 @@ import readline from 'readline';
 import dotenv from 'dotenv';
 dotenv.config({ path: 'apps/backend/.env' });
 import pg from 'pg';
+import { buildPgSslConfig } from "./lib/pg-ssl.mjs";
 
 const CANONICAL_SUBJECTS = {
   1: 'General Intelligence & Reasoning',
@@ -26,7 +27,7 @@ const CANONICAL_SUBJECTS = {
 async function main() {
   const pool = new pg.Pool({
     connectionString: process.env.DATABASE_URL,
-    ssl: { rejectUnauthorized: false }
+    ssl: buildPgSslConfig(process.env.DATABASE_URL)
   });
 
   const chapRes = await pool.query('SELECT id, subject_id FROM subject_chapters');

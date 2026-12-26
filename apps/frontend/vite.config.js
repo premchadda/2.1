@@ -148,11 +148,11 @@ export default defineConfig(({ mode }) => {
 
   return {
     clearScreen: false,
-    // Only `debugger` is dropped in production. `console` calls are intentionally
-    // KEPT: they carry real diagnostics (PWA SW-registration failures, public-settings
-    // fallbacks, proxy errors) that are otherwise invisible in deployed browsers.
-    // Do not re-add "console" here without routing those calls through a logger first.
-    esbuild: mode === "production" ? { drop: ["debugger"] } : undefined,
+    // Only `debugger` is dropped in production via Rolldown's Oxc minifier
+    // (see `build.rolldownOptions.output.minify`). `console` calls are kept:
+    // they carry real diagnostics (PWA SW-registration failures, public-settings
+    // fallbacks, proxy errors). Do not enable `dropConsole` without routing
+    // those calls through a logger first.
     define: { "import.meta.env.VITE_SITE_URL": JSON.stringify(siteOrigin) },
     plugins: [
       discoveryAssetsPlugin(siteOrigin),
@@ -314,6 +314,10 @@ export default defineConfig(({ mode }) => {
           __dirname,
           "../../packages/shared-hooks",
         ),
+        "@trstprep/shared-config/ErrorBoundary": path.resolve(
+          __dirname,
+          "../../packages/shared-config/src/ErrorBoundary.jsx",
+        ),
         "@trstprep/shared-config$": path.resolve(
           __dirname,
           "../../packages/shared-config/src/index.js",
@@ -345,10 +349,20 @@ export default defineConfig(({ mode }) => {
       outDir: "dist",
       sourcemap: mode !== "production",
       cssCodeSplit: true,
-      cssMinify: "esbuild",
-      rollupOptions: {
+      cssMinify: "lightningcss",
+      rolldownOptions: {
         output: {
-          manualChunks: (id) => webManualChunkName(id, "frontend"),
+          minify:
+            mode === "production"
+              ? { compress: { dropDebugger: true } }
+              : undefined,
+          codeSplitting: {
+            groups: [
+              {
+                name: (id) => webManualChunkName(id, "frontend"),
+              },
+            ],
+          },
         },
       },
     },

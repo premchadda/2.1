@@ -22,6 +22,51 @@ import CurriculumBuilder from "./CurriculumBuilder";
 import SubjectRelationsManager from "./SubjectRelationsManager";
 import TopicsManager from "./TopicsManager";
 
+const SUBJECT_GROUP_LABEL_SLUGS = new Set([
+  "general-awareness",
+  "general-knowledge",
+  "gk",
+  "general-science",
+]);
+
+const SUBJECT_GROUP_LABEL_NAMES = new Set([
+  "general awareness",
+  "general knowledge",
+  "general science",
+]);
+
+const SUBJECT_ALIAS_MAP = Object.freeze({
+  "logical-reasoning": "General Intelligence & Reasoning",
+  "logical reasoning": "General Intelligence & Reasoning",
+});
+
+const getSubjectGroup = (s) => {
+  const g = s?.subjectGroup ?? s?.subject_group;
+  return typeof g === "string" && g.trim() ? g.trim() : null;
+};
+
+const getSubjectAliasTarget = (s) => {
+  const slug = String(s?.slug || "")
+    .trim()
+    .toLowerCase();
+  const name = String(s?.name || "")
+    .trim()
+    .toLowerCase();
+  return SUBJECT_ALIAS_MAP[slug] || SUBJECT_ALIAS_MAP[name] || null;
+};
+
+const isSubjectGroupLabelRow = (s) => {
+  const slug = String(s?.slug || "")
+    .trim()
+    .toLowerCase();
+  const name = String(s?.name || "")
+    .trim()
+    .toLowerCase();
+  return (
+    SUBJECT_GROUP_LABEL_SLUGS.has(slug) || SUBJECT_GROUP_LABEL_NAMES.has(name)
+  );
+};
+
 // Robust ID, ParentID, and Order extractors
 const getSubjectId = (s) => String(s?._id ?? s?.id ?? "");
 
@@ -95,6 +140,9 @@ const SubjectTreeNode = ({
 
   const hasChildren = children.length > 0;
   const orderNum = getSubjectOrder(subject);
+  const subjectGroup = getSubjectGroup(subject);
+  const aliasTarget = getSubjectAliasTarget(subject);
+  const isGroupLabelRow = !hasChildren && isSubjectGroupLabelRow(subject);
 
   return (
     <div className="relative">
@@ -150,11 +198,29 @@ const SubjectTreeNode = ({
                   #{orderNum}
                 </span>
 
-                {/* Sub-subjects Badge */}
+                {/* Sub-subjects / Subject Group / Alias Badge */}
                 {hasChildren ? (
                   <span className="text-[10px] sm:text-xs px-1.5 sm:px-2.5 py-0.5 rounded-full font-semibold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 border border-indigo-100 dark:border-indigo-900/50 flex items-center gap-1">
                     <span className="w-1 h-1 sm:w-1.5 sm:h-1.5 rounded-full bg-indigo-500 animate-pulse" />
                     {children.length}
+                  </span>
+                ) : aliasTarget ? (
+                  <span
+                    className="hidden sm:inline-flex text-xs px-2.5 py-0.5 rounded-full font-semibold bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60"
+                    title={`Alias name for ${aliasTarget} (not a subject group)`}
+                  >
+                    Alias → {aliasTarget}
+                  </span>
+                ) : isGroupLabelRow ? (
+                  <span
+                    className="hidden sm:inline-flex text-xs px-2.5 py-0.5 rounded-full font-semibold bg-purple-50 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800/60"
+                    title="Subject group label row (not a standalone subject)"
+                  >
+                    Subject Group
+                  </span>
+                ) : subjectGroup ? (
+                  <span className="hidden sm:inline-flex text-xs px-2.5 py-0.5 rounded-full font-semibold bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/60">
+                    Group: {subjectGroup}
                   </span>
                 ) : (
                   <span className="hidden sm:inline-flex text-xs px-2.5 py-0.5 rounded-full font-medium bg-gray-100 dark:bg-gray-700/40 text-gray-500 dark:text-gray-400">
@@ -323,6 +389,35 @@ function SubjectsPanel() {
     return sortSubjects(subjects.filter((s) => !getSubjectParentId(s)));
   }, [subjects]);
 
+  const { standaloneRoots, groupedRoots, aliasRoots, groupLabelRoots } =
+    useMemo(() => {
+      const standalone = [];
+      const aliases = [];
+      const groupLabels = [];
+      const groupMap = new Map();
+      for (const s of rootSubjects) {
+        const group = getSubjectGroup(s);
+        if (group) {
+          if (!groupMap.has(group)) groupMap.set(group, []);
+          groupMap.get(group).push(s);
+        } else if (getSubjectAliasTarget(s)) {
+          aliases.push(s);
+        } else if (isSubjectGroupLabelRow(s)) {
+          groupLabels.push(s);
+        } else {
+          standalone.push(s);
+        }
+      }
+      return {
+        standaloneRoots: standalone,
+        groupedRoots: [...groupMap.entries()].sort((a, b) =>
+          a[0].localeCompare(b[0]),
+        ),
+        aliasRoots: aliases,
+        groupLabelRoots: groupLabels,
+      };
+    }, [rootSubjects]);
+
   if (loading) {
     return (
       <div
@@ -442,7 +537,7 @@ function SubjectsPanel() {
         </button>
       </div>
 
-      <div className="space-y-3">
+      <div className="space-y-4">
         {rootSubjects.length === 0 ? (
           <div className="text-center py-8 bg-white dark:bg-gray-800 rounded-2xl border border-dashed border-gray-200 dark:border-gray-700">
             <BookOpen className="w-12 h-12 mx-auto mb-4 text-gray-300" />
@@ -454,19 +549,113 @@ function SubjectsPanel() {
             </p>
           </div>
         ) : (
-          rootSubjects.map((subject) => (
-            <SubjectTreeNode
-              key={getSubjectId(subject)}
-              subject={subject}
-              level={0}
-              onEdit={handleEdit}
-              onDelete={handleDelete}
-              onAddChild={handleAddChild}
-              expandedNodes={expandedNodes}
-              toggleExpand={toggleExpand}
-              allSubjects={subjects}
-            />
-          ))
+          <>
+            {standaloneRoots.length > 0 && (
+              <div className="space-y-3">
+                {standaloneRoots.map((subject) => (
+                  <SubjectTreeNode
+                    key={getSubjectId(subject)}
+                    subject={subject}
+                    level={0}
+                    onEdit={handleEdit}
+                    onDelete={handleDelete}
+                    onAddChild={handleAddChild}
+                    expandedNodes={expandedNodes}
+                    toggleExpand={toggleExpand}
+                    allSubjects={subjects}
+                  />
+                ))}
+              </div>
+            )}
+
+            {groupedRoots.map(([groupName, groupSubjects]) => (
+              <section key={groupName} className="space-y-2">
+                <div className="flex items-center gap-2 px-1">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800/60">
+                    <Layers className="w-3.5 h-3.5" />
+                    Subject Group: {groupName}
+                  </span>
+                  <span className="text-xs font-semibold text-gray-500 dark:text-gray-400">
+                    {groupSubjects.length}{" "}
+                    {groupSubjects.length === 1 ? "subject" : "subjects"}
+                  </span>
+                </div>
+                <div className="border-l-2 border-indigo-200 dark:border-indigo-900/60 pl-3 sm:pl-4 space-y-2">
+                  {groupSubjects.map((subject) => (
+                    <SubjectTreeNode
+                      key={getSubjectId(subject)}
+                      subject={subject}
+                      level={0}
+                      onEdit={handleEdit}
+                      onDelete={handleDelete}
+                      onAddChild={handleAddChild}
+                      expandedNodes={expandedNodes}
+                      toggleExpand={toggleExpand}
+                      allSubjects={subjects}
+                    />
+                  ))}
+                </div>
+              </section>
+            ))}
+
+            {groupLabelRoots.length > 0 && (
+              <section className="space-y-2">
+                <div className="flex items-center gap-2 px-1">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider px-2.5 py-1 rounded-lg bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 border border-purple-200/80 dark:border-purple-800/60">
+                    <Layers className="w-3.5 h-3.5" />
+                    Subject Group Labels
+                  </span>
+                  <span className="text-xs text-gray-500 dark:text-gray-400">
+                    Grouping labels (not standalone subjects)
+                  </span>
+                </div>
+                <div className="space-y-2">
+                  {groupLabelRoots.map((subject) => (
+                    <SubjectTreeNode
+                      key={getSubjectId(subject)}
+                      subject={subject}
+                      level={0}
+                      onEdit={handleEdit}
+                      onDelete={handleDelete}
+                      onAddChild={handleAddChild}
+                      expandedNodes={expandedNodes}
+                      toggleExpand={toggleExpand}
+                      allSubjects={subjects}
+                    />
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {aliasRoots.length > 0 && (
+              <section className="space-y-2">
+                <div className="flex items-center gap-2 px-1">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200/80 dark:border-amber-800/60">
+                    <Tag className="w-3.5 h-3.5" />
+                    Alias Names
+                  </span>
+                  <span className="text-xs text-gray-500 dark:text-gray-400">
+                    Aliases mapped to canonical subjects (not subject groups)
+                  </span>
+                </div>
+                <div className="space-y-2">
+                  {aliasRoots.map((subject) => (
+                    <SubjectTreeNode
+                      key={getSubjectId(subject)}
+                      subject={subject}
+                      level={0}
+                      onEdit={handleEdit}
+                      onDelete={handleDelete}
+                      onAddChild={handleAddChild}
+                      expandedNodes={expandedNodes}
+                      toggleExpand={toggleExpand}
+                      allSubjects={subjects}
+                    />
+                  ))}
+                </div>
+              </section>
+            )}
+          </>
         )}
       </div>
     </div>

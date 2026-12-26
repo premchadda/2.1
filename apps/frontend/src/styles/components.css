@@ -6,96 +6,14 @@
  * Tailwind utilities remain in index.css; these are custom components.
  */
 
-/* Media elements never exceed their container */
-img, video {
-    max-width: 100%;
-    height: auto;
-}
-
-/* Long-word / URL overflow guard for text blocks */
-.break-anywhere {
-    overflow-wrap: anywhere;
-    word-break: break-word;
-}
-
-/* Safe-area aware spacing for fixed footers / bottom sheets */
-.safe-bottom {
-    padding-bottom: env(safe-area-inset-bottom, 0px);
-}
-
-.safe-x {
-    padding-left: env(safe-area-inset-left, 0px);
-    padding-right: env(safe-area-inset-right, 0px);
-}
-
-/* Page-level fluid container: never exceeds viewport, scales padding */
-.container-page {
-    width: 100%;
-    max-width: 100%;
-    margin-inline: auto;
-    padding-inline: var(--fluid-pad);
-}
-
-/* Fluid display typography (scales down to 320px) */
-.fluid-display {
-    font-size: clamp(1.75rem, 5vw + 0.5rem, 3rem);
-    line-height: 1.15;
-}
-
-.fluid-h1 {
-    font-size: clamp(1.5rem, 4vw + 0.5rem, 2.25rem);
-    line-height: 1.2;
-}
-
-.fluid-h2 {
-    font-size: clamp(1.25rem, 3vw + 0.35rem, 1.75rem);
-    line-height: 1.25;
-}
-
-/* Viewport-constrained floating panels (chat docks, popovers) */
-.vw-clamped {
-    max-width: calc(100vw - 2rem);
-    max-height: calc(100dvh - 6rem);
-}
-
-/* Horizontal scrollers: contain children, allow snap */
-.scroll-x-mobile {
-    display: flex;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-    scroll-snap-type: x mandatory;
-    scrollbar-width: none;
-}
-
-.scroll-x-mobile::-webkit-scrollbar {
-    display: none;
-}
-
-/* Tables inside constrained containers scroll instead of overflowing */
-.table-responsive-wrapper {
-    width: 100%;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-}
-
-@media (max-width: 480px) {
-    .table-responsive-wrapper table {
-        min-width: 640px;
-    }
-}
+/* Base responsive utilities (img/video, .break-anywhere, .safe-*, .container-page,
+ * .fluid-*, .vw-clamped, .scroll-x-mobile, .table-responsive-wrapper, .shadow-tcs-lg/xl)
+ * live in index.css (loaded earlier in main.jsx). */
 
 /* Ensure modal inner scroll */
 [role="dialog"] .overflow-y-auto, [role="dialog"] .overflow-y-scroll {
     max-height: min(80vh, calc(100dvh - 8rem));
     -webkit-overflow-scrolling: touch;
-}
-
-.shadow-tcs-lg {
-    box-shadow: 0 10px 25px rgba(0, 0, 0, 0.1), 0 4px 10px rgba(0, 0, 0, 0.05);
-}
-
-.shadow-tcs-xl {
-    box-shadow: 0 20px 40px rgba(0, 0, 0, 0.12), 0 8px 16px rgba(0, 0, 0, 0.08);
 }
 
 /* ===== Advanced Gradient Backgrounds ===== */

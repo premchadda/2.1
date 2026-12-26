@@ -1,11 +1,12 @@
 import pg from 'pg';
 import dotenv from 'dotenv';
 import fs from 'fs';
+import { buildPgSslConfig } from "./lib/pg-ssl.mjs";
 dotenv.config({ path: 'apps/backend/.env' });
 
 const pool = new pg.Pool({
   connectionString: process.env.DATABASE_URL,
-  ssl: { rejectUnauthorized: false }
+  ssl: buildPgSslConfig(process.env.DATABASE_URL)
 });
 
 // Comprehensive NCERT/SSC/UPSC standard bilingual translations for competitive exam chapters

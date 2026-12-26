@@ -26,7 +26,7 @@ const mockApi = {
   delete: vi.fn().mockResolvedValue({ data: { data: {} } }),
 };
 
-vi.mock("../../shared/lib/dataService", () => ({
+vi.mock("../shared/lib/dataService", () => ({
   api: mockApi,
   default: { api: mockApi },
   getExams: vi.fn().mockResolvedValue([]),
@@ -37,11 +37,11 @@ vi.mock("../../shared/lib/dataService", () => ({
   getTestSeriesById: vi.fn().mockResolvedValue(null),
 }));
 
-vi.mock("../../shared/hooks/useAuth", () => ({
+vi.mock("../shared/hooks/useAuth", () => ({
   useAuth: () => ({ user: null, isAuthenticated: false }),
 }));
 
-vi.mock("../../shared/lib/toast", () => ({
+vi.mock("../shared/lib/toast", () => ({
   toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
 }));
 

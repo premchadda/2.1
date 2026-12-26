@@ -46,26 +46,39 @@ export default function ContentReader({ isOpen, onClose, contentData }) {
   );
 
   useEffect(() => {
-    if (isOpen && contentData?.id) {
-      checkBookmarkStatus();
-    }
-  }, [isOpen, contentData?.id, bookmarkItemType]);
+    if (!isOpen || !contentData?.id) return undefined;
+    let cancelled = false;
+    const itemId = contentData.id;
+    const controller =
+      typeof AbortController !== "undefined" ? new AbortController() : null;
 
-  const checkBookmarkStatus = async () => {
-    if (!contentData?.id) return;
-
-    try {
-      const { data } = await apiClient.get(
-        `/api/bookmarks/check/${bookmarkItemType}/${contentData.id}`,
-      );
-      setIsBookmarked(Boolean(data?.isBookmarked));
-      setBookmarkId(data?.bookmarkId || null);
-    } catch (err) {
-      if (getErrorStatus(err) !== 401) {
-        logger.error("Failed to check bookmark status:", err);
+    (async () => {
+      try {
+        const { data } = await apiClient.get(
+          `/api/bookmarks/check/${bookmarkItemType}/${itemId}`,
+          controller ? { signal: controller.signal } : undefined,
+        );
+        if (cancelled) return;
+        setIsBookmarked(Boolean(data?.isBookmarked));
+        setBookmarkId(data?.bookmarkId || null);
+      } catch (err) {
+        if (
+          cancelled ||
+          err?.name === "CanceledError" ||
+          err?.name === "AbortError"
+        )
+          return;
+        if (getErrorStatus(err) !== 401) {
+          logger.error("Failed to check bookmark status:", err);
+        }
       }
-    }
-  };
+    })();
+
+    return () => {
+      cancelled = true;
+      controller?.abort();
+    };
+  }, [isOpen, contentData?.id, bookmarkItemType]);
 
   const handleBookmark = async () => {
     if (!contentData?.id) return;
@@ -107,6 +120,7 @@ export default function ContentReader({ isOpen, onClose, contentData }) {
         .writeText(window.location.href)
         .then(() => {
           setShareSuccess(true);
+          if (shareTimerRef.current) clearTimeout(shareTimerRef.current);
           shareTimerRef.current = setTimeout(
             () => setShareSuccess(false),
             3000,

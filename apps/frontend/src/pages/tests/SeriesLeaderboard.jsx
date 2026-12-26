@@ -18,6 +18,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import toast from "react-hot-toast";
+import { exportToCSV } from "@trstprep/shared-config";
 
 export default function SeriesLeaderboard() {
   const { id } = useParams();
@@ -104,33 +105,19 @@ export default function SeriesLeaderboard() {
       toast.error("Nothing to export yet");
       return;
     }
-    const quoteCell = (c) => `"${String(c ?? "").replace(/"/g, '""')}"`;
-    const header = ["Rank", "Name", "Tests", "Accuracy", "Score"]
-      .map(quoteCell)
-      .join(",");
-    const lines = leaderboard.map((e, i) =>
+    exportToCSV(
+      `${(currentSeries?.title || "series").replace(/[^\w]+/g, "-").toLowerCase()}-leaderboard.csv`,
       [
-        e.rank || i + 1,
-        e.name,
-        e.testsCompleted,
-        `${e.accuracy}%`,
-        `${e.score}%`,
-      ]
-        .map(quoteCell)
-        .join(","),
+        ["Rank", "Name", "Tests", "Accuracy", "Score"],
+        ...leaderboard.map((e, i) => [
+          e.rank || i + 1,
+          e.name,
+          e.testsCompleted,
+          `${e.accuracy}%`,
+          `${e.score}%`,
+        ]),
+      ],
     );
-    const csv = [header, ...lines].join("\n");
-    const blob = new Blob(["\ufeff" + csv], {
-      type: "text/csv;charset=utf-8;",
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${(currentSeries?.title || "series").replace(/[^\w]+/g, "-").toLowerCase()}-leaderboard.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
     toast.success(`${leaderboard.length} rows exported to CSV`);
   };
 

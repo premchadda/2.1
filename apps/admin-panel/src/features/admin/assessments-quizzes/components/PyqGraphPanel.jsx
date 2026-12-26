@@ -1,21 +1,19 @@
-import React, {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import toast from "react-hot-toast";
 import { AlertTriangle, Info, RefreshCw } from "lucide-react";
 import { Background, Controls, Position, ReactFlow } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import * as echarts from "echarts/core";
-import { BarChart } from "echarts/charts";
-import { GridComponent, TooltipComponent } from "echarts/components";
-import { CanvasRenderer } from "echarts/renderers";
+import {
+  ResponsiveContainer,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  Cell,
+} from "recharts";
 import { adminAPI } from "../../../../shared/lib/dataService.js";
-
-echarts.use([BarChart, GridComponent, TooltipComponent, CanvasRenderer]);
 
 const GAP_STATUS_ORDER = ["open", "drafted", "resolved", "dismissed"];
 
@@ -86,8 +84,6 @@ export default function PyqGraphPanel() {
   const [summary, setSummary] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const chartContainerRef = useRef(null);
-  const chartInstanceRef = useRef(null);
 
   const loadSummary = useCallback(async () => {
     setLoading(true);
@@ -344,114 +340,38 @@ export default function PyqGraphPanel() {
     ];
   }, [metrics, isDark]);
 
-  useEffect(() => {
-    const el = chartContainerRef.current;
-    if (!el) return undefined;
-
-    const chart = echarts.init(el, undefined, { renderer: "canvas" });
-    chartInstanceRef.current = chart;
-
-    let ro;
-    if (typeof ResizeObserver !== "undefined") {
-      ro = new ResizeObserver(() => {
-        chart.resize();
-      });
-      ro.observe(el);
-    }
-
-    return () => {
-      if (ro) ro.disconnect();
-      chart.dispose();
-      chartInstanceRef.current = null;
-    };
-  }, []);
-
-  useEffect(() => {
-    const chart = chartInstanceRef.current;
-    if (!chart) return;
-
+  const coverageChartData = useMemo(() => {
     const extraStatuses = Array.from(metrics.gapMap.keys()).filter(
       (k) => !GAP_STATUS_ORDER.includes(k),
     );
     const orderedStatuses = [...GAP_STATUS_ORDER, ...extraStatuses];
-
-    const labels = [
-      ...orderedStatuses.map(
-        (s) => `Gap: ${s.charAt(0).toUpperCase()}${s.slice(1)}`,
-      ),
-      "Links: Verified",
-      "Links: Unverified",
-    ];
-
     const statusColors = {
       open: "#f59e0b",
       drafted: "#6366f1",
       resolved: "#10b981",
       dismissed: isDark ? "#64748b" : "#94a3b8",
     };
-
-    const data = [
+    return [
       ...orderedStatuses.map((s) => ({
-        value: metrics.gapMap.get(s) || 0,
-        itemStyle: {
-          color: statusColors[s] || "#8b5cf6",
-          borderRadius: [6, 6, 0, 0],
-        },
+        name: `Gap: ${s.charAt(0).toUpperCase()}${s.slice(1)}`,
+        count: metrics.gapMap.get(s) || 0,
+        color: statusColors[s] || "#8b5cf6",
       })),
       {
-        value: metrics.verifiedLinks,
-        itemStyle: { color: "#0ea5e9", borderRadius: [6, 6, 0, 0] },
+        name: "Links: Verified",
+        count: metrics.verifiedLinks,
+        color: "#0ea5e9",
       },
       {
-        value: metrics.unverifiedLinks,
-        itemStyle: { color: "#ec4899", borderRadius: [6, 6, 0, 0] },
+        name: "Links: Unverified",
+        count: metrics.unverifiedLinks,
+        color: "#ec4899",
       },
     ];
-
-    const textColor = isDark ? "#cbd5e1" : "#475569";
-    const axisLineColor = isDark ? "#334155" : "#e2e8f0";
-
-    chart.setOption(
-      {
-        animationDuration: 300,
-        tooltip: {
-          trigger: "axis",
-          axisPointer: { type: "shadow" },
-          backgroundColor: isDark ? "#0f172a" : "#ffffff",
-          borderColor: axisLineColor,
-          textStyle: { color: isDark ? "#f8fafc" : "#0f172a", fontSize: 12 },
-        },
-        grid: {
-          left: 40,
-          right: 16,
-          top: 18,
-          bottom: 36,
-          containLabel: false,
-        },
-        xAxis: {
-          type: "category",
-          data: labels,
-          axisLine: { lineStyle: { color: axisLineColor } },
-          axisLabel: { color: textColor, fontSize: 11, interval: 0, rotate: 0 },
-        },
-        yAxis: {
-          type: "value",
-          minInterval: 1,
-          axisLabel: { color: textColor, fontSize: 11 },
-          splitLine: { lineStyle: { color: axisLineColor, type: "dashed" } },
-        },
-        series: [
-          {
-            name: "Count",
-            type: "bar",
-            barMaxWidth: 42,
-            data,
-          },
-        ],
-      },
-      true,
-    );
   }, [metrics, isDark]);
+
+  const chartTextColor = isDark ? "#cbd5e1" : "#475569";
+  const chartAxisLineColor = isDark ? "#334155" : "#e2e8f0";
 
   return (
     <div className="space-y-4">
@@ -567,7 +487,7 @@ export default function PyqGraphPanel() {
         </div>
       </div>
 
-      {/* Tree-shaken ECharts coverage chart */}
+      {/* Recharts coverage chart (reuses shared charting dependency) */}
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2.5">
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-sm font-bold text-slate-900 dark:text-white">
@@ -578,7 +498,57 @@ export default function PyqGraphPanel() {
             {metrics.totalLinks} links verified
           </span>
         </div>
-        <div ref={chartContainerRef} className="h-[240px] w-full" />
+        <div className="h-[240px] w-full">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart
+              data={coverageChartData}
+              margin={{ top: 12, right: 16, left: -12, bottom: 8 }}
+            >
+              <CartesianGrid
+                strokeDasharray="3 3"
+                vertical={false}
+                stroke={chartAxisLineColor}
+              />
+              <XAxis
+                dataKey="name"
+                tick={{ fill: chartTextColor, fontSize: 11 }}
+                axisLine={{ stroke: chartAxisLineColor }}
+                tickLine={false}
+                interval={0}
+              />
+              <YAxis
+                allowDecimals={false}
+                tick={{ fill: chartTextColor, fontSize: 11 }}
+                axisLine={false}
+                tickLine={false}
+              />
+              <Tooltip
+                cursor={{
+                  fill: isDark
+                    ? "rgba(148, 163, 184, 0.08)"
+                    : "rgba(15, 23, 42, 0.04)",
+                }}
+                contentStyle={{
+                  backgroundColor: isDark ? "#0f172a" : "#ffffff",
+                  borderColor: chartAxisLineColor,
+                  color: isDark ? "#f8fafc" : "#0f172a",
+                  fontSize: 12,
+                  borderRadius: 8,
+                }}
+              />
+              <Bar
+                dataKey="count"
+                name="Count"
+                maxBarSize={42}
+                radius={[6, 6, 0, 0]}
+              >
+                {coverageChartData.map((entry) => (
+                  <Cell key={entry.name} fill={entry.color} />
+                ))}
+              </Bar>
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
       </div>
     </div>
   );

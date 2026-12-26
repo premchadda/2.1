@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import PropTypes from "prop-types";
 import {
   AlertTriangle,
@@ -50,7 +50,6 @@ export default function BlockNotesReader({
             level: Number(c.level) || 2,
           };
         }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [blocks, lang],
   );
 

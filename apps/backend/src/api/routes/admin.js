@@ -79,6 +79,10 @@ router.use(adminLimiter);
 router.use(validateCsrfToken);
 router.use(loadAdminPermissions);
 router.use(requireAdminPermission);
+router.use((req, _res, next) => {
+  req._adminGuardApplied = true;
+  next();
+});
 
 // Global admin audit middleware — audit all mutating actions and detail reads
 router.use((req, res, next) => {

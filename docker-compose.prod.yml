@@ -16,8 +16,7 @@
 #   - Infra services (postgres/redis/nginx/prometheus/grafana/loki) are
 #     inherited unchanged from docker-compose.yml.
 #
-# docker-compose.scale.yml is DEPRECATED (reference only — see its header);
-# horizontal scaling goes through scripts/scale.sh against base+prod.
+# Horizontal scaling goes through scripts/scale.sh against base+prod.
 # Compose v2.24.4+ supports the !reset tag below; plain ports: [] merges
 # with rather than removes base published ports.
 # ==============================================================================

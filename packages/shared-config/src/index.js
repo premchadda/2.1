@@ -592,10 +592,9 @@ export {
 // audit guards owned by the apps/backend. (No new runtime export — note only.)
 
 // ===== ERROR BOUNDARY =====
-export {
-  default as ErrorBoundary,
-  SimpleErrorBoundary,
-} from "./ErrorBoundary.jsx";
+// Intentionally NOT re-exported from the root barrel so plain Node.js / SSR
+// consumers can import @trstprep/shared-config without hitting a `.jsx` loader
+// error. Import React components from `@trstprep/shared-config/ErrorBoundary`.
 
 // ===== DEFAULT EXPORT =====
 export default {

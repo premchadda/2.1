@@ -7,7 +7,7 @@
  * - Forces target="_blank" rel="noopener noreferrer nofollow" on all links
  * - Blocks javascript:/vbscript:/file:/data:text/html URLs
  * - Uses an explicit ALLOWED_TAGS + ALLOWED_ATTR allowlist
- * - Blocks style attribute (CSS expression injection vector)
+ * - Blocks style attribute except explicit safe KaTeX math layout properties
  *
  * All consumers of `sanitizeHtml` now get the strict behavior automatically.
  */

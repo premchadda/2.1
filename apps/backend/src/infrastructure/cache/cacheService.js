@@ -14,6 +14,95 @@ const BACKEND_ROOT = path.resolve(__dirname, "..", "..", "..");
 const localCache = new Map();
 const LOCAL_CACHE_MAX = 1000;
 const MEMORY_CACHE_TTL = 5 * 60 * 1000;
+
+// Explicit allowlist of application cache key prefixes used by cacheService /
+// responseCache / swrCache. clearAllCaches() scans ONLY these prefixes (plus
+// any namespace actually passed to setCache() at runtime) and NEVER scans "*"
+// so BullMQ (bull:*), rate limiters (rl:*), sessions (sess:*), Socket.IO,
+// scheduler locks, and CSRF tokens sharing REDIS_URL are never wiped.
+const APP_CACHE_NAMESPACES = Object.freeze([
+  "admin-analytics",
+  "admin-analytics-cohort",
+  "admin-analytics-engagement",
+  "admin-analytics-funnel",
+  "admin-audit-logs",
+  "admin-audit-stats",
+  "admin-backups",
+  "admin-mod-doubts",
+  "admin-mod-stats",
+  "admin-navigation",
+  "admin-payment-stats",
+  "admin-questions-stats",
+  "admin-recent-activity",
+  "admin-section-aliases",
+  "admin-sections",
+  "admin-sections-batch",
+  "admin-settings",
+  "admin-stages-counts",
+  "admin-stages-list",
+  "admin-stats",
+  "admin-tag-configs",
+  "admin-test-categories",
+  "admin-test-series-list",
+  "admin-tests-list",
+  "admin-tests-orphaned",
+  "auth-me",
+  "bookmarks-list",
+  "curriculum",
+  "doubts",
+  "exam-categories",
+  "exam-info",
+  "exams-by-slug",
+  "exams-compare",
+  "exams-list",
+  "exams-year",
+  "intelligence-leaderboard",
+  "intelligence-recommendations",
+  "intelligence-streak",
+  "intelligence-top-performers",
+  "intelligence-weak-topics",
+  "kb-public",
+  "practice-dashboard",
+  "practice-mistakes-count",
+  "practice-subjects",
+  "practice-tree",
+  "public-faqs",
+  "public-quizzes",
+  "public-search-v2",
+  "public-settings",
+  "public-stats-v2",
+  "res:",
+  "series-detail",
+  "series-list-v2",
+  "stages-list",
+  "study-material-chapters",
+  "study-material-detail",
+  "study-materials",
+  "study-videos-hierarchical",
+  "subscription-plans",
+  "test-categories",
+  "test-categories-roots",
+  "test-categories-tree",
+  "test-result",
+  "test-result-attempt:standard-v2",
+  "tests-list-v2",
+  "tests-series-v3",
+  "tests-tag-v2",
+  "user-analytics",
+  "user-enrolled-series",
+  "user-incomplete-attempts",
+]);
+const RESERVED_NON_CACHE_PREFIX_RE =
+  /^(?:|[*]|bull|rl|rate|sess|session|socket\.io|scheduler|csrf|lock|subscription:lock|ws)(?:[:*]|$)/i;
+const seenNamespaces = new Set(APP_CACHE_NAMESPACES);
+const isSafeCacheNamespace = (ns) =>
+  typeof ns === "string" &&
+  ns.length > 0 &&
+  !RESERVED_NON_CACHE_PREFIX_RE.test(ns) &&
+  !ns.includes("*");
+const registerCacheNamespace = (ns) => {
+  if (isSafeCacheNamespace(ns)) seenNamespaces.add(ns);
+};
 const CACHE_IO_TIMEOUT_MS = Math.min(
   Math.max(Number.parseInt(process.env.CACHE_IO_TIMEOUT_MS, 10) || 500, 50),
   2000,
@@ -123,9 +212,12 @@ process.once("SIGINT", flushOnExit);
 process.once("SIGTERM", flushOnExit);
 
 function setMemoryCache(key, value, ttlMs = MEMORY_CACHE_TTL) {
-  if (localCache.size >= LOCAL_CACHE_MAX) {
-    const firstKey = localCache.keys().next().value;
-    localCache.delete(firstKey);
+  // Delete existing key first so updates refresh LRU recency without evicting another entry.
+  if (localCache.has(key)) {
+    localCache.delete(key);
+  } else if (localCache.size >= LOCAL_CACHE_MAX) {
+    const oldestKey = localCache.keys().next().value;
+    localCache.delete(oldestKey);
   }
   localCache.set(key, { value, expiresAt: Date.now() + ttlMs });
   if (isFileCacheEnabled()) scheduleFlush();
@@ -138,6 +230,9 @@ function getMemoryCache(key) {
     localCache.delete(key);
     return null;
   }
+  // True O(1) LRU promotion: move accessed entry to Map insertion tail.
+  localCache.delete(key);
+  localCache.set(key, entry);
   return entry.value;
 }
 
@@ -286,6 +381,7 @@ export const getCache = async (namespace, key, ttlSeconds = 300) => {
 };
 
 export const setCache = async (namespace, key, value, ttlSeconds = 300) => {
+  registerCacheNamespace(namespace);
   const cacheKey = toNamespacedKey(namespace, key);
 
   // 1. Always store in L1 in-memory cache immediately
@@ -386,6 +482,45 @@ export const cacheWithFallback = async (
     value,
     hit: false,
   };
+};
+
+export const clearAllCaches = async () => {
+  const purgeLocal = () => {
+    const count = localCache.size;
+    localCache.clear();
+    return count;
+  };
+  let localDeleted = purgeLocal();
+  let redisDeleted = 0;
+  try {
+    if (isRedisReady()) {
+      const redis = getRedisClient();
+      const patterns = [...seenNamespaces]
+        .filter(isSafeCacheNamespace)
+        .map((ns) => (ns.endsWith(":") ? `${ns}*` : `${ns}:*`));
+      for (const pattern of patterns) {
+        let cursor = "0";
+        do {
+          const [newCursor, foundKeys] = await redis.scan(
+            cursor,
+            "MATCH",
+            pattern,
+            "COUNT",
+            100,
+          );
+          cursor = newCursor;
+          for (let i = 0; i < foundKeys.length; i += 100) {
+            redisDeleted += await redis.del(...foundKeys.slice(i, i + 100));
+          }
+        } while (cursor !== "0");
+      }
+    } else {
+      logMemoryFallbackWarningIfNeeded();
+    }
+  } finally {
+    localDeleted += purgeLocal();
+  }
+  return redisDeleted + localDeleted;
 };
 
 export const clearCache = deleteCacheByPrefix;

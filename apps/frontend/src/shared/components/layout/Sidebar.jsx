@@ -2,7 +2,7 @@ import { useAccessibleDialog } from "@trstprep/shared-hooks/useAccessibleDialog.
 import { Link, useLocation } from "react-router-dom";
 import { X, LogOut, Settings } from "lucide-react";
 import { useAuth } from "../../providers/AuthContext";
-import { Logo } from "../index";
+import Logo from "../common/Logo.jsx";
 import {
   userNavSections,
   moreNavItems,

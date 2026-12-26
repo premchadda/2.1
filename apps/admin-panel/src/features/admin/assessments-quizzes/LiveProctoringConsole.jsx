@@ -14,7 +14,6 @@ import {
   RefreshCw,
   Search,
   Clock,
-  ChevronRight,
   ArrowLeft,
   X,
   Loader2,
@@ -208,7 +207,7 @@ export default function LiveProctoringConsole({
           : "p-4 sm:p-6 max-w-7xl mx-auto space-y-6 animate-fade-in"
       }
     >
-      {/* Top Header & Breadcrumbs */}
+      {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           {!embedded && (
@@ -229,10 +228,6 @@ export default function LiveProctoringConsole({
                 <ArrowLeft className="w-3.5 h-3.5" />
                 Live Exam Control
               </Link>
-              <ChevronRight className="w-3 h-3 text-gray-400" />
-              <span className="font-semibold text-gray-900 dark:text-white">
-                Live Mock Proctoring Console
-              </span>
             </div>
           )}
           <div className="flex items-center gap-3">

@@ -1,4 +1,5 @@
 import { clearDashboardCache } from "./dashboardCache.js";
+import { invalidateGetFlights } from "./apiClient.js";
 import {
   normalizeEnrollmentEntry as canonicalNormalizeEntry,
   getNormalizedEnrolledSeries as canonicalNormalized,
@@ -8,6 +9,7 @@ import {
 
 export const invalidateDashboardCache = () => {
   clearDashboardCache();
+  invalidateGetFlights();
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent("trstprep:data-invalidated"));
   }

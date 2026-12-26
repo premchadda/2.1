@@ -40,6 +40,7 @@ jest.unstable_mockModule("../modules/search/questionSearch.service.js", () => ({
 jest.unstable_mockModule("../middleware/auth.middleware.js", () => ({
   protect: (_req, _res, next) => next(),
   admin: (_req, _res, next) => next(),
+  isUserAdminRequest: () => false,
 }));
 
 jest.unstable_mockModule("../middleware/aiRateLimiter.js", () => ({

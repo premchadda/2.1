@@ -20,19 +20,13 @@ export function webManualChunkName(id, app) {
   )
     return "vendor";
   if (packageName === "katex") return "katex";
-  if (packageName === "lucide-react" || packageName === "@heroicons/react")
+  if (packageName === "lucide-react")
     return app === "admin-panel" ? "icons" : "ui";
   if (packageName === "axios" || packageName === "react-hot-toast")
     return app === "admin-panel" ? "utils" : "vendor";
   if (packageName === "react-router" || packageName === "react-router-dom")
     return app === "admin-panel" ? "vendor" : "router";
   if (app !== "admin-panel") {
-    if (
-      packageName === "recharts" ||
-      packageName.startsWith("d3-") ||
-      packageName === "victory-vendor"
-    )
-      return "recharts";
     if (packageName === "@tanstack/react-query") return "query";
   }
 }

@@ -127,7 +127,7 @@ function DashboardContent({ user, currentUserId }) {
 
     const activeUserId = currentUserId;
 
-    const fetchDashboardData = async () => {
+    const fetchDashboardData = async ({ forceFresh = false } = {}) => {
       const request = ++latestRequest;
       const isCurrent = () => !cancelled && request === latestRequest;
       try {
@@ -157,7 +157,7 @@ function DashboardContent({ user, currentUserId }) {
           setTestSeries(list(value)),
         );
         const attemptsPromise = settle(
-          userAPI.getAttempts({ dedup: false }),
+          userAPI.getAttempts(forceFresh ? { dedup: false } : undefined),
           (response) => {
             const payload = response?.data?.data ?? response?.data ?? response;
             if (!Array.isArray(payload))
@@ -174,7 +174,7 @@ function DashboardContent({ user, currentUserId }) {
           setAllExams(list(value)),
         );
         const enrolledPromise = settle(
-          userAPI.getEnrolledSeries({ dedup: false }),
+          userAPI.getEnrolledSeries(forceFresh ? { dedup: false } : undefined),
           (value) => setUserEnrolledSeries(list(value)),
         );
         // Recent series depends on three sources, not the exam catalog.
@@ -209,7 +209,7 @@ function DashboardContent({ user, currentUserId }) {
         const livePromise = settle(testsAPI.getByTag("live-tests"));
         const quizzesPromise = settle(testsAPI.getByTag("quizzes"));
         const revisionsPromise = settle(
-          aiAPI.getDueRevisions({ dedup: false }),
+          aiAPI.getDueRevisions(forceFresh ? { dedup: false } : undefined),
           (value) => setDueRevisions(value || []),
         );
 
@@ -417,7 +417,7 @@ function DashboardContent({ user, currentUserId }) {
     fetchDashboardData();
 
     const handleInvalidation = () => {
-      fetchDashboardData();
+      fetchDashboardData({ forceFresh: true });
     };
     if (typeof window !== "undefined") {
       window.addEventListener("trstprep:data-invalidated", handleInvalidation);

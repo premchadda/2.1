@@ -48,34 +48,22 @@ const contentCreationLimiter = rateLimit({
   legacyHeaders: false,
 });
 
-// Sanitize user input to prevent XSS (Issue #37)
-const sanitizeInput = (input) => {
-  if (typeof input !== "string") return input;
-  return input
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#x27;")
-    .replace(/\//g, "&#x2F;")
-    .trim();
-};
-
+// Normalize and length-cap user input; XSS sanitization is handled uniformly
+// by sanitizeUserContent() on POST /, PUT /:id, and POST /:id/reply so plain
+// characters like "/", "&", and "'" are not double-encoded on create only.
 const sanitizeDoubtInput = (data) => {
   const sanitized = {};
-  if (data.title)
-    sanitized.title = sanitizeInput(String(data.title)).substring(0, 200);
-  if (data.description)
-    sanitized.description = sanitizeInput(String(data.description)).substring(
-      0,
-      5000,
-    );
-  if (data.category)
-    sanitized.category = sanitizeInput(String(data.category)).substring(0, 50);
+  if (typeof data.title === "string")
+    sanitized.title = data.title.trim().substring(0, 200);
+  if (typeof data.description === "string")
+    sanitized.description = data.description.trim().substring(0, 5000);
+  if (typeof data.category === "string")
+    sanitized.category = data.category.trim().substring(0, 50);
   if (data.tags && Array.isArray(data.tags)) {
     sanitized.tags = data.tags
       .slice(0, 10)
-      .map((tag) => sanitizeInput(String(tag)).substring(0, 50));
+      .filter((tag) => typeof tag === "string")
+      .map((tag) => tag.trim().substring(0, 50));
   }
   return sanitized;
 };

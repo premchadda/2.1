@@ -1,3 +1,5 @@
+import crypto from "node:crypto";
+
 /**
  * Peer Study Group Matchmaker & 1v1 Live Quiz Arena Service
  * Pairs students based on exam targets and complementary strength profiles,
@@ -106,7 +108,7 @@ export function createQuizDuel(initiator, opponent, options = {}) {
     throw new Error("Both initiator and opponent are required");
   }
 
-  const duelId = `duel_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+  const duelId = `duel_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
   const { subject, questions } = options;
   if (!subject || !Array.isArray(questions) || questions.length === 0) {
     throw new Error("A subject and published questions are required");
@@ -189,7 +191,10 @@ export function submitDuelAnswer(
     ? Math.max(0, Math.min(parsedMs, 300000))
     : 0;
 
-  const isCorrect = selectedOption === question.correctOption;
+  const isCorrect =
+    question.correctOption !== undefined &&
+    selectedOption !== undefined &&
+    selectedOption === question.correctOption;
 
   // Points: +10 base points if correct + speed bonus (up to 10 points)
   let earnedPoints = 0;

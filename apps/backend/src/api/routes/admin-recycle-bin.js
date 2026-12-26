@@ -100,16 +100,50 @@ const quoteWhitelistedTable = (physicalTable) => {
 
 const getTrashPredicate = async (physicalTable) => {
   const [hasIsDeleted, hasDeletedAt] = await Promise.all([
-    dbHelpers.columnExists(physicalTable, "is_deleted").catch(() => false),
-    dbHelpers.columnExists(physicalTable, "deleted_at").catch(() => false),
+    dbHelpers.columnExists(physicalTable, "is_deleted"),
+    dbHelpers.columnExists(physicalTable, "deleted_at"),
   ]);
   if (hasIsDeleted && hasDeletedAt) {
-    return "(COALESCE(is_deleted, false) = true OR deleted_at IS NOT NULL)";
+    return {
+      where: "(COALESCE(is_deleted, false) = true OR deleted_at IS NOT NULL)",
+      orderBy: "deleted_at DESC NULLS LAST",
+    };
   }
-  if (hasIsDeleted) return "is_deleted = true";
-  if (hasDeletedAt) return "deleted_at IS NOT NULL";
+  if (hasIsDeleted) {
+    return {
+      where: "is_deleted = true",
+      orderBy: "id DESC",
+    };
+  }
+  if (hasDeletedAt) {
+    return {
+      where: "deleted_at IS NOT NULL",
+      orderBy: "deleted_at DESC NULLS LAST",
+    };
+  }
   return null;
 };
+
+const TRASH_LIST_CONCURRENCY = 4;
+
+async function mapWithConcurrency(items, concurrency, worker) {
+  const results = new Array(items.length);
+  let nextIndex = 0;
+  const runWorker = async () => {
+    while (nextIndex < items.length) {
+      const idx = nextIndex++;
+      try {
+        results[idx] = { status: "fulfilled", value: await worker(items[idx]) };
+      } catch (reason) {
+        results[idx] = { status: "rejected", reason };
+      }
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, items.length) }, runWorker),
+  );
+  return results;
+}
 
 const validTrashId = (id) =>
   /^(?:[1-9][0-9]*|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.test(id);
@@ -297,14 +331,16 @@ router.get("/", protect, admin, async (req, res) => {
       });
     }
 
-    const results = await Promise.allSettled(
-      permittedTables.map(async (physicalTable) => {
-        const predicate = await getTrashPredicate(physicalTable);
-        if (!predicate) return [];
+    const results = await mapWithConcurrency(
+      permittedTables,
+      TRASH_LIST_CONCURRENCY,
+      async (physicalTable) => {
+        const spec = await getTrashPredicate(physicalTable);
+        if (!spec) return [];
 
         const quotedTable = quoteWhitelistedTable(physicalTable);
         const { rows: rawRows } = await pool.query(
-          `SELECT * FROM ${quotedTable} WHERE ${predicate} LIMIT 50`,
+          `SELECT * FROM ${quotedTable} WHERE ${spec.where} ORDER BY ${spec.orderBy} LIMIT 50`,
         );
         const rows = rawRows.map((r) => dbHelpers.toCamel(r));
 
@@ -331,14 +367,33 @@ router.get("/", protect, admin, async (req, res) => {
           deletedBy: row.deleted_by || row.deletedBy || null,
           original: row,
         }));
-      }),
+      },
     );
 
     const items = [];
-    for (const result of results) {
+    const failedTables = [];
+    for (let i = 0; i < results.length; i += 1) {
+      const result = results[i];
+      const physicalTable = permittedTables[i];
       if (result.status === "fulfilled" && Array.isArray(result.value)) {
         items.push(...result.value);
+      } else if (result.status === "rejected") {
+        failedTables.push(physicalTable);
+        logger.warn(
+          `[RecycleBin] Failed to load table "${physicalTable}": ${result.reason?.code || "ERR"} ${result.reason?.message || result.reason}`,
+        );
       }
+    }
+
+    if (
+      failedTables.length > 0 &&
+      failedTables.length === permittedTables.length
+    ) {
+      return res.status(500).json({
+        success: false,
+        message: "Failed to load recycle bin",
+        failedTables,
+      });
     }
 
     items.sort(
@@ -354,6 +409,7 @@ router.get("/", protect, admin, async (req, res) => {
         limit: items.length,
         totalPages: 1,
       },
+      ...(failedTables.length > 0 ? { meta: { failedTables } } : {}),
     });
   } catch (error) {
     res.status(500).json({
@@ -389,13 +445,14 @@ router.put("/:id/restore", protect, admin, async (req, res) => {
         .json({ success: false, message: "Invalid trash item ID" });
     }
 
-    const predicate = await getTrashPredicate(physicalTable);
-    if (!predicate) {
+    const spec = await getTrashPredicate(physicalTable);
+    if (!spec) {
       return res.status(400).json({
         success: false,
         message: "Table does not support soft delete",
       });
     }
+    const predicate = spec.where;
 
     const quotedTable = quoteWhitelistedTable(physicalTable);
     const restored = await dbHelpers.withTransaction(async (client) => {
@@ -526,8 +583,9 @@ const purgeAllTrash = async (req, res) => {
     let purged = 0;
 
     for (const physicalTable of permittedTables) {
-      const predicate = await getTrashPredicate(physicalTable);
-      if (!predicate) continue;
+      const spec = await getTrashPredicate(physicalTable);
+      if (!spec) continue;
+      const predicate = spec.where;
 
       const quotedTable = quoteWhitelistedTable(physicalTable);
       try {
@@ -628,13 +686,14 @@ router.delete("/:id", protect, admin, async (req, res) => {
         .json({ success: false, message: "Invalid trash item ID" });
     }
 
-    const predicate = await getTrashPredicate(physicalTable);
-    if (!predicate) {
+    const spec = await getTrashPredicate(physicalTable);
+    if (!spec) {
       return res.status(400).json({
         success: false,
         message: "Table does not support soft delete",
       });
     }
+    const predicate = spec.where;
 
     const quotedTable = quoteWhitelistedTable(physicalTable);
     const outcome = await dbHelpers.withTransaction(async (client) => {

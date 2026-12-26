@@ -142,10 +142,13 @@ const strictRelatedEligibility = (proParam) => `(
   AND (${proParam}::boolean OR ${buildPracticeProFilter("q")})
 )`;
 
-const relatedAccessError = (res) => res.status(409).json({
-  success: false, code: "RELATED_PRACTICE_UNAVAILABLE",
-  error: "Some related questions are no longer available. Start a new related practice session.",
-});
+const relatedAccessError = (res) =>
+  res.status(409).json({
+    success: false,
+    code: "RELATED_PRACTICE_UNAVAILABLE",
+    error:
+      "Some related questions are no longer available. Start a new related practice session.",
+  });
 
 const PRACTICE_Q_WHERE = `
   (q.is_deleted = false OR q.is_deleted IS NULL)
@@ -744,8 +747,23 @@ router.get(
         // Curriculum metadata is independent of the question aggregate, so run
         // both reads together via the read pool and share one in-flight load.
         _practiceTreeInFlight = (async () => {
-          const [qCounts, curriculum] = await Promise.all([
-            readQuery(`
+          const readTreeCounts = async () => {
+            try {
+              return await readQuery(`
+        SELECT q.topic_id AS topic_id, COUNT(*)::int AS c,
+               SUM(CASE WHEN LOWER(q.difficulty)='easy' THEN 1 ELSE 0 END)::int AS easy,
+               SUM(CASE WHEN LOWER(q.difficulty)='medium' THEN 1 ELSE 0 END)::int AS medium,
+               SUM(CASE WHEN LOWER(q.difficulty)='hard' THEN 1 ELSE 0 END)::int AS hard
+        FROM public.practice_eligible_question_ids() pe
+        JOIN questions q ON q.id = pe.id
+        WHERE q.is_active = true
+          AND (q.is_deleted = false OR q.is_deleted IS NULL)
+          AND q.topic_id IS NOT NULL
+        GROUP BY q.topic_id
+      `);
+            } catch (err) {
+              if (err?.code !== "42883") throw err;
+              return readQuery(`
         SELECT q.topic_id AS topic_id, COUNT(*)::int AS c,
                SUM(CASE WHEN LOWER(q.difficulty)='easy' THEN 1 ELSE 0 END)::int AS easy,
                SUM(CASE WHEN LOWER(q.difficulty)='medium' THEN 1 ELSE 0 END)::int AS medium,
@@ -756,7 +774,11 @@ router.get(
           AND ${PRACTICE_ELIGIBILITY_SQL}
           AND q.topic_id IS NOT NULL
         GROUP BY q.topic_id
-      `),
+      `);
+            }
+          };
+          const [qCounts, curriculum] = await Promise.all([
+            readTreeCounts(),
             readQuery(`
         SELECT s.id AS subject_id, s.name AS subject_title, s.slug AS subject_slug, s.color,
                c.id AS chapter_id, c.title AS chapter_title, c.slug AS chapter_slug,
@@ -900,14 +922,13 @@ router.get(
       let load = _practiceSubjectsInFlight.get(isProUser);
       if (!load) {
         load = (async () => {
-          const catalogRes = await readQuery(
-            `
+          const buildSubjectsCatalogSql = (useHelper) => `
       WITH active_questions AS MATERIALIZED (
-        SELECT subject_id, chapter_id, topic_id
-        FROM questions q
+        SELECT q.subject_id, q.chapter_id, q.topic_id
+        FROM ${useHelper ? "public.practice_eligible_question_ids() pe JOIN questions q ON q.id = pe.id" : "questions q"}
         WHERE q.is_active = true
           AND (q.is_deleted = false OR q.is_deleted IS NULL)
-          AND ${PRACTICE_ELIGIBILITY_SQL}
+          ${useHelper ? "" : `AND ${PRACTICE_ELIGIBILITY_SQL}`}
           AND ($1::boolean = true OR ${buildPracticeProFilter("q")})
       ),
       subject_counts AS (
@@ -951,9 +972,18 @@ router.get(
       WHERE c.is_active = true
 
       ORDER BY row_type, sort_order NULLS LAST, order_index NULLS LAST, title
-    `,
-            [isProUser],
-          );
+    `;
+          let catalogRes;
+          try {
+            catalogRes = await readQuery(buildSubjectsCatalogSql(true), [
+              isProUser,
+            ]);
+          } catch (err) {
+            if (err?.code !== "42883") throw err;
+            catalogRes = await readQuery(buildSubjectsCatalogSql(false), [
+              isProUser,
+            ]);
+          }
 
           const chaptersBySubject = {};
           const subjectsRes = [];
@@ -1482,36 +1512,48 @@ router.post("/sessions", protect, async (req, res) => {
 
     // Single resolvePracticeFilters call — resolved once here and passed through
     // to the picker so slug->id lookups are not executed twice per session.
-    const related = normalizedMode === "similar"
-      ? await findRelatedPracticeQuestions(pool, {
-          questionId: sourceQuestionId ?? questionId, sourceAttemptId, userId,
-          isPro: isProUser, count, difficulty,
-          eligibleSql: strictRelatedEligibility,
-          practiceSourceLiveLockSql: relatedLiveLock,
-        })
-      : null;
+    const related =
+      normalizedMode === "similar"
+        ? await findRelatedPracticeQuestions(pool, {
+            questionId: sourceQuestionId ?? questionId,
+            sourceAttemptId,
+            userId,
+            isPro: isProUser,
+            count,
+            difficulty,
+            eligibleSql: strictRelatedEligibility,
+            practiceSourceLiveLockSql: relatedLiveLock,
+          })
+        : null;
     const resolvedFilters = related
-      ? { examId: null, subjectId: null, chapterId: null, topicId: related.topicId }
+      ? {
+          examId: null,
+          subjectId: null,
+          chapterId: null,
+          topicId: related.topicId,
+        }
       : await resolvePracticeFilters({
-      examId,
-      subjectId,
-      chapterId,
-      topicId,
-    });
+          examId,
+          subjectId,
+          chapterId,
+          topicId,
+        });
 
-    const questionIds = related?.ids ?? await pickPracticeQuestionIds({
-      subjectId,
-      chapterId,
-      topicId,
-      subtopicId,
-      difficulty,
-      mode: normalizedMode,
-      count,
-      userId,
-      testId,
-      resolvedFilters,
-      isProUser,
-    });
+    const questionIds =
+      related?.ids ??
+      (await pickPracticeQuestionIds({
+        subjectId,
+        chapterId,
+        topicId,
+        subtopicId,
+        difficulty,
+        mode: normalizedMode,
+        count,
+        userId,
+        testId,
+        resolvedFilters,
+        isProUser,
+      }));
 
     if (!questionIds.length) {
       return res.status(400).json({
@@ -1521,8 +1563,11 @@ router.post("/sessions", protect, async (req, res) => {
       });
     }
 
-    const relatedQuestions = related ? await getSafeQuestions(questionIds, isProUser) : null;
-    if (related && relatedQuestions.length !== questionIds.length) return relatedAccessError(res);
+    const relatedQuestions = related
+      ? await getSafeQuestions(questionIds, isProUser)
+      : null;
+    if (related && relatedQuestions.length !== questionIds.length)
+      return relatedAccessError(res);
 
     const safeExamId = resolvedFilters.examId;
     const safeSubjectId = resolvedFilters.subjectId;
@@ -1608,7 +1653,7 @@ router.post("/sessions", protect, async (req, res) => {
     const sessionId = ins.rows[0].id;
 
     // For Phase 1: return full question objects (safe) so the frontend has everything in one round-trip
-    const questions = relatedQuestions ?? await getSafeQuestions(questionIds);
+    const questions = relatedQuestions ?? (await getSafeQuestions(questionIds));
 
     res.json({
       success: true,
@@ -1622,8 +1667,17 @@ router.post("/sessions", protect, async (req, res) => {
       },
     });
   } catch (err) {
-    if ([400, 404].includes(err?.status) && ["INVALID_RELATED_SOURCE", "RELATED_SOURCE_UNAVAILABLE", "NO_RELATED_PRACTICE_QUESTIONS"].includes(err?.code))
-      return res.status(err.status).json({success:false, code:err.code, error:err.message});
+    if (
+      [400, 404].includes(err?.status) &&
+      [
+        "INVALID_RELATED_SOURCE",
+        "RELATED_SOURCE_UNAVAILABLE",
+        "NO_RELATED_PRACTICE_QUESTIONS",
+      ].includes(err?.code)
+    )
+      return res
+        .status(err.status)
+        .json({ success: false, code: err.code, error: err.message });
     logger.error("POST /api/practice/sessions error:", err);
     res.status(500).json({ success: false, error: sanitizeErrorMessage(err) });
   }
@@ -1632,48 +1686,44 @@ router.post("/sessions", protect, async (req, res) => {
 /**
  * GET /api/practice/sessions/active
  */
-router.get(
-  "/sessions/active",
-  protect,
-  async (req, res) => {
-    res.set("Cache-Control", "private, no-store");
-    try {
-      const userId = req.user.id;
-      const r = await pool.query(
-        `
+router.get("/sessions/active", protect, async (req, res) => {
+  res.set("Cache-Control", "private, no-store");
+  try {
+    const userId = req.user.id;
+    const r = await pool.query(
+      `
       SELECT id, user_id, exam_id, subject_id, chapter_id, topic_id, mode, difficulty, target_count, time_limit_sec, questions_json, current_index, correct_count, wrong_count, skipped_count, started_at, last_active_at, completed_at, is_active, is_deleted, deleted_at, deleted_by FROM practice_sessions
       WHERE user_id = $1 AND is_active = true AND completed_at IS NULL
       ORDER BY started_at DESC LIMIT 1
     `,
-        [userId],
-      );
-      if (!r.rows.length) return res.json({ success: true, data: null });
-      const session = dbHelpers.toCamel(r.rows[0]);
+      [userId],
+    );
+    if (!r.rows.length) return res.json({ success: true, data: null });
+    const session = dbHelpers.toCamel(r.rows[0]);
 
-      // Hydrate questions — NULL/malformed questions_json is a client-visible 400, not an empty session
-      if (!Array.isArray(session.questionsJson))
-        return res
-          .status(400)
-          .json({ success: false, error: "Session has no questions" });
-      const ids = session.questionsJson;
-      const relatedPro = session.mode === "similar" ? EntitlementService.isPro(req.user) : null;
-      const questions = await getSafeQuestions(ids, relatedPro);
-      if (relatedPro !== null && questions.length !== ids.length) return relatedAccessError(res);
-      session.questions = questions;
-      delete session.questionsJson;
+    // Hydrate questions — NULL/malformed questions_json is a client-visible 400, not an empty session
+    if (!Array.isArray(session.questionsJson))
+      return res
+        .status(400)
+        .json({ success: false, error: "Session has no questions" });
+    const ids = session.questionsJson;
+    const relatedPro =
+      session.mode === "similar" ? EntitlementService.isPro(req.user) : null;
+    const questions = await getSafeQuestions(ids, relatedPro);
+    if (relatedPro !== null && questions.length !== ids.length)
+      return relatedAccessError(res);
+    session.questions = questions;
+    delete session.questionsJson;
 
-      // Attach user answers history for this session
-      await attachSessionAnswers(session, ids, userId, relatedPro);
+    // Attach user answers history for this session
+    await attachSessionAnswers(session, ids, userId, relatedPro);
 
-      res.json({ success: true, data: session });
-    } catch (err) {
-      logger.error("GET /api/practice/sessions/active error:", err);
-      res
-        .status(500)
-        .json({ success: false, error: sanitizeErrorMessage(err) });
-    }
-  },
-);
+    res.json({ success: true, data: session });
+  } catch (err) {
+    logger.error("GET /api/practice/sessions/active error:", err);
+    res.status(500).json({ success: false, error: sanitizeErrorMessage(err) });
+  }
+});
 
 /**
  * Helper: Fetch all answers attempted in a practice session and attach to session object
@@ -1688,7 +1738,9 @@ async function attachSessionAnswers(session, ids, userId, relatedPro = null) {
        LEFT JOIN questions q ON q.id = pa.question_id
        WHERE pa.session_id = $1 AND pa.user_id = $2
        ${relatedPro === null ? "" : `AND ${strictRelatedEligibility("$3")}`}`,
-      relatedPro === null ? [session.id, userId] : [session.id, userId, relatedPro],
+      relatedPro === null
+        ? [session.id, userId]
+        : [session.id, userId, relatedPro],
     );
 
     const questionIndexMap = {};
@@ -1752,9 +1804,11 @@ router.get("/sessions/:id", protect, async (req, res) => {
         .status(400)
         .json({ success: false, error: "Session has no questions" });
     const ids = session.questionsJson;
-    const relatedPro = session.mode === "similar" ? EntitlementService.isPro(req.user) : null;
+    const relatedPro =
+      session.mode === "similar" ? EntitlementService.isPro(req.user) : null;
     const questions = await getSafeQuestions(ids, relatedPro);
-    if (relatedPro !== null && questions.length !== ids.length) return relatedAccessError(res);
+    if (relatedPro !== null && questions.length !== ids.length)
+      return relatedAccessError(res);
     session.questions = questions;
     delete session.questionsJson;
 
@@ -2009,7 +2063,10 @@ router.get("/sessions/:id/questions/:idx", protect, async (req, res) => {
       return res
         .status(400)
         .json({ success: false, error: "Index out of range" });
-    const relatedPro = sess.rows[0].mode === "similar" ? EntitlementService.isPro(req.user) : null;
+    const relatedPro =
+      sess.rows[0].mode === "similar"
+        ? EntitlementService.isPro(req.user)
+        : null;
     const q = await getSafeQuestion(ids[idx], relatedPro);
     if (!q && relatedPro !== null) return relatedAccessError(res);
     if (!q)
@@ -2026,7 +2083,9 @@ router.get("/sessions/:id/questions/:idx", protect, async (req, res) => {
          WHERE pa.session_id = $1 AND pa.question_id = $2 AND pa.user_id = $3
          ${relatedPro === null ? "" : `AND ${strictRelatedEligibility("$4")}`}
          ORDER BY pa.id DESC LIMIT 1`,
-        relatedPro === null ? [sessionId, ids[idx], req.user.id] : [sessionId, ids[idx], req.user.id, relatedPro],
+        relatedPro === null
+          ? [sessionId, ids[idx], req.user.id]
+          : [sessionId, ids[idx], req.user.id, relatedPro],
       );
       if (ansRes.rows.length > 0) {
         const a = ansRes.rows[0];
@@ -2114,16 +2173,20 @@ router.post("/sessions/:id/questions/:idx/check", protect, async (req, res) => {
 
     // Folded single read: correct-option fields + explanations + topic_id in
     // ONE SELECT (previously getCorrectOption + explanation + topic queries).
-    const relatedPro = mode === "similar" ? EntitlementService.isPro(req.user) : null;
+    const relatedPro =
+      mode === "similar" ? EntitlementService.isPro(req.user) : null;
     const qRow = await pool.query(
-      relatedPro === null ? `SELECT correct_option, correct_answer, options,
+      relatedPro === null
+        ? `SELECT correct_option, correct_answer, options,
              explanation, explanation_hi, topic_id
-      FROM questions WHERE id = $1` : `SELECT correct_option, correct_answer, options,
+      FROM questions WHERE id = $1`
+        : `SELECT correct_option, correct_answer, options,
              explanation, explanation_hi, topic_id
       FROM questions q WHERE q.id = $1 AND ${strictRelatedEligibility("$2")}`,
       relatedPro === null ? [questionId] : [questionId, relatedPro],
     );
-    if (!qRow.rows.length && relatedPro !== null) return relatedAccessError(res);
+    if (!qRow.rows.length && relatedPro !== null)
+      return relatedAccessError(res);
     if (!qRow.rows.length) {
       return res
         .status(404)
@@ -3962,18 +4025,32 @@ router.get("/questions/:id/similar", protect, async (req, res) => {
   try {
     const isPro = EntitlementService.isPro(req.user);
     const related = await findRelatedPracticeQuestions(pool, {
-      questionId: req.params.id, userId: req.user.id, isPro, count: 5,
+      questionId: req.params.id,
+      userId: req.user.id,
+      isPro,
+      count: 5,
       eligibleSql: strictRelatedEligibility,
       practiceSourceLiveLockSql: relatedLiveLock,
     });
     const questions = await getSafeQuestions(related.ids, isPro);
     if (questions.length !== related.ids.length) return relatedAccessError(res);
-    return res.json({success:true, data:questions});
+    return res.json({ success: true, data: questions });
   } catch (err) {
-    if ([400, 404].includes(err?.status) && ["INVALID_RELATED_SOURCE", "RELATED_SOURCE_UNAVAILABLE", "NO_RELATED_PRACTICE_QUESTIONS"].includes(err?.code))
-      return res.status(err.status).json({success:false, code:err.code, error:err.message});
+    if (
+      [400, 404].includes(err?.status) &&
+      [
+        "INVALID_RELATED_SOURCE",
+        "RELATED_SOURCE_UNAVAILABLE",
+        "NO_RELATED_PRACTICE_QUESTIONS",
+      ].includes(err?.code)
+    )
+      return res
+        .status(err.status)
+        .json({ success: false, code: err.code, error: err.message });
     logger.error("GET /questions/:id/similar error:", err);
-    return res.status(500).json({success:false, error:sanitizeErrorMessage(err)});
+    return res
+      .status(500)
+      .json({ success: false, error: sanitizeErrorMessage(err) });
   }
 });
 

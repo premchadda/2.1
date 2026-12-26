@@ -1,9 +1,12 @@
 import express from "express";
-import { protect } from "../../middleware/auth.middleware.js";
+import { protect, admin } from "../../middleware/auth.middleware.js";
 import topicAnalyticsService from "./topicAnalytics.service.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 
 const router = express.Router();
+
+// Global topic engagement & comparative analytics are admin-only
+router.use(protect, admin);
 
 router.get("/:topicId/overview", protect, async (req, res) => {
   try {
@@ -64,10 +67,13 @@ router.get("/:topicId/difficulty", protect, async (req, res) => {
 
 router.get("/:topicId/trends", protect, async (req, res) => {
   try {
-    const { days } = req.query;
+    const parsedDays = parseInt(req.query.days, 10);
+    const days = Number.isFinite(parsedDays)
+      ? Math.min(365, Math.max(1, parsedDays))
+      : 30;
     const trends = await topicAnalyticsService.getPerformanceTrends(
       req.params.topicId,
-      parseInt(days) || 30,
+      days,
     );
     res.json({ success: true, data: trends });
   } catch (error) {
@@ -93,14 +99,29 @@ router.get("/:topicId/dashboard", protect, async (req, res) => {
 router.post("/comparative", protect, async (req, res) => {
   try {
     const { topicIds } = req.body;
-    if (!topicIds || !Array.isArray(topicIds)) {
+    if (!topicIds || !Array.isArray(topicIds) || topicIds.length === 0) {
       return res.status(400).json({
         success: false,
         message: "topicIds array is required",
       });
     }
+    if (topicIds.length > 50) {
+      return res.status(400).json({
+        success: false,
+        message: "topicIds array is capped at 50 entries",
+      });
+    }
+    const validIds = topicIds
+      .map((id) => Number(id))
+      .filter((id) => Number.isInteger(id) && id > 0);
+    if (validIds.length !== topicIds.length) {
+      return res.status(400).json({
+        success: false,
+        message: "topicIds must contain positive integers",
+      });
+    }
     const analytics =
-      await topicAnalyticsService.getComparativeAnalytics(topicIds);
+      await topicAnalyticsService.getComparativeAnalytics(validIds);
     res.json({ success: true, data: analytics });
   } catch (error) {
     res

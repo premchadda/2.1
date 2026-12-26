@@ -175,10 +175,17 @@ const buildGetKey = (url, config = {}) => {
         .filter(([name]) => String(name).toLowerCase() !== "x-csrf-token")
         .sort(([a], [b]) => String(a).localeCompare(String(b)))
     : null;
+  const params = config.params
+    ? Object.fromEntries(
+        Object.entries(config.params).sort(([a], [b]) =>
+          String(a).localeCompare(String(b)),
+        ),
+      )
+    : null;
   return [
     authEpoch,
     url,
-    config.params ? JSON.stringify(config.params) : "",
+    params ? stableStringify(params) : "",
     config.timeout ?? "",
     config.responseType ?? "",
     config.withCredentials ?? "",
@@ -197,7 +204,7 @@ apiClient.get = (url, config = {}) => {
   if (existing) return existing;
 
   const promise = originalGet(url, config).finally(() => {
-    inFlightGets.delete(key);
+    if (inFlightGets.get(key) === promise) inFlightGets.delete(key);
   });
   inFlightGets.set(key, promise);
   return promise;
@@ -265,8 +272,8 @@ export const fetchFromAPI = async (endpoint, options = {}) => {
       `API Error (${endpoint})`;
     let mapped;
     if (status === 400) mapped = new ValidationError(message, data);
-    else if (status === 401 || status === 403)
-      mapped = new AuthenticationError(message, data);
+    else if (status === 401) mapped = new AuthenticationError(message, data);
+    else if (status === 403) mapped = new ForbiddenError(message, data);
     else if (status === 404) mapped = new NotFoundError(message, data);
     else if (status >= 500)
       mapped = new DataError(message, `HTTP_${status}`, data);

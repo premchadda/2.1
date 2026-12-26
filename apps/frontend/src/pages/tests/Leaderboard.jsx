@@ -44,6 +44,7 @@ import { toast } from "react-hot-toast";
 import Breadcrumb from "../../shared/components/common/Breadcrumb";
 import { AnimatedHero } from "../../shared/components";
 import { formatTime } from "../../shared/lib/format.js";
+import { exportToCSV } from "@trstprep/shared-config";
 
 const FONT_IMPORT = `
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
@@ -557,20 +558,7 @@ export default function Leaderboard() {
         toast.error("Nothing to export yet");
         return;
       }
-      const quoteCell = (c) => `"${String(c ?? "").replace(/"/g, '""')}"`;
-      const lines = rows.map((row) => row.map(quoteCell).join(","));
-      const csv = [columns.map(quoteCell).join(","), ...lines].join("\n");
-      const blob = new Blob(["\ufeff" + csv], {
-        type: "text/csv;charset=utf-8;",
-      });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${filename}.csv`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      exportToCSV(`${filename}.csv`, [columns, ...rows]);
       toast.success(`${rows.length} rows exported to CSV`);
     };
 
@@ -593,7 +581,9 @@ export default function Leaderboard() {
           (row) => `<tr>${row.map((c) => `<td>${esc(c)}</td>`).join("")}</tr>`,
         )
         .join("");
-      const printWin = window.open("", "_blank", "noopener");
+      // Do NOT pass "noopener" when writing to about:blank — per HTML spec
+      // that forces window.open() to return null. Clear opener immediately.
+      const printWin = window.open("", "_blank");
       if (!printWin) {
         toast.error("Pop-up blocked — allow pop-ups to export as PDF");
         return;

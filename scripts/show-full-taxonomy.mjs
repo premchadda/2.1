@@ -3,6 +3,7 @@ import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
 import dotenv from 'dotenv'
+import { buildPgSslConfig } from "./lib/pg-ssl.mjs";
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -12,7 +13,7 @@ dotenv.config({ path: path.join(__dirname, '..', 'apps', 'backend', '.env') })
 const dbUrl = process.env.DATABASE_URL
 const client = new pg.Client({ 
   connectionString: dbUrl,
-  ssl: process.env.PG_SSL_REJECT_UNAUTHORIZED === 'false' ? { rejectUnauthorized: false } : { rejectUnauthorized: true }
+  ssl: buildPgSslConfig(dbUrl)
 })
 await client.connect()
 

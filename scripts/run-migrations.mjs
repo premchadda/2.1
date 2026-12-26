@@ -17,12 +17,14 @@ import "../apps/backend/config/previewIsolation.js";
  *
  * ENV
  *   DATABASE_URL                 required (postgres:// or postgresql://)
- *   PG_SSL_REJECT_UNAUTHORIZED   "false" to accept a self-signed certificate
- *                                (default: reject; ignored for localhost)
+ *   PG_SSL_CA                    PEM Root CA bundle (literal \n escapes ok)
+ *   NODE_EXTRA_CA_CERTS          path to provider Root CA (e.g. prod-ca-2021.crt)
+ *   PG_SSL_REJECT_UNAUTHORIZED   "false" non-prod opt-out only (refused in prod)
  */
 import pg from "pg";
 import dotenv from "dotenv";
 import { requireDisposableDatabaseUrl } from "./disposable-database.mjs";
+import { buildPgSslConfig, stripSslQueryParams } from "./lib/pg-ssl.mjs";
 import { runMigrations } from "../apps/backend/src/infrastructure/database/migrationRunner.js";
 
 // Explicit disposable mode never reads repository .env files or remote URLs.
@@ -51,15 +53,15 @@ if (
 }
 
 // Local/CI Postgres (docker-compose services, GitHub Actions service containers)
-// has no TLS listener; hosted providers (Supabase) require it.
-const isLocal = /@(localhost|127\.0\.0\.1|host\.docker\.internal)[:/]/.test(
-  connectionString,
-);
-const ssl = isLocal
-  ? false
-  : { rejectUnauthorized: process.env.PG_SSL_REJECT_UNAUTHORIZED !== "false" };
+// has no TLS listener; hosted providers (Supabase) require verified TLS using
+// NODE_EXTRA_CA_CERTS or PG_SSL_CA.
+const ssl = buildPgSslConfig(connectionString);
 
-const pool = new pg.Pool({ connectionString, ssl, max: 2 });
+const pool = new pg.Pool({
+  connectionString: stripSslQueryParams(connectionString),
+  ssl,
+  max: 2,
+});
 
 try {
   console.log("[migrations] applying migrations…");

@@ -2,10 +2,10 @@
 
 > **Document Type:** Live Architectural Bible & System Encyclopedia  
 > **Repository:** `trstprep-monorepo` v2.1.0 (Turborepo + pnpm workspaces)  
-> **Current HEAD:** <span data-brain="head">8987899a</span>  
-> **Last Refreshed:** <span data-brain="refreshed">25 Dec 2026</span>  
-> **AST Knowledge Graph Coverage:** <span data-brain="graph_nodes">13222</span> Nodes · <span data-brain="graph_edges">30906</span> Edges · <span data-brain="graph_communities">619</span> Communities  
-> **Verification Status:** 126 Test Suites / 1,159 Tests Passing (100% GREEN) · 0 Lint Errors · <span data-brain="migration_files">197</span> Database Migrations
+> **Current HEAD:** <span data-brain="head">f0e1bcb9</span>  
+> **Last Refreshed:** <span data-brain="refreshed">26 Dec 2026</span>  
+> **AST Knowledge Graph Coverage:** <span data-brain="graph_nodes">14838</span> Nodes · <span data-brain="graph_edges">34346</span> Edges · <span data-brain="graph_communities">677</span> Communities  
+> **Verification Status:** 126 Test Suites / 1,159 Tests Passing (100% GREEN) · 0 Lint Errors · <span data-brain="migration_files">200</span> Database Migrations
 
 ---
 
@@ -30,26 +30,26 @@ Every metric below is wired to an AST extraction marker (`<span data-brain="key"
 
 | Metric Category           | Observable Signal             | Live Count / Marker                                              | Architectural Verification Source                     |
 | :------------------------ | :---------------------------- | :--------------------------------------------------------------- | :---------------------------------------------------- |
-| **Git Commit Reference**  | Monorepo HEAD                 | <span data-brain="head">8987899a</span>                          | `git rev-parse --short HEAD`                          |
-| **Last Synchronized**     | Build & Audit Date            | <span data-brain="refreshed">25 Dec 2026</span>                  | Automatic commit timestamp                            |
-| **Knowledge Graph Nodes** | Extracted Code Entities       | <span data-brain="graph_nodes">13222</span> nodes                | `graphify-out/graph.json`                             |
-| **Knowledge Graph Edges** | Semantic & Code Relationships | <span data-brain="graph_edges">30906</span> edges                | `graphify-out/graph.json`                             |
-| **Knowledge Communities** | Distinct Cluster Hubs         | <span data-brain="graph_communities">619</span> communities      | `graphify-out/GRAPH_REPORT.md`                        |
-| **Backend Source Files**  | Application Logic & Routes    | <span data-brain="backend_src_files">851</span> source files     | `apps/backend/src` tree walk                          |
+| **Git Commit Reference**  | Monorepo HEAD                 | <span data-brain="head">f0e1bcb9</span>                          | `git rev-parse --short HEAD`                          |
+| **Last Synchronized**     | Build & Audit Date            | <span data-brain="refreshed">26 Dec 2026</span>                  | Automatic commit timestamp                            |
+| **Knowledge Graph Nodes** | Extracted Code Entities       | <span data-brain="graph_nodes">14838</span> nodes                | `graphify-out/graph.json`                             |
+| **Knowledge Graph Edges** | Semantic & Code Relationships | <span data-brain="graph_edges">34346</span> edges                | `graphify-out/graph.json`                             |
+| **Knowledge Communities** | Distinct Cluster Hubs         | <span data-brain="graph_communities">677</span> communities      | `graphify-out/GRAPH_REPORT.md`                        |
+| **Backend Source Files**  | Application Logic & Routes    | <span data-brain="backend_src_files">859</span> source files     | `apps/backend/src` tree walk                          |
 | **API Route Files**       | Primary Route Handlers        | <span data-brain="backend_route_files">91</span> route files     | `apps/backend/src/api/routes`                         |
 | **Module Route Handlers** | Domain Micro-Routes           | <span data-brain="backend_module_route_files">33</span> files    | `apps/backend/src/modules/**/*.routes.js`             |
 | **Security & Middleware** | Composition Middlewares       | <span data-brain="backend_middleware">31</span> middleware files | `apps/backend/src/middleware`                         |
 | **Canonical API Mounts**  | `app.use('/api/...')` Mounts  | <span data-brain="api_mounts">75</span> mount points             | `apps/backend/src/app-port5001.js`                    |
-| **Database Migrations**   | Shipped Schema Evolutions     | <span data-brain="migration_files">197</span> migration files    | `apps/backend/src/infrastructure/database/migrations` |
-| **Frontend Source Files** | Learner SPA Codebase          | <span data-brain="frontend_src_files">439</span> source files    | `apps/frontend/src` tree walk                         |
+| **Database Migrations**   | Shipped Schema Evolutions     | <span data-brain="migration_files">200</span> migration files    | `apps/backend/src/infrastructure/database/migrations` |
+| **Frontend Source Files** | Learner SPA Codebase          | <span data-brain="frontend_src_files">440</span> source files    | `apps/frontend/src` tree walk                         |
 | **Frontend Page Views**   | Routed Page Components        | <span data-brain="frontend_pages">128</span> page files          | `apps/frontend/src/pages/**/*.jsx`                    |
-| **Admin Source Files**    | Operations Console Codebase   | <span data-brain="admin_src_files">299</span> source files       | `apps/admin-panel/src` tree walk                      |
+| **Admin Source Files**    | Operations Console Codebase   | <span data-brain="admin_src_files">300</span> source files       | `apps/admin-panel/src` tree walk                      |
 | **Maintenance Scripts**   | CLI, Audits, Sync Tools       | <span data-brain="scripts_files">242</span> scripts              | `scripts/` directory                                  |
-| **Core God-Node: App**    | Composition Root Centrality   | <span data-brain="node_app_port5001">252</span> edges            | `apps/backend/src/app-port5001.js`                    |
+| **Core God-Node: App**    | Composition Root Centrality   | <span data-brain="node_app_port5001">317</span> edges            | `apps/backend/src/app-port5001.js`                    |
 | **Core God-Node: DB**     | `dbHelpers` Utility Edges     | <span data-brain="node_dbhelpers">141</span> edges               | `infrastructure/database/postgres-helpers.js`         |
-| **Core God-Node: Auth**   | `protect()` Authentication    | <span data-brain="node_protect">148</span> edges                 | `middleware/auth.middleware.js`                       |
-| **Core God-Node: Pool**   | Connection Pool Hub           | <span data-brain="node_pool">102</span> edges                    | `infrastructure/database/postgres-helpers.js`         |
-| **Core God-Node: Admin**  | `admin()` Guard Middleware    | <span data-brain="node_admin">103</span> edges                   | `middleware/auth.middleware.js`                       |
+| **Core God-Node: Auth**   | `protect()` Authentication    | <span data-brain="node_protect">127</span> edges                 | `middleware/auth.middleware.js`                       |
+| **Core God-Node: Pool**   | Connection Pool Hub           | <span data-brain="node_pool">104</span> edges                    | `infrastructure/database/postgres-helpers.js`         |
+| **Core God-Node: Admin**  | `admin()` Guard Middleware    | <span data-brain="node_admin">86</span> edges                    | `middleware/auth.middleware.js`                       |
 | **Core God-Node: Client** | `DataService` Frontend API    | <span data-brain="node_dataservice">23</span> edges              | `frontend/src/shared/lib/dataService.js`              |
 | **Core God-Node: Redis**  | `getRedisClient()` Cache Hub  | <span data-brain="node_getredisclient">60</span> edges           | `cache/redisClient.js`                                |
 
@@ -449,7 +449,7 @@ sequenceDiagram
 
 ## Database Architecture & 164 Tables Schema Dictionary
 
-The database is built on PostgreSQL 16 (Supabase managed) utilizing the `pgvector` extension for embedding storage. Database migrations are numbered sequentially from `000` to `153` (<span data-brain="migration_files">197</span> physical files on disk).
+The database is built on PostgreSQL 17 (Supabase managed; CI uses `supabase/postgres:17.6.1.063`) utilizing the `pgvector` extension for embedding storage. Database migrations are numbered from `000` to `209` with retired gaps `004–017` (<span data-brain="migration_files">200</span> physical files on disk).
 
 ### Core Schema Entity-Relationship Map:
 

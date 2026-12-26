@@ -36,8 +36,12 @@ function suppressProxyErrors() {
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "");
   const backendUrl = env.VITE_BACKEND_URL || "http://localhost:5001";
+  // Default "/" for dedicated subdomain/port deploys; set VITE_ADMIN_BASE=/admin/
+  // when serving behind a single-vhost /admin reverse-proxy subpath.
+  const base = env.VITE_ADMIN_BASE || "/";
 
   return {
+    base,
     plugins: [
       suppressProxyErrors(),
       stripLegacyKatexFonts(),
@@ -173,11 +177,15 @@ export default defineConfig(({ mode }) => {
       exclude: ["@trstprep/shared-config", "@trstprep/shared-hooks"],
     },
     resolve: {
-      dedupe: ["react", "react-dom"],
+      dedupe: ["react", "react-dom", "react-router-dom", "react-router"],
       alias: {
         "@trstprep/shared-hooks": path.resolve(
           __dirname,
           "../../packages/shared-hooks",
+        ),
+        "@trstprep/shared-config/ErrorBoundary": path.resolve(
+          __dirname,
+          "../../packages/shared-config/src/ErrorBoundary.jsx",
         ),
         "@trstprep/shared-config": path.resolve(
           __dirname,
@@ -244,14 +252,23 @@ export default defineConfig(({ mode }) => {
         },
       },
     },
-    esbuild:
-      mode === "production" ? { drop: ["console", "debugger"] } : undefined,
     build: {
       outDir: "dist",
       sourcemap: false,
-      rollupOptions: {
+      cssMinify: "lightningcss",
+      rolldownOptions: {
         output: {
-          manualChunks: (id) => webManualChunkName(id, "admin-panel"),
+          minify:
+            mode === "production"
+              ? { compress: { dropConsole: true, dropDebugger: true } }
+              : undefined,
+          codeSplitting: {
+            groups: [
+              {
+                name: (id) => webManualChunkName(id, "admin-panel"),
+              },
+            ],
+          },
         },
       },
     },

@@ -81,12 +81,30 @@ export const DomainEventSchemas = {
   notification_sent: NotificationSentSchema,
 };
 
+const compileSchema = (schema) => {
+  if (typeof z.compile !== "function") return schema;
+  try {
+    return z.compile(schema);
+  } catch {
+    return schema;
+  }
+};
+
+const CompiledDomainEventSchemas = Object.freeze(
+  Object.fromEntries(
+    Object.entries(DomainEventSchemas).map(([key, schema]) => [
+      key,
+      compileSchema(schema),
+    ]),
+  ),
+);
+
 /**
  * Validates outbox event payload against schema contract.
  * Returns validated payload and contract event_version.
  */
 export const validateDomainEvent = (eventType, payload) => {
-  const schema = DomainEventSchemas[eventType];
+  const schema = CompiledDomainEventSchemas[eventType];
   if (!schema) {
     throw new Error(`[Event Taxonomy] Unknown domain event type: ${eventType}`);
   }

@@ -27,6 +27,7 @@ async function handleGetSettings(req, res) {
       error?.message,
     );
     res.set("X-Settings-Fallback", "1");
+    res.set("X-Cache-Skip", "1");
     res.set("Cache-Control", "no-store");
     res.json({
       success: true,

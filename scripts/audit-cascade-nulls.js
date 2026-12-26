@@ -3,6 +3,7 @@ import pg from "pg";
 import path from "path";
 import fs from "fs";
 import { fileURLToPath } from "url";
+import { buildPgSslConfig } from "./lib/pg-ssl.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -27,13 +28,17 @@ if (!connectionString) {
 
 const pool = new pg.Pool({
   connectionString,
-  ssl: process.env.NODE_ENV === "production" ? { rejectUnauthorized: true } : { rejectUnauthorized: false }
+  ssl: buildPgSslConfig(),
 });
 
 async function runCascadeNullAudit() {
-  console.log("================================================================");
+  console.log(
+    "================================================================",
+  );
   console.log("🔍 TRSTPREP DATABASE CASCADE & RELATIVE FOREIGN KEY AUDIT");
-  console.log("================================================================\n");
+  console.log(
+    "================================================================\n",
+  );
 
   const client = await pool.connect();
 
@@ -68,7 +73,7 @@ async function runCascadeNullAudit() {
     `);
 
     const fkMap = new Map();
-    fkRes.rows.forEach(fk => {
+    fkRes.rows.forEach((fk) => {
       const key = `${fk.table_name}.${fk.column_name}`;
       fkMap.set(key, fk);
     });
@@ -111,7 +116,7 @@ async function runCascadeNullAudit() {
     const auditCountsRes = await client.query(dynamicSql);
     const auditCounts = auditCountsRes[1].rows;
 
-    const fullResults = auditCounts.map(row => {
+    const fullResults = auditCounts.map((row) => {
       const fkInfo = fkMap.get(`${row.table_name}.${row.column_name}`);
       return {
         table_name: row.table_name,
@@ -123,48 +128,72 @@ async function runCascadeNullAudit() {
         null_pct: ((row.null_rows / row.total_rows) * 100).toFixed(1) + "%",
         has_fk: !!fkInfo,
         foreign_table: fkInfo ? fkInfo.foreign_table_name : "NO_FK_CONSTRAINT",
-        delete_rule: fkInfo ? fkInfo.delete_rule : "NO_FK_CONSTRAINT"
+        delete_rule: fkInfo ? fkInfo.delete_rule : "NO_FK_CONSTRAINT",
       };
     });
 
-    console.log("----------------------------------------------------------------");
+    console.log(
+      "----------------------------------------------------------------",
+    );
     console.log("1. AUDIT OF NULL VALUES IN FOREIGN KEYS & RELATIVE COLUMNS");
-    console.log("----------------------------------------------------------------\n");
+    console.log(
+      "----------------------------------------------------------------\n",
+    );
 
-    const columnsWithNulls = fullResults.filter(r => r.null_rows > 0);
-    console.log(`Found ${columnsWithNulls.length} relative/foreign key columns containing NULL values:\n`);
+    const columnsWithNulls = fullResults.filter((r) => r.null_rows > 0);
+    console.log(
+      `Found ${columnsWithNulls.length} relative/foreign key columns containing NULL values:\n`,
+    );
 
-    console.table(columnsWithNulls.map(r => ({
-      "Table": r.table_name,
-      "Column": r.column_name,
-      "Nullable": r.is_nullable,
-      "Total Rows": r.total_rows,
-      "NULL Count": r.null_rows,
-      "NULL %": r.null_pct,
-      "FK Target": r.foreign_table,
-      "On Delete Action": r.delete_rule
-    })));
+    console.table(
+      columnsWithNulls.map((r) => ({
+        Table: r.table_name,
+        Column: r.column_name,
+        Nullable: r.is_nullable,
+        "Total Rows": r.total_rows,
+        "NULL Count": r.null_rows,
+        "NULL %": r.null_pct,
+        "FK Target": r.foreign_table,
+        "On Delete Action": r.delete_rule,
+      })),
+    );
 
-    console.log("\n----------------------------------------------------------------");
+    console.log(
+      "\n----------------------------------------------------------------",
+    );
     console.log("2. AUDIT OF COLUMNS WITH NO FOREIGN KEY OR NO CASCADE");
-    console.log("----------------------------------------------------------------\n");
+    console.log(
+      "----------------------------------------------------------------\n",
+    );
 
-    const missingFkOrCascade = fullResults.filter(r => !r.has_fk || (r.delete_rule !== "CASCADE" && r.delete_rule !== "SET NULL"));
-    console.log(`Found ${missingFkOrCascade.length} foreign key / relative columns lacking FK or ON DELETE CASCADE:\n`);
+    const missingFkOrCascade = fullResults.filter(
+      (r) =>
+        !r.has_fk ||
+        (r.delete_rule !== "CASCADE" && r.delete_rule !== "SET NULL"),
+    );
+    console.log(
+      `Found ${missingFkOrCascade.length} foreign key / relative columns lacking FK or ON DELETE CASCADE:\n`,
+    );
 
-    console.table(missingFkOrCascade.slice(0, 30).map(r => ({
-      "Table": r.table_name,
-      "Column": r.column_name,
-      "Nullable": r.is_nullable,
-      "Total Rows": r.total_rows,
-      "NULL Count": r.null_rows,
-      "FK Target": r.foreign_table,
-      "On Delete Action": r.delete_rule
-    })));
+    console.table(
+      missingFkOrCascade.slice(0, 30).map((r) => ({
+        Table: r.table_name,
+        Column: r.column_name,
+        Nullable: r.is_nullable,
+        "Total Rows": r.total_rows,
+        "NULL Count": r.null_rows,
+        "FK Target": r.foreign_table,
+        "On Delete Action": r.delete_rule,
+      })),
+    );
 
-    console.log("\n----------------------------------------------------------------");
+    console.log(
+      "\n----------------------------------------------------------------",
+    );
     console.log("3. DEEP DERIVATION ANALYSIS FOR NULL RELATIVE FIELDS");
-    console.log("----------------------------------------------------------------\n");
+    console.log(
+      "----------------------------------------------------------------\n",
+    );
 
     // Questions Table Null Hierarchy
     const qAnalysis = await client.query(`
@@ -181,29 +210,49 @@ async function runCascadeNullAudit() {
     console.log("📌 Questions Null Summary:", qAnalysis.rows[0]);
 
     // Questions derivable subject_id from subject_chapters
-    const qDeriveSubjectFromChapter = await client.query(`
+    const qDeriveSubjectFromChapter = await client
+      .query(
+        `
       SELECT 
         COUNT(DISTINCT q.id) as questions_with_null_subject_and_valid_chapter,
         COUNT(DISTINCT CASE WHEN c.subject_id IS NOT NULL THEN q.id END) as derivable_subject_from_chapter
       FROM questions q
       JOIN subject_chapters c ON q.chapter_id = c.id
       WHERE q.subject_id IS NULL;
-    `).catch(err => ({ error: err.message }));
-    console.log("📌 Questions Derivable Subject from Chapter:", qDeriveSubjectFromChapter.rows ? qDeriveSubjectFromChapter.rows[0] : qDeriveSubjectFromChapter.error);
+    `,
+      )
+      .catch((err) => ({ error: err.message }));
+    console.log(
+      "📌 Questions Derivable Subject from Chapter:",
+      qDeriveSubjectFromChapter.rows
+        ? qDeriveSubjectFromChapter.rows[0]
+        : qDeriveSubjectFromChapter.error,
+    );
 
     // Questions derivable subject_id / chapter_id from subject_topics
-    const qDeriveChapterFromTopic = await client.query(`
+    const qDeriveChapterFromTopic = await client
+      .query(
+        `
       SELECT 
         COUNT(DISTINCT q.id) as questions_with_null_chapter_and_valid_topic,
         COUNT(DISTINCT CASE WHEN t.chapter_id IS NOT NULL THEN q.id END) as derivable_chapter_from_topic
       FROM questions q
       JOIN subject_topics t ON q.topic_id = t.id
       WHERE q.chapter_id IS NULL;
-    `).catch(err => ({ error: err.message }));
-    console.log("📌 Questions Derivable Chapter from Topic:", qDeriveChapterFromTopic.rows ? qDeriveChapterFromTopic.rows[0] : qDeriveChapterFromTopic.error);
+    `,
+      )
+      .catch((err) => ({ error: err.message }));
+    console.log(
+      "📌 Questions Derivable Chapter from Topic:",
+      qDeriveChapterFromTopic.rows
+        ? qDeriveChapterFromTopic.rows[0]
+        : qDeriveChapterFromTopic.error,
+    );
 
     // Questions derivable category_id / series_id from test_questions -> tests
-    const qDeriveFromTests = await client.query(`
+    const qDeriveFromTests = await client
+      .query(
+        `
       SELECT 
         COUNT(DISTINCT q.id) as questions_in_test_questions,
         COUNT(DISTINCT CASE WHEN q.category_id IS NULL AND t.category_id IS NOT NULL THEN q.id END) as derivable_category_from_tests,
@@ -211,38 +260,60 @@ async function runCascadeNullAudit() {
       FROM questions q
       JOIN test_questions tq ON q.id = tq.question_id
       JOIN tests t ON tq.test_id = t.id;
-    `).catch(err => ({ error: err.message }));
-    console.log("📌 Questions Derivable Relative Values from Tests:", qDeriveFromTests.rows ? qDeriveFromTests.rows[0] : qDeriveFromTests.error);
+    `,
+      )
+      .catch((err) => ({ error: err.message }));
+    console.log(
+      "📌 Questions Derivable Relative Values from Tests:",
+      qDeriveFromTests.rows ? qDeriveFromTests.rows[0] : qDeriveFromTests.error,
+    );
 
     // Test_sections derivable category_id / series_id / stage_id from tests
-    const secDeriveFromTests = await client.query(`
+    const secDeriveFromTests = await client
+      .query(
+        `
       SELECT 
         COUNT(DISTINCT ts.id) as sections_with_null_category,
         COUNT(DISTINCT CASE WHEN t.category_id IS NOT NULL THEN ts.id END) as derivable_category_from_tests
       FROM test_sections ts
       JOIN tests t ON ts.test_id = t.id
       WHERE ts.category_id IS NULL;
-    `).catch(err => ({ error: err.message }));
-    console.log("📌 Test Sections Derivable Category from Parent Test:", secDeriveFromTests.rows ? secDeriveFromTests.rows[0] : secDeriveFromTests.error);
+    `,
+      )
+      .catch((err) => ({ error: err.message }));
+    console.log(
+      "📌 Test Sections Derivable Category from Parent Test:",
+      secDeriveFromTests.rows
+        ? secDeriveFromTests.rows[0]
+        : secDeriveFromTests.error,
+    );
 
     // Subject_topics derivable chapter_id / subject_id from parent_topic_id
-    const topicDeriveFromParentTopic = await client.query(`
+    const topicDeriveFromParentTopic = await client
+      .query(
+        `
       SELECT 
         COUNT(DISTINCT t.id) as topics_with_null_chapter,
         COUNT(DISTINCT CASE WHEN pt.chapter_id IS NOT NULL THEN t.id END) as derivable_chapter_from_parent_topic
       FROM subject_topics t
       JOIN subject_topics pt ON t.parent_topic_id = pt.id
       WHERE t.chapter_id IS NULL;
-    `).catch(err => ({ error: err.message }));
-    console.log("📌 Topics Derivable Chapter from Parent Topic:", topicDeriveFromParentTopic.rows ? topicDeriveFromParentTopic.rows[0] : topicDeriveFromParentTopic.error);
-
+    `,
+      )
+      .catch((err) => ({ error: err.message }));
+    console.log(
+      "📌 Topics Derivable Chapter from Parent Topic:",
+      topicDeriveFromParentTopic.rows
+        ? topicDeriveFromParentTopic.rows[0]
+        : topicDeriveFromParentTopic.error,
+    );
   } finally {
     client.release();
     await pool.end();
   }
 }
 
-runCascadeNullAudit().catch(err => {
+runCascadeNullAudit().catch((err) => {
   console.error("Fatal error in cascade null audit:", err);
   process.exit(1);
 });

@@ -74,7 +74,7 @@ const getDoubtsColumns = async () => {
   const colCheck = await pool.query(`
     SELECT column_name 
     FROM information_schema.columns 
-    WHERE table_name = 'doubts'
+    WHERE table_schema = 'public' AND table_name = 'doubts'
   `);
   doubtsColumnsCache = new Set(colCheck.rows.map((r) => r.column_name));
   return doubtsColumnsCache;
@@ -116,9 +116,14 @@ router.get(
         conditions.push(`d.is_flagged = true`);
       }
       if (search) {
-        conditions.push(
-          `(d.title ILIKE $${i} OR d.description ILIKE $${i} OR u.name ILIKE $${i})`,
-        );
+        const searchFields = [
+          "d.title ILIKE $" + i,
+          "d.description ILIKE $" + i,
+        ];
+        if (cols.has("user_id") || cols.has("userId")) {
+          searchFields.push("u.name ILIKE $" + i);
+        }
+        conditions.push(`(${searchFields.join(" OR ")})`);
         values.push(`%${search}%`);
         i++;
       }
@@ -145,11 +150,10 @@ router.get(
       const total = countResult.rows[0]?.total || 0;
       const totalPages = Math.ceil(total / limit) || 1;
 
-      // Fetch page
+      // Fetch page (omit user_email at SQL layer rather than selecting and deleting PII)
       const pageResult = await pool.query(
         `SELECT d.*,
-              u.name AS user_name,
-              u.email AS user_email
+              u.name AS user_name
        FROM doubts d
        ${userJoinClause}
        ${whereClause}
@@ -158,7 +162,6 @@ router.get(
         [...values, limit, offset],
       );
 
-      // Sanitize user PII from doubt records
       const data = pageResult.rows.map((row) => {
         const safeRow = { ...row };
         delete safeRow.userEmail;
@@ -218,10 +221,16 @@ router.put("/doubts/:id/status", async (req, res) => {
         updatedAt: new Date().toISOString(),
       });
     } catch {
-      // Fallback to raw SQL
+      // Fallback to raw SQL only for numeric IDs (avoid 22P02 on public_id strings)
+      const numericId = Number.parseInt(doubt.id ?? id, 10);
+      if (!Number.isInteger(numericId) || numericId <= 0) {
+        return res
+          .status(404)
+          .json({ success: false, message: "Doubt not found" });
+      }
       await pool.query(
         "UPDATE doubts SET status = $1, updated_at = $2 WHERE id = $3",
-        [status, new Date().toISOString(), id],
+        [status, new Date().toISOString(), numericId],
       );
     }
 

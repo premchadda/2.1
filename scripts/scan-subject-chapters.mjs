@@ -2,7 +2,8 @@ import dotenv from 'dotenv';
 dotenv.config({ path: 'apps/backend/.env' });
 import pg from 'pg';
 import fs from 'fs';
-const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } });
+import { buildPgSslConfig } from "./lib/pg-ssl.mjs";
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, ssl: buildPgSslConfig(process.env.DATABASE_URL) });
 
 async function main() {
   console.log("=== SCANNING ALL CHAPTERS AND TOPICS PER SUBJECT ===");

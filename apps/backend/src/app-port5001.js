@@ -145,7 +145,6 @@ import { maintenanceMiddleware } from "./middleware/maintenance.middleware.js";
 import { createHttpsRedirectMiddleware } from "./middleware/httpsRedirect.middleware.js";
 import { createUploadLimiter } from "./middleware/uploadRateLimit.js";
 import { setupSwagger } from "./api/docs/swagger.js";
-import fortskyRoutes from "./api/routes/fortspy.js";
 import importRoutes from "./modules/import/bulkImport.routes.js";
 import adaptiveTestRoutes from "./modules/adaptive/adaptiveTest.routes.js";
 import aiMentorRoutes from "./modules/ai/aiMentor.routes.js";
@@ -238,7 +237,6 @@ const missingEnvVars = requiredEnvVars.filter((v) => !process.env[v]);
 if (missingEnvVars.length > 0) {
   const errMsg = `❌ Missing required environment variable(s): ${missingEnvVars.join(", ")}. Please set them in your deployment dashboard.`;
   logger.error(errMsg);
-  logger.error(errMsg);
   process.exit(1);
 }
 
@@ -292,6 +290,9 @@ if (process.env.SENTRY_DSN) {
 }
 
 const app = express();
+// Preserve Express 4 nested query-string semantics (qs) when running Express 5
+// (which otherwise defaults query parser to "simple").
+app.set("query parser", "extended");
 const PORT = process.env.PORT || 5001;
 const isProduction = process.env.NODE_ENV === "production";
 
@@ -547,7 +548,6 @@ const GENERAL_RATE_LIMIT_MAX = parseInt(
   process.env.GENERAL_RATE_LIMIT_MAX || "1000",
   10,
 );
-const isDev = process.env.NODE_ENV === "development";
 
 const generalLimiter = rateLimit({
   windowMs: RATE_LIMIT_WINDOW_MS,
@@ -575,14 +575,6 @@ const AUTH_RATE_LIMIT_MAX = parseInt(
   process.env.AUTH_RATE_LIMIT_MAX || (isProduction ? "20" : "10000"),
   10,
 );
-const ADMIN_RATE_LIMIT_WINDOW_MS = parseInt(
-  process.env.ADMIN_RATE_LIMIT_WINDOW_MS || "900000",
-  10,
-);
-const ADMIN_RATE_LIMIT_MAX = parseInt(
-  process.env.ADMIN_RATE_LIMIT_MAX || "500",
-  10,
-);
 
 const authLimiter = rateLimit({
   windowMs: AUTH_RATE_LIMIT_WINDOW_MS,
@@ -598,19 +590,6 @@ const authLimiter = rateLimit({
     req.path === "/health" ||
     req.path === "/healthz" ||
     (req.method === "GET" && (req.path === "/me" || req.path === "/csrf")),
-});
-
-const adminLimiter = rateLimit({
-  windowMs: ADMIN_RATE_LIMIT_WINDOW_MS,
-  max: isDev ? ADMIN_RATE_LIMIT_MAX * 100 : ADMIN_RATE_LIMIT_MAX,
-  message: {
-    success: false,
-    message: "Too many admin requests, please try again later.",
-  },
-  standardHeaders: true,
-  legacyHeaders: false,
-  skip: (req) => isUserAdminRequest(req) || isDev,
-  keyGenerator: (req) => `admin-ip-${getClientIp(req)}`,
 });
 
 const CATALOG_RATE_LIMIT_WINDOW_MS = parseInt(
@@ -649,6 +628,13 @@ app.put("/api/users/profile", express.json({ limit: "10mb" }));
 // OBS-03: Global body limit is 1MB; larger JSON routes must mount their parser above this line.
 app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ extended: true, limit: "1mb" }));
+// Express 5 / body-parser 2 leaves req.body undefined when Content-Type is
+// absent (Express 4 defaulted to {}). Normalize after express.raw() above so
+// raw Buffer webhooks remain intact while destructuring handlers never 500.
+app.use((req, _res, next) => {
+  if (req.body === undefined) req.body = {};
+  next();
+});
 app.use(cookieParser());
 // Capture a server-side receipt timestamp after parsing the complete body,
 // before rate limiting or CSRF/DB work. Network upload time is not exempt.
@@ -888,11 +874,12 @@ app.use(
         ) {
           const files = fs
             .readdirSync(avatarsDir)
-            .filter((f) =>
+            .filter(
+              (f) =>
                 f.startsWith(`avatar_${userId}_`) &&
                 isPublicProfilePath(`/avatars/${f}`) &&
                 safeProfileFile(path.join(avatarsDir, f)),
-              );
+            );
           if (files.length > 0) {
             return res.sendFile(path.join(avatarsDir, files[files.length - 1]));
           }
@@ -937,11 +924,12 @@ app.use(
         ) {
           const files = fs
             .readdirSync(avatarsDir)
-            .filter((f) =>
+            .filter(
+              (f) =>
                 f.startsWith(`banner_${userId}_`) &&
                 isPublicProfilePath(`/avatars/${f}`) &&
                 safeProfileFile(path.join(avatarsDir, f)),
-              );
+            );
           if (files.length > 0) {
             return res.sendFile(path.join(avatarsDir, files[files.length - 1]));
           }
@@ -1345,8 +1333,12 @@ app.use("/api/adaptive", validateCsrfToken, adaptiveTestRoutes);
 app.use("/api/ai/mentor", validateCsrfToken, aiMentorRoutes);
 app.use("/api/ai/explanation", validateCsrfToken, aiExplanationRoutes);
 app.use("/api/ai/logs", validateCsrfToken, aiGenerationLogRoutes);
-app.use("/api/adaptive-difficulty", adaptiveDifficultyRoutes);
-app.use("/api/topic-analytics", topicAnalyticsRoutes);
+app.use(
+  "/api/adaptive-difficulty",
+  validateCsrfToken,
+  adaptiveDifficultyRoutes,
+);
+app.use("/api/topic-analytics", validateCsrfToken, topicAnalyticsRoutes);
 app.use("/api/weak-areas", weakAreaDetectionRoutes);
 app.use("/api/live-mock", validateCsrfToken, liveMockRoutes);
 // NOTE: /api/live-tests is intentionally NOT mounted here. The identical
@@ -1356,7 +1348,7 @@ app.use("/api/live-mock", validateCsrfToken, liveMockRoutes);
 app.use("/api/ranking", rankingRoutes);
 app.use("/api/smart-revision", validateCsrfToken, smartRevisionRoutes);
 app.use("/api/revision", validateCsrfToken, smartRevisionRoutes);
-app.use("/api/search/questions", questionSearchRoutes);
+app.use("/api/search/questions", validateCsrfToken, questionSearchRoutes);
 app.use("/api/search/vector", validateCsrfToken, vectorSearchRoutes);
 app.use("/api/test-templates", validateCsrfToken, testTemplateRoutes);
 app.use("/api/question-builder", questionBuilderRoutes);
@@ -1364,10 +1356,10 @@ app.use("/api/test-builder", validateCsrfToken, testBuilderRoutes);
 app.use("/api/sections", validateCsrfToken, sectionRoutes);
 app.use("/api/study-materials", studyRoutes);
 app.use("/api/kb", kbPublicRoutes);
-app.use("/api/certificates", certificatesRoutes);
+app.use("/api/certificates", validateCsrfToken, certificatesRoutes);
 app.use("/api/assets", assetRoutes);
 
-// Certificate Generation & Verification Engine
+// Certificate Generation Engine (public verification lives in certificatesRoutes GET /verify/:hash)
 app.get("/api/certificates/:attemptId", protect, async (req, res) => {
   try {
     const result = await certificateService.generateCertificate(
@@ -1376,16 +1368,6 @@ app.get("/api/certificates/:attemptId", protect, async (req, res) => {
     );
     if (!result.success)
       return res.status(result.statusCode || 400).json(result);
-    res.json(result);
-  } catch (err) {
-    res
-      .status(500)
-      .json({ success: false, message: sanitizeErrorMessage(err) });
-  }
-});
-app.get("/api/certificates/verify/:hash", async (req, res) => {
-  try {
-    const result = await certificateService.verifyCertificate(req.params.hash);
     res.json(result);
   } catch (err) {
     res
@@ -1805,10 +1787,17 @@ process.on("uncaughtException", (error) =>
 );
 process.on("unhandledRejection", (reason) => {
   const msg = String(reason?.message || reason || "");
+  const stack = String(reason?.stack || "");
+  const isRedisError =
+    /ioredis|redisClient/i.test(stack) ||
+    reason?.name === "MaxRetriesPerRequestError" ||
+    reason?.name === "ReplyError" ||
+    msg.includes("enableOfflineQueue");
   if (
-    msg.includes("Command timed out") ||
-    msg.includes("Connection is closed") ||
-    msg.includes("enableOfflineQueue")
+    isRedisError &&
+    (msg.includes("Command timed out") ||
+      msg.includes("Connection is closed") ||
+      msg.includes("enableOfflineQueue"))
   ) {
     logger.warn(
       { err: reason },

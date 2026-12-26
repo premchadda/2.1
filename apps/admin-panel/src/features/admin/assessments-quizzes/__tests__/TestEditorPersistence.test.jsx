@@ -25,6 +25,9 @@ vi.mock("../../../../shared/lib/dataService", () => ({
   adminAPI: {
     apiClient: { get: mocks.get },
     updateTest: mocks.update,
+    getSectionsForTest: vi.fn(async () => ({
+      data: { success: true, data: [], ownedSections: [] },
+    })),
   },
 }));
 

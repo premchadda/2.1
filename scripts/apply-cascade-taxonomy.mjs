@@ -2,6 +2,7 @@ import { fileURLToPath } from 'url';
 import path from 'path';
 import fs from 'fs';
 import pg from 'pg';
+import { buildPgSslConfig } from "./lib/pg-ssl.mjs";
 
 const { Client } = pg;
 const __filename = fileURLToPath(import.meta.url);
@@ -33,7 +34,7 @@ if (fs.existsSync(envPath)) {
   console.log('Connecting to PostgreSQL to apply Cascade FK Taxonomy migration...');
   const client = new Client({
     connectionString: process.env.DATABASE_URL,
-    ssl: { rejectUnauthorized: false },
+    ssl: buildPgSslConfig(process.env.DATABASE_URL),
     statement_timeout: 0,
     query_timeout: 0
   });

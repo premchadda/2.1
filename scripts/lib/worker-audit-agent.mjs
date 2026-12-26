@@ -18,6 +18,7 @@ import {
 } from './questionTaxonomyClassifier.mjs';
 import { RULE_TAXONOMY_MAP, resolveRuleTaxonomy } from './ruleTaxonomyMap.mjs';
 import { classifyBatch } from '../../apps/backend/src/services/taxonomyClassifier.service.mjs';
+import { buildPgSslConfig } from "./pg-ssl.mjs";
 
 // CLI Args
 const args = process.argv.slice(2);
@@ -186,7 +187,7 @@ function scoreCandidateTaxonomy(combinedText, chapters, topicsByChapter, subtopi
 async function run() {
   const pool = new pg.Pool({
     connectionString: process.env.DATABASE_READ_URL || process.env.DATABASE_URL,
-    ssl: { rejectUnauthorized: false },
+    ssl: buildPgSslConfig(process.env.DATABASE_READ_URL || process.env.DATABASE_URL),
     max: 3,
   });
 

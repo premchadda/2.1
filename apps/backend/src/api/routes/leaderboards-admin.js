@@ -23,8 +23,8 @@ import {
   recalculateDailyLeaderboard,
   recalculateWeeklyLeaderboard,
 } from "../../services/core/leaderboardService.js";
+import { getLeaderboardDateWindow } from "../../services/core/leaderboardDateWindow.js";
 import { invalidateResponseCache } from "../../middleware/responseCache.middleware.js";
-import logger from "../../infrastructure/logger/logger.js";
 
 const invalidateLeaderboardCaches = () => {
   Promise.allSettled([
@@ -57,71 +57,72 @@ router.use(auditMiddleware({ includeBody: true }));
 router.get(["/admin/attempts", "/attempts"], async (req, res) => {
   try {
     const { testId, seriesId, limit = 50 } = req.query;
+    const safeLimit = Math.min(Math.max(parseInt(limit, 10) || 50, 1), 500);
 
-    // Fetch completed attempts
-    const query = { isCompleted: true, is_deleted: false };
-    if (testId) query.testId = testId;
-    if (seriesId) query.seriesId = seriesId;
-
-    const attempts = await dbHelpers.find("attempts", query);
-
-    // Aggregate by user - get best score per user
-    const userBest = {};
-    attempts.forEach((attempt) => {
-      const userId = attempt.userId;
-      if (!userId) return;
-
-      const score = parseFloat(attempt.score) || 0;
-      if (!userBest[userId] || score > userBest[userId].score) {
-        userBest[userId] = {
-          userId,
-          score,
-          totalAttempts: 1,
-          timeSpent: attempt.timeTaken || attempt.timeSpent || 0,
-          testId: attempt.testId,
-          seriesId: attempt.seriesId,
-          lastAttempt: attempt.submittedAt || attempt.createdAt,
-        };
-      } else {
-        userBest[userId].totalAttempts++;
-      }
-    });
-
-    // Sort by score, then by time
-    const sorted = Object.values(userBest)
-      .sort((a, b) => {
-        if (b.score !== a.score) return b.score - a.score;
-        return (a.timeSpent || 0) - (b.timeSpent || 0);
-      })
-      .slice(0, parseInt(limit));
-
-    // Populate user names & emails
-    const userIds = sorted.map((e) => e.userId).filter(Boolean);
-    const userMap = {};
-    if (userIds.length > 0) {
-      try {
-        const usersRes = await pool.query(
-          `SELECT id, name, email FROM users WHERE id = ANY($1::int[])`,
-          [userIds.map((id) => parseInt(id, 10)).filter((id) => !isNaN(id))],
-        );
-        usersRes.rows.forEach((u) => {
-          userMap[u.id] = u;
-        });
-      } catch (e) {
-        logger.warn(
-          "Failed to fetch user profiles for leaderboard rankings:",
-          e?.message,
-        );
-      }
+    const conditions = [
+      "a.is_completed = true",
+      "NOT COALESCE(a.is_deleted, false)",
+    ];
+    const params = [];
+    if (testId) {
+      params.push(String(testId));
+      conditions.push(`a.test_id::text = $${params.length}`);
     }
+    if (seriesId) {
+      params.push(String(seriesId));
+      conditions.push(`t.series_id::text = $${params.length}`);
+    }
+    const whereSql = conditions.join(" AND ");
 
-    const total = sorted.length || 1;
-    const rankings = sorted.map((entry, index) => ({
-      ...entry,
+    const [summaryRes, rankingsRes] = await Promise.all([
+      pool.query(
+        `SELECT COUNT(*)::int AS total_attempts,
+                COUNT(DISTINCT a.user_id)::int AS unique_users
+           FROM attempts a
+           LEFT JOIN tests t ON t.id = a.test_id
+          WHERE ${whereSql} AND a.user_id IS NOT NULL`,
+        params,
+      ),
+      pool.query(
+        `WITH user_agg AS (
+           SELECT
+             a.user_id,
+             COUNT(*)::int AS total_attempts,
+             (ARRAY_AGG(COALESCE(a.score::float, 0) ORDER BY COALESCE(a.score::float, 0) DESC, COALESCE(a.time_spent, 0) ASC, a.id ASC))[1] AS score,
+             (ARRAY_AGG(COALESCE(a.time_spent, 0) ORDER BY COALESCE(a.score::float, 0) DESC, COALESCE(a.time_spent, 0) ASC, a.id ASC))[1] AS time_spent,
+             (ARRAY_AGG(a.test_id ORDER BY COALESCE(a.score::float, 0) DESC, COALESCE(a.time_spent, 0) ASC, a.id ASC))[1] AS test_id,
+             (ARRAY_AGG(t.series_id ORDER BY COALESCE(a.score::float, 0) DESC, COALESCE(a.time_spent, 0) ASC, a.id ASC))[1] AS series_id,
+             (ARRAY_AGG(COALESCE(a.submitted_at, a.created_at) ORDER BY COALESCE(a.score::float, 0) DESC, COALESCE(a.time_spent, 0) ASC, a.id ASC))[1] AS last_attempt
+           FROM attempts a
+           LEFT JOIN tests t ON t.id = a.test_id
+          WHERE ${whereSql} AND a.user_id IS NOT NULL
+          GROUP BY a.user_id
+         )
+         SELECT
+           ua.*,
+           u.name AS user_name,
+           (u.email IS NOT NULL AND u.email <> '') AS has_email
+         FROM user_agg ua
+         LEFT JOIN users u ON u.id = ua.user_id
+         ORDER BY ua.score DESC, ua.time_spent ASC, ua.user_id ASC
+         LIMIT $${params.length + 1}`,
+        [...params, safeLimit],
+      ),
+    ]);
+
+    const total = rankingsRes.rows.length || 1;
+    const rankings = rankingsRes.rows.map((row, index) => ({
+      userId: row.user_id,
+      score: Number(row.score) || 0,
+      totalAttempts: Number(row.total_attempts) || 0,
+      timeSpent: Number(row.time_spent) || 0,
+      testId: row.test_id,
+      seriesId: row.series_id,
+      lastAttempt: row.last_attempt,
       rank: index + 1,
-      userName: userMap[entry.userId]?.name || `User #${entry.userId}`,
-      // PII: mask email on list endpoint
-      userEmail: userMap[entry.userId]?.email ? maskEmail() : "",
+      userName: row.user_name || `User #${row.user_id}`,
+      // PII: mask email without fetching raw email column over the wire
+      userEmail: row.has_email ? maskEmail() : "",
       percentile: (((total - index) / total) * 100).toFixed(1),
     }));
 
@@ -129,8 +130,8 @@ router.get(["/admin/attempts", "/attempts"], async (req, res) => {
       success: true,
       data: rankings,
       summary: {
-        totalAttempts: attempts.length,
-        uniqueUsers: Object.keys(userBest).length,
+        totalAttempts: Number(summaryRes.rows[0]?.total_attempts) || 0,
+        uniqueUsers: Number(summaryRes.rows[0]?.unique_users) || 0,
       },
     });
   } catch (error) {
@@ -146,37 +147,49 @@ router.get(["/admin/attempts", "/attempts"], async (req, res) => {
 router.get(["/admin/list", "/list"], async (req, res) => {
   try {
     const { page = 1, limit = 20, isActive, type } = req.query;
-    const leaderboards = await dbHelpers.find("leaderboards", {
-      is_deleted: false,
-      includeInactive: true,
-    });
+    const pageNum = Math.max(parseInt(page, 10) || 1, 1);
+    const limitNum = Math.min(Math.max(parseInt(limit, 10) || 20, 1), 100);
+    const offset = (pageNum - 1) * limitNum;
 
-    let filtered = leaderboards;
+    const conditions = ["NOT COALESCE(is_deleted, false)"];
+    const params = [];
     if (isActive !== undefined) {
-      const isActiveBool = isActive === "true";
-      filtered = filtered.filter((l) => l.isActive === isActiveBool);
+      params.push(isActive === "true");
+      conditions.push(`is_active = $${params.length}`);
     }
     if (type && type !== "all") {
-      filtered = filtered.filter((l) => l.type === type);
+      params.push(String(type));
+      conditions.push(`type = $${params.length}`);
     }
+    const whereSql = conditions.join(" AND ");
 
-    filtered.sort(
-      (a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0),
-    );
+    const [countRes, pageRes] = await Promise.all([
+      pool.query(
+        `SELECT COUNT(*)::int AS total FROM leaderboards WHERE ${whereSql}`,
+        params,
+      ),
+      pool.query(
+        `SELECT * FROM leaderboards
+          WHERE ${whereSql}
+          ORDER BY created_at DESC NULLS LAST, id DESC
+          LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        [...params, limitNum, offset],
+      ),
+    ]);
 
-    const offset = (parseInt(page) - 1) * parseInt(limit);
-    const paginated = filtered.slice(offset, offset + parseInt(limit));
+    const total = Number(countRes.rows[0]?.total) || 0;
+    const paginated = pageRes.rows.map((row) => dbHelpers.toCamel(row));
 
     res.json({
       success: true,
       data: paginated,
       count: paginated.length,
-      total: filtered.length,
+      total,
       pagination: {
-        page: parseInt(page),
-        limit: parseInt(limit),
-        total: filtered.length,
-        totalPages: Math.ceil(filtered.length / parseInt(limit)),
+        page: pageNum,
+        limit: limitNum,
+        total,
+        totalPages: Math.ceil(total / limitNum),
       },
     });
   } catch (error) {
@@ -421,102 +434,112 @@ router.post("/:id/recalculate", async (req, res) => {
       });
     }
 
-    // Fetch attempts for this leaderboard scope
-    const query = { isCompleted: true, is_deleted: false };
+    // Push scope + period filtering + aggregation to SQL so tables > 1,000 rows
+    // are never truncated and Date timestamps are compared natively (IST for daily).
+    const conditions = [
+      "a.is_completed = true",
+      "NOT COALESCE(a.is_deleted, false)",
+      "a.user_id IS NOT NULL",
+    ];
+    const params = [];
     if (leaderboard.scope === "test" && leaderboard.scopeId) {
-      query.testId = leaderboard.scopeId;
+      params.push(String(leaderboard.scopeId));
+      conditions.push(`a.test_id::text = $${params.length}`);
     } else if (leaderboard.scope === "series" && leaderboard.scopeId) {
-      query.seriesId = leaderboard.scopeId;
+      params.push(String(leaderboard.scopeId));
+      conditions.push(`t.series_id::text = $${params.length}`);
     } else if (leaderboard.scope === "exam" && leaderboard.scopeId) {
-      query.examId = leaderboard.scopeId;
+      params.push(String(leaderboard.scopeId));
+      conditions.push(`t.exam_id::text = $${params.length}`);
     }
 
-    const allAttempts = await dbHelpers.find("attempts", query);
-
-    // Apply period filter
-    let filteredAttempts = allAttempts;
     if (leaderboard.period === "daily") {
-      const today = new Date().toISOString().split("T")[0];
-      filteredAttempts = allAttempts.filter((a) =>
-        a.createdAt?.startsWith(today),
+      const { start, endExclusive } = getLeaderboardDateWindow(new Date());
+      params.push(start, endExclusive);
+      conditions.push(
+        `COALESCE(a.submitted_at, a.created_at) >= $${params.length - 1} AND COALESCE(a.submitted_at, a.created_at) < $${params.length}`,
       );
     } else if (leaderboard.period === "weekly") {
-      const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-      filteredAttempts = allAttempts.filter(
-        (a) => new Date(a.createdAt) >= weekAgo,
-      );
+      params.push(new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString());
+      conditions.push(`a.created_at >= $${params.length}`);
     } else if (leaderboard.period === "monthly") {
-      const monthAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-      filteredAttempts = allAttempts.filter(
-        (a) => new Date(a.createdAt) >= monthAgo,
+      params.push(
+        new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString(),
       );
+      conditions.push(`a.created_at >= $${params.length}`);
     } else if (leaderboard.period === "yearly") {
-      const yearAgo = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000);
-      filteredAttempts = allAttempts.filter(
-        (a) => new Date(a.createdAt) >= yearAgo,
+      params.push(
+        new Date(Date.now() - 365 * 24 * 60 * 60 * 1000).toISOString(),
       );
+      conditions.push(`a.created_at >= $${params.length}`);
     }
 
-    // Aggregate user scores
-    const userScores = {};
-    filteredAttempts.forEach((attempt) => {
-      const userId = attempt.userId;
-      if (!userScores[userId]) {
-        userScores[userId] = {
-          userId,
-          totalScore: 0,
-          totalAttempts: 0,
-          bestScore: 0,
-          lastAttempt: null,
-        };
+    const criteria = Array.isArray(leaderboard.rankingCriteria)
+      ? leaderboard.rankingCriteria
+      : ["score", "timeTaken"];
+    const orderParts = [];
+    for (const criterion of criteria) {
+      if (criterion === "bestScore" || criterion === "score") {
+        orderParts.push("best_score DESC");
+      } else if (criterion === "totalScore") {
+        orderParts.push("total_score DESC");
+      } else if (criterion === "totalAttempts") {
+        orderParts.push("total_attempts DESC");
       }
-      const score = parseFloat(attempt.score) || 0;
-      userScores[userId].totalScore += score;
-      userScores[userId].totalAttempts += 1;
-      userScores[userId].bestScore = Math.max(
-        userScores[userId].bestScore,
-        score,
-      );
-      userScores[userId].lastAttempt = attempt.createdAt || attempt.submittedAt;
-    });
+    }
+    if (orderParts.length === 0) orderParts.push("best_score DESC");
+    orderParts.push("user_id ASC");
 
-    // Sort by ranking criteria
-    const criteria = leaderboard.rankingCriteria || ["score", "timeTaken"];
-    const sortedRankings = Object.values(userScores).sort((a, b) => {
-      for (const criterion of criteria) {
-        if (criterion === "bestScore" || criterion === "score") {
-          if (b.bestScore !== a.bestScore) return b.bestScore - a.bestScore;
-        } else if (criterion === "totalScore") {
-          if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
-        } else if (criterion === "totalAttempts") {
-          if (b.totalAttempts !== a.totalAttempts)
-            return b.totalAttempts - a.totalAttempts;
-        }
-      }
-      return 0;
-    });
-    const rankedPoolSize = sortedRankings.length || 1;
-    const rankings = sortedRankings
-      .slice(0, leaderboard.maxRankings || 100)
-      .map((user, index) => ({
-        rank: index + 1,
-        userId: user.userId,
-        name: "",
-        score: criteria.includes("bestScore")
-          ? user.bestScore
-          : user.totalScore,
-        totalAttempts: user.totalAttempts,
-        accuracy: 0,
-        percentile: (((rankedPoolSize - index) / rankedPoolSize) * 100).toFixed(
-          1,
-        ),
-        isPro: false,
-      }));
+    const maxRankings = Math.min(
+      Math.max(parseInt(leaderboard.maxRankings, 10) || 100, 1),
+      1000,
+    );
+    const whereSql = conditions.join(" AND ");
+    const [countRes, topRes] = await Promise.all([
+      pool.query(
+        `SELECT COUNT(DISTINCT a.user_id)::int AS participants
+           FROM attempts a
+           LEFT JOIN tests t ON t.id = a.test_id
+          WHERE ${whereSql}`,
+        params,
+      ),
+      pool.query(
+        `SELECT
+           a.user_id,
+           SUM(COALESCE(a.score::float, 0))::float AS total_score,
+           COUNT(*)::int AS total_attempts,
+           MAX(COALESCE(a.score::float, 0))::float AS best_score,
+           MAX(COALESCE(a.submitted_at, a.created_at)) AS last_attempt
+         FROM attempts a
+         LEFT JOIN tests t ON t.id = a.test_id
+        WHERE ${whereSql}
+        GROUP BY a.user_id
+        ORDER BY ${orderParts.join(", ")}
+        LIMIT $${params.length + 1}`,
+        [...params, maxRankings],
+      ),
+    ]);
+
+    const totalParticipants = Number(countRes.rows[0]?.participants) || 0;
+    const rankedPoolSize = totalParticipants || 1;
+    const useBestScore = criteria.includes("bestScore");
+    const rankings = topRes.rows.map((user, index) => ({
+      rank: index + 1,
+      userId: user.user_id,
+      name: "",
+      score: Number(useBestScore ? user.best_score : user.total_score) || 0,
+      totalAttempts: Number(user.total_attempts) || 0,
+      accuracy: 0,
+      percentile: (((rankedPoolSize - index) / rankedPoolSize) * 100).toFixed(
+        1,
+      ),
+      isPro: false,
+    }));
 
     // Update leaderboard with new rankings
     const updated = await dbHelpers.updateById("leaderboards", id, {
       rankings,
-      totalParticipants: Object.keys(userScores).length,
+      totalParticipants,
       lastCalculatedAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     });
@@ -525,8 +548,8 @@ router.post("/:id/recalculate", async (req, res) => {
     res.json({
       success: true,
       data: updated,
-      message: `Leaderboard recalculated with ${Object.keys(userScores).length} participants`,
-      participantsCount: Object.keys(userScores).length,
+      message: `Leaderboard recalculated with ${totalParticipants} participants`,
+      participantsCount: totalParticipants,
     });
   } catch (error) {
     res
@@ -608,30 +631,41 @@ router.post("/:id/archive", async (req, res) => {
 // @access  Private/Admin
 router.get(["/admin/stats", "/stats"], async (req, res) => {
   try {
-    const leaderboards = await dbHelpers.find("leaderboards", {
-      is_deleted: false,
-      includeInactive: true,
-    });
-
-    const stats = {
-      total: leaderboards.length,
-      active: leaderboards.filter((l) => l.isActive !== false).length,
-      published: leaderboards.filter((l) => l.isPublished === true).length,
-      archived: leaderboards.filter((l) => l.isArchived === true).length,
-      totalParticipants: leaderboards.reduce(
-        (sum, l) => sum + (l.totalParticipants || 0),
-        0,
+    const [totalsRes, byTypeRes, byPeriodRes] = await Promise.all([
+      pool.query(
+        `SELECT
+           COUNT(*)::int AS total,
+           COUNT(*) FILTER (WHERE is_active IS NOT FALSE)::int AS active,
+           COUNT(*) FILTER (WHERE is_published IS TRUE)::int AS published,
+           COUNT(*) FILTER (WHERE is_archived IS TRUE)::int AS archived,
+           COALESCE(SUM(total_participants), 0)::int AS total_participants
+         FROM leaderboards
+        WHERE NOT COALESCE(is_deleted, false)`,
       ),
-      byType: {},
-      byPeriod: {},
-    };
+      pool.query(
+        `SELECT COALESCE(type, 'unknown') AS key, COUNT(*)::int AS cnt
+           FROM leaderboards
+          WHERE NOT COALESCE(is_deleted, false)
+          GROUP BY 1`,
+      ),
+      pool.query(
+        `SELECT COALESCE(period, 'all-time') AS key, COUNT(*)::int AS cnt
+           FROM leaderboards
+          WHERE NOT COALESCE(is_deleted, false)
+          GROUP BY 1`,
+      ),
+    ]);
 
-    leaderboards.forEach((lb) => {
-      const type = lb.type || "unknown";
-      const period = lb.period || "all-time";
-      stats.byType[type] = (stats.byType[type] || 0) + 1;
-      stats.byPeriod[period] = (stats.byPeriod[period] || 0) + 1;
-    });
+    const t = totalsRes.rows[0] || {};
+    const stats = {
+      total: Number(t.total) || 0,
+      active: Number(t.active) || 0,
+      published: Number(t.published) || 0,
+      archived: Number(t.archived) || 0,
+      totalParticipants: Number(t.total_participants) || 0,
+      byType: Object.fromEntries(byTypeRes.rows.map((r) => [r.key, r.cnt])),
+      byPeriod: Object.fromEntries(byPeriodRes.rows.map((r) => [r.key, r.cnt])),
+    };
 
     res.json({
       success: true,

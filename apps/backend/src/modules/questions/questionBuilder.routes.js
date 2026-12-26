@@ -22,21 +22,32 @@ import { generateQuestions } from "./questionGenerator.service.js";
 const router = express.Router();
 
 // Enforce canonical admin security chain for all question-builder routes
-router.use(normalizeFields({ methods: ["POST", "PUT", "PATCH"] }));
-router.use(restrictAdminOrigin);
-router.use(validateAdminApiKey);
-router.use(protect);
-router.use(admin);
-router.use(adminLimiter);
-router.use(validateCsrfToken);
-router.use(loadAdminPermissions);
-router.use(requireAdminPermission);
-router.use((req, res, next) => {
-  if (req.method === "GET" && !req.path.match(/\/[^/]+\/[^/]+$/)) {
-    return next();
-  }
-  return auditMiddleware({ includeBody: true })(req, res, next);
-});
+// when mounted directly (e.g. /api/question-builder). Skip re-running when
+// already guarded by admin.js so auth/CSRF/RBAC/audit execute exactly once.
+const guardIfNeeded = (mw) => (req, res, next) =>
+  req._adminGuardApplied ? next() : mw(req, res, next);
+const routeAuth = guardIfNeeded(protect);
+const routeAdmin = guardIfNeeded(admin);
+
+router.use(
+  guardIfNeeded(normalizeFields({ methods: ["POST", "PUT", "PATCH"] })),
+);
+router.use(guardIfNeeded(restrictAdminOrigin));
+router.use(guardIfNeeded(validateAdminApiKey));
+router.use(routeAuth);
+router.use(routeAdmin);
+router.use(guardIfNeeded(adminLimiter));
+router.use(guardIfNeeded(validateCsrfToken));
+router.use(guardIfNeeded(loadAdminPermissions));
+router.use(guardIfNeeded(requireAdminPermission));
+router.use(
+  guardIfNeeded((req, res, next) => {
+    if (req.method === "GET" && !req.path.match(/\/[^/]+\/[^/]+$/)) {
+      return next();
+    }
+    return auditMiddleware({ includeBody: true })(req, res, next);
+  }),
+);
 
 // AI Question Generator endpoint (Wave 17)
 router.post("/ai-generate", protect, admin, aiRateLimiter, async (req, res) => {
@@ -165,13 +176,20 @@ router.post("/", protect, admin, async (req, res) => {
   }
 });
 
-router.post("/bulk", protect, admin, async (req, res) => {
+router.post("/bulk", routeAuth, routeAdmin, async (req, res) => {
   try {
     const { questions, config } = req.body;
     if (!questions || !Array.isArray(questions) || questions.length === 0) {
       return res.status(400).json({
         success: false,
         message: "Questions array is required",
+      });
+    }
+    if (questions.length > 200) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "Bulk question creation is capped at 200 questions per request",
       });
     }
 

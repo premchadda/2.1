@@ -3,6 +3,7 @@ import path from "path";
 import pg from "pg";
 import dotenv from "dotenv";
 import { fileURLToPath } from "url";
+import { buildPgSslConfig } from "./lib/pg-ssl.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -18,7 +19,7 @@ if (fs.existsSync(envPath)) {
 const { Pool } = pg;
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
-  ssl: { rejectUnauthorized: false },
+  ssl: buildPgSslConfig(process.env.DATABASE_URL),
 });
 
 const MASTER_JSON_PATH = path.resolve(

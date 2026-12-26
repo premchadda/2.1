@@ -259,9 +259,22 @@ export function normalizeFields(options = {}) {
       req.body = normalized;
     }
 
-    // Optionally normalize query params
+    // Optionally normalize query params (Express 5 exposes req.query as a
+    // getter-only prototype property, so shadow it via defineProperty instead
+    // of assigning directly when not an own writable data property).
     if (normalizeQuery && req.query && typeof req.query === "object") {
-      req.query = normalizeRequestBody(req.query);
+      const normalizedQuery = normalizeRequestBody(req.query);
+      const ownDesc = Object.getOwnPropertyDescriptor(req, "query");
+      if (ownDesc && ownDesc.writable) {
+        req.query = normalizedQuery;
+      } else {
+        Object.defineProperty(req, "query", {
+          value: normalizedQuery,
+          configurable: true,
+          enumerable: true,
+          writable: true,
+        });
+      }
     }
 
     next();

@@ -129,6 +129,14 @@ export default function RecycleBin() {
       const response = await adminAPI.getTrash();
       if (response.data?.success) {
         setTrashItems(response.data.data || []);
+        const failedTables = response.data.meta?.failedTables;
+        if (Array.isArray(failedTables) && failedTables.length > 0) {
+          toast.error(
+            `Could not load ${failedTables.length} trash table(s): ${failedTables.slice(0, 3).join(", ")}${failedTables.length > 3 ? "…" : ""}`,
+          );
+        }
+      } else {
+        toast.error(response.data?.message || "Failed to load recycle bin");
       }
     } catch (error) {
       logger.error("Error fetching trash items:", error);

@@ -1443,12 +1443,67 @@ router.put("/questions/:id/review", async (req, res) => {
 // heuristic predictor (feature-based + topic historical accuracy) and endpoints to
 // preview/apply a predicted difficulty per question.
 
-router.post("/questions/:id/predict-difficulty", async (req, res, next) => {
-  // This parameterised route is registered before
-  // POST /questions/bulk/predict-difficulty, so without this forward the
-  // literal "bulk" is parsed as a question id and the bulk endpoint is
-  // unreachable (it returned 404 "Question not found").
-  if (req.params.id === "bulk") return next();
+router.post("/questions/bulk/predict-difficulty", async (req, res) => {
+  try {
+    const { ids = [], apply = false } = req.body || {};
+    if (!Array.isArray(ids) || ids.length === 0) {
+      return res
+        .status(400)
+        .json({ success: false, message: "ids array required" });
+    }
+    if (ids.length > 200) {
+      return res.status(400).json({
+        success: false,
+        message: "Cannot process more than 200 questions at once",
+      });
+    }
+    // Prefetch numeric question IDs in one query instead of N+1 sequential reads
+    const numericIds = [
+      ...new Set(
+        ids
+          .map((id) => (/^\d+$/.test(String(id)) ? Number(id) : null))
+          .filter((id) => Number.isInteger(id) && id > 0),
+      ),
+    ];
+    const prefetched = new Map();
+    if (numericIds.length > 0) {
+      const { rows } = await pool.query(
+        "SELECT * FROM questions WHERE id = ANY($1::int[]) AND NOT COALESCE(is_deleted, false)",
+        [numericIds],
+      );
+      for (const row of rows) {
+        prefetched.set(String(row.id), dbHelpers.toCamel(row));
+      }
+    }
+    const results = await Promise.all(
+      ids.map(async (id) => {
+        try {
+          const question =
+            prefetched.get(String(id)) ||
+            (await dbHelpers.findById("questions", id));
+          if (!question) return { id, error: "not found" };
+          const prediction = await predictQuestionDifficulty(question);
+          if (apply) {
+            await dbHelpers.updateById("questions", id, {
+              difficulty: prediction.level,
+            });
+          }
+          return { id, ...prediction, applied: !!apply };
+        } catch (e) {
+          return { id, error: sanitizeErrorMessage(e) };
+        }
+      }),
+    );
+    if (apply) await invalidateQuestionCaches();
+    res.json({ success: true, data: results });
+  } catch (error) {
+    res
+      .status(500)
+      .json({ success: false, message: sanitizeErrorMessage(error) });
+  }
+});
+
+router.post("/questions/:id/predict-difficulty", async (req, res) => {
   try {
     const question = await dbHelpers.findById("questions", req.params.id);
     if (!question)
@@ -1464,47 +1519,6 @@ router.post("/questions/:id/predict-difficulty", async (req, res, next) => {
       await invalidateQuestionCaches();
     }
     res.json({ success: true, data: prediction });
-  } catch (error) {
-    res
-      .status(500)
-      .json({ success: false, message: sanitizeErrorMessage(error) });
-  }
-});
-
-router.post("/questions/bulk/predict-difficulty", async (req, res) => {
-  try {
-    const { ids = [], apply = false } = req.body || {};
-    if (!Array.isArray(ids) || ids.length === 0) {
-      return res
-        .status(400)
-        .json({ success: false, message: "ids array required" });
-    }
-    if (ids.length > 200) {
-      return res.status(400).json({
-        success: false,
-        message: "Cannot process more than 200 questions at once",
-      });
-    }
-    const results = [];
-    for (const id of ids) {
-      try {
-        const question = await dbHelpers.findById("questions", id);
-        if (!question) {
-          results.push({ id, error: "not found" });
-          continue;
-        }
-        const prediction = await predictQuestionDifficulty(question);
-        if (apply)
-          await dbHelpers.updateById("questions", id, {
-            difficulty: prediction.level,
-          });
-        results.push({ id, ...prediction, applied: !!apply });
-      } catch (e) {
-        results.push({ id, error: e.message });
-      }
-    }
-    if (apply) await invalidateQuestionCaches();
-    res.json({ success: true, data: results });
   } catch (error) {
     res
       .status(500)

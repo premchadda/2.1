@@ -17,6 +17,7 @@ import { invalidateAdminPermissionsCache } from "../../middleware/admin-permissi
 import {
   responseCache,
   invalidateResponseCache,
+  clearAllResponseCaches,
 } from "../../middleware/responseCache.middleware.js";
 
 const router = express.Router();
@@ -90,7 +91,13 @@ router.get(
 
 router.post("/", rejectOnServerless, async (req, res) => {
   try {
-    const { name, type = "manual" } = req.body;
+    const { name, type = "manual" } = req.body || {};
+    if (name !== undefined && name !== null && typeof name !== "string") {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid backup name: must be a string",
+      });
+    }
 
     const backupNameRaw =
       name || `Backup_${new Date().toISOString().split("T")[0]}`;
@@ -178,20 +185,6 @@ router.delete("/:id", rejectOnServerless, admin, async (req, res) => {
         .json({ success: false, message: "Backup not found" });
     }
 
-    // Delete actual backup file if it exists
-    if (backup.fileName) {
-      const fs = await import("fs");
-      const filePath = resolveBackupFilePath(backup.fileName);
-      if (!filePath) {
-        logger.warn(
-          `[Backups] Delete rejected: fileName "${backup.fileName}" contains path components`,
-        );
-      } else if (fs.default.existsSync(filePath)) {
-        fs.default.unlinkSync(filePath);
-        logger.info(`[Backups] Deleted file: ${backup.fileName}`);
-      }
-    }
-
     const deleted = await dbHelpers.softDelete(
       "backups",
       req.params.id,
@@ -201,6 +194,28 @@ router.delete("/:id", rejectOnServerless, admin, async (req, res) => {
       return res
         .status(404)
         .json({ success: false, message: "Backup not found" });
+    }
+
+    // Delete actual backup file only AFTER the DB soft-delete succeeds so a
+    // DB failure never leaves a "completed" record pointing to a missing file.
+    if (backup.fileName) {
+      const fs = await import("fs");
+      const filePath = resolveBackupFilePath(backup.fileName);
+      if (!filePath) {
+        logger.warn(
+          `[Backups] Delete rejected: fileName "${backup.fileName}" contains path components`,
+        );
+      } else {
+        await fs.default.promises.unlink(filePath).catch((err) => {
+          if (err?.code !== "ENOENT") {
+            logger.warn(
+              { err },
+              `[Backups] Failed to unlink backup file ${backup.fileName}`,
+            );
+          }
+        });
+        logger.info(`[Backups] Deleted file: ${backup.fileName}`);
+      }
     }
     Promise.allSettled([invalidateResponseCache("admin-backups")]).catch(
       () => {},
@@ -305,7 +320,7 @@ router.post("/:id/restore", rejectOnServerless, admin, async (req, res) => {
     //    pre-restore identities, permissions, and payloads are never served.
     clearAuthCaches(true);
     invalidateAdminPermissionsCache();
-    await invalidateResponseCache("").catch(() => {});
+    await clearAllResponseCaches().catch(() => {});
 
     // Log restore action
     await dbHelpers.insertOne("activityLogs", {
@@ -336,6 +351,12 @@ router.post("/:id/restore", rejectOnServerless, admin, async (req, res) => {
 router.post("/trigger", rejectOnServerless, admin, async (req, res) => {
   try {
     const { name, type = "manual" } = req.body || {};
+    if (name !== undefined && name !== null && typeof name !== "string") {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid backup name: must be a string",
+      });
+    }
     const backupNameRaw =
       name || `Auto_Backup_${new Date().toISOString().split("T")[0]}`;
     const backupName = backupNameRaw.replace(/[^a-zA-Z0-9_-]/g, "_");
@@ -360,48 +381,48 @@ router.post("/trigger", rejectOnServerless, admin, async (req, res) => {
     const dumpFile = `${backupFile}.dump`;
     const filePath = pathNode.default.join(backupDir, dumpFile);
 
-    await new Promise((resolve, reject) => {
-      execFile(
-        "pg_dump",
-        ["-Fc", "--no-password", "-f", filePath],
-        { timeout: 300000, maxBuffer: 10 * 1024 * 1024, env: pgEnv },
-        (error, stdout, stderr) => {
-          if (error)
-            reject(new Error(`pg_dump failed: ${stderr || error.message}`));
-          else resolve();
-        },
+    try {
+      await new Promise((resolve, reject) => {
+        execFile(
+          "pg_dump",
+          ["-Fc", "--no-password", "-f", filePath],
+          { timeout: 300000, maxBuffer: 10 * 1024 * 1024, env: pgEnv },
+          (error, stdout, stderr) => {
+            if (error)
+              reject(new Error(`pg_dump failed: ${stderr || error.message}`));
+            else resolve();
+          },
+        );
+      });
+
+      const stats = await fs.default.promises.stat(filePath);
+      if (stats.size === 0) throw new Error("Empty PostgreSQL archive");
+
+      const backupRecord = await dbHelpers.insertOne("backups", {
+        name: backupName,
+        type,
+        status: "completed",
+        format: "pg_dump_binary",
+        fileName: dumpFile,
+        fileSize: stats.size,
+        createdBy: req.user?.id,
+        createdAt: new Date().toISOString(),
+        completedAt: new Date().toISOString(),
+      });
+
+      Promise.allSettled([invalidateResponseCache("admin-backups")]).catch(
+        () => {},
       );
-    });
 
-    const filePathCheck = pathNode.default.join(backupDir, dumpFile);
-    if (!fs.default.existsSync(filePathCheck)) {
-      throw new Error("pg_dump completed but file was not created");
+      res.status(201).json({
+        success: true,
+        data: backupRecord,
+        message: `Database backup triggered successfully (${(stats.size / 1024 / 1024).toFixed(2)} MB)`,
+      });
+    } catch (innerError) {
+      await fs.default.promises.rm(filePath, { force: true }).catch(() => {});
+      throw innerError;
     }
-
-    const stats = fs.default.statSync(filePathCheck);
-    if (stats.size === 0) throw new Error("Empty PostgreSQL archive");
-
-    const backupRecord = await dbHelpers.insertOne("backups", {
-      name: backupName,
-      type,
-      status: "completed",
-      format: "pg_dump_binary",
-      fileName: dumpFile,
-      fileSize: stats.size,
-      createdBy: req.user?.id,
-      createdAt: new Date().toISOString(),
-      completedAt: new Date().toISOString(),
-    });
-
-    Promise.allSettled([invalidateResponseCache("admin-backups")]).catch(
-      () => {},
-    );
-
-    res.status(201).json({
-      success: true,
-      data: backupRecord,
-      message: `Database backup triggered successfully (${(stats.size / 1024 / 1024).toFixed(2)} MB)`,
-    });
   } catch (error) {
     logger.error("[Backups] Trigger failed:", error);
     res.status(500).json({ success: false, message: "Internal server error" });

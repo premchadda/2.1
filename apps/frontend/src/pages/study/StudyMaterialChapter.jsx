@@ -682,8 +682,11 @@ function StudyMaterialChapterContent({ viewerScope }) {
         ? `<h2 style="font-size:16px;font-weight:700;margin:24px 0 8px">Notes & PDFs</h2>${chapterPdfs.map((p) => `<div style="padding:6px 0;border-bottom:1px solid #eee;font-size:13px">${sanitize(p.title || p.name || "PDF")}</div>`).join("")}`
         : "";
     const html = `<!DOCTYPE html><html><head><title>${sanitize(chapter.title || "Chapter")}</title><style>body{font-family:system-ui,-apple-system,sans-serif;max-width:800px;margin:40px auto;padding:0 24px;color:#111;line-height:1.6}h1{font-size:28px;margin:0 0 8px}h2{border-bottom:2px solid #eee;padding-bottom:4px}p{margin:8px 0}.btn{display:none}@media print{.btn{display:none!important}}</style></head><body><div class="btn"><button onclick="window.print()" style="padding:8px 16px;background:#4f46e5;color:#fff;border:none;border-radius:6px;cursor:pointer;font-size:13px">Print</button></div><h1>${sanitize(chapter.title || chapter.name || "Chapter")}</h1><p style="color:#666">${sanitize(chapter.description)}</p>${topicsHtml}${videosHtml}${pdfsHtml}<p style="font-size:11px;color:#999;margin-top:32px;border-top:1px solid #eee;padding-top:8px">Printed from Trstprep - ${new Date().toLocaleDateString()}</p></body></html>`;
-    const printWindow = window.open("", "_blank", "noopener");
+    // Note: do NOT pass "noopener" in window.open() when writing to about:blank
+    // — per HTML spec that forces window.open() to return null. Clear opener immediately.
+    const printWindow = window.open("", "_blank");
     if (printWindow) {
+      printWindow.opener = null;
       printWindow.document.write(html);
       printWindow.document.close();
     }

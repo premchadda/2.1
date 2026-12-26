@@ -18,7 +18,6 @@
     "**/check-*.js",
     "**/fix-*.js",
     "**/run-*.js",
-    "**/data/**",
     "**/*.zip",
     "**/exports/**",
     "**/*.test.js",

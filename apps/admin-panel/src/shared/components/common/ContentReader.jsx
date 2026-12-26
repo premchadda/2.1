@@ -1,4 +1,5 @@
 import { DialogSurface } from "@trstprep/shared-hooks/DialogSurface.jsx";
+import { useMemo } from "react";
 import { createPortal } from "react-dom";
 import { logger } from "@trstprep/shared-config";
 import {
@@ -13,13 +14,17 @@ import {
 import sanitizeHtml, { isSafeImageUrl } from "../../lib/sanitizeHtml";
 
 export default function ContentReader({ isOpen, onClose, contentData }) {
-  if (!isOpen || typeof document === "undefined") return null;
-
-  const safeContent = sanitizeHtml(
-    contentData?.htmlContent ||
-      contentData?.content ||
-      "<p>No content available</p>",
+  const safeContent = useMemo(
+    () =>
+      sanitizeHtml(
+        contentData?.htmlContent ||
+          contentData?.content ||
+          "<p>No content available</p>",
+      ),
+    [contentData?.htmlContent, contentData?.content],
   );
+
+  if (!isOpen || typeof document === "undefined") return null;
 
   const handleShare = () => {
     if (navigator.share) {
@@ -40,30 +45,36 @@ export default function ContentReader({ isOpen, onClose, contentData }) {
       className="fixed inset-0 bg-gray-50 dark:bg-gray-900 z-[9999] overflow-y-auto animate-fade-in"
     >
       {/* Header */}
-      <div className="sticky top-0 bg-white border-b border-gray-200 shadow-sm z-10">
+      <div className="sticky top-0 bg-white dark:bg-gray-900 border-b border-gray-200 dark:border-gray-700 shadow-sm z-10">
         <div className="max-w-4xl mx-auto px-4 py-4 flex items-center justify-between">
           <button
+            type="button"
             onClick={onClose}
             aria-label="Close content reader"
             data-dialog-initial-focus
-            className="p-2 hover:bg-gray-100 rounded-lg transition-colors"
+            className="p-2 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-colors"
           >
-            <X className="w-5 h-5 text-gray-600" />
+            <X className="w-5 h-5 text-gray-600 dark:text-gray-300" />
           </button>
 
           <div className="flex items-center gap-2">
             <button
+              type="button"
               onClick={handleShare}
-              className="p-2 hover:bg-gray-100 rounded-lg transition-colors"
+              aria-label="Share content"
+              className="p-2 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-colors"
               title="Share"
             >
-              <Share2 className="w-5 h-5 text-gray-600" />
+              <Share2 className="w-5 h-5 text-gray-600 dark:text-gray-300" />
             </button>
             <button
-              className="p-2 hover:bg-gray-100 rounded-lg transition-colors"
-              title="Bookmark"
+              type="button"
+              disabled
+              aria-label="Bookmark unavailable in admin preview"
+              className="p-2 rounded-lg opacity-40 cursor-not-allowed"
+              title="Bookmark unavailable in admin preview"
             >
-              <Bookmark className="w-5 h-5 text-gray-600" />
+              <Bookmark className="w-5 h-5 text-gray-600 dark:text-gray-300" />
             </button>
           </div>
         </div>
@@ -72,7 +83,7 @@ export default function ContentReader({ isOpen, onClose, contentData }) {
       {/* Content */}
       <div className="max-w-4xl mx-auto px-4 py-8">
         {/* Article Header */}
-        <article className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
+        <article className="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700 overflow-hidden">
           {/* Featured Image (gated: only safe http(s)/relative/image-data URLs render) */}
           {contentData?.featuredImage &&
             isSafeImageUrl(contentData.featuredImage) && (
@@ -129,18 +140,18 @@ export default function ContentReader({ isOpen, onClose, contentData }) {
 
             {/* Content Body */}
             <div
-              className="prose prose-lg max-w-none
-                prose-headings:font-bold prose-headings:text-gray-900
+              className="prose prose-lg dark:prose-invert max-w-none
+                prose-headings:font-bold prose-headings:text-gray-900 dark:prose-headings:text-white
                 prose-h1:text-3xl prose-h2:text-2xl prose-h3:text-xl
-                prose-p:text-gray-700 prose-p:leading-relaxed prose-p:mb-4
+                prose-p:text-gray-700 dark:prose-p:text-gray-200 prose-p:leading-relaxed prose-p:mb-4
                 prose-a:text-brand-start prose-a:no-underline hover:prose-a:underline
-                prose-strong:text-gray-900 prose-strong:font-semibold
+                prose-strong:text-gray-900 dark:prose-strong:text-white prose-strong:font-semibold
                 prose-ul:list-disc prose-ul:ml-6 prose-ul:mb-4
                 prose-ol:list-decimal prose-ol:ml-6 prose-ol:mb-4
-                prose-li:text-gray-700 prose-li:mb-2
+                prose-li:text-gray-700 dark:prose-li:text-gray-200 prose-li:mb-2
                 prose-blockquote:border-l-4 prose-blockquote:border-brand-start 
-                prose-blockquote:pl-4 prose-blockquote:italic prose-blockquote:text-gray-600
-                prose-code:bg-gray-100 prose-code:px-1 prose-code:py-0.5 prose-code:rounded
+                prose-blockquote:pl-4 prose-blockquote:italic prose-blockquote:text-gray-600 dark:prose-blockquote:text-gray-300
+                prose-code:bg-gray-100 dark:prose-code:bg-gray-700 prose-code:px-1 prose-code:py-0.5 prose-code:rounded
                 prose-pre:bg-gray-900 prose-pre:text-gray-100 prose-pre:p-4 prose-pre:rounded-lg
                 prose-img:rounded-lg prose-img:shadow-md prose-img:my-6"
               dangerouslySetInnerHTML={{

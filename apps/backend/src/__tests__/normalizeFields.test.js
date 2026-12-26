@@ -103,4 +103,26 @@ describe("normalizeFields & normalizeRequestBody", () => {
     expect(req.body.parent_category_id).toBe(99);
     expect(req.body.parentCategoryId).toBe(99);
   });
+
+  it("handles getter-only req.query (Express 5 contract) without throwing TypeError", () => {
+    const middleware = normalizeFields({
+      methods: ["GET"],
+      normalizeQuery: true,
+    });
+    const proto = {
+      get query() {
+        return { parentCategoryId: "7" };
+      },
+    };
+    const req = Object.create(proto);
+    req.method = "GET";
+    let nextCalled = false;
+    middleware(req, {}, () => {
+      nextCalled = true;
+    });
+
+    expect(nextCalled).toBe(true);
+    expect(req.query.parent_category_id).toBe("7");
+    expect(req.query.parentCategoryId).toBe("7");
+  });
 });

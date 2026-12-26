@@ -13,9 +13,14 @@ jest.unstable_mockModule(
     dbHelpers: {},
   }),
 );
-const { getPublicSettings, invalidateSettingsCache, saveSettings, syncComingSoonConfigToSiteConfig } =
-  await import("../services/SettingsService.js");
-const { readMaintenanceState } = await import("../services/maintenanceStateCache.js");
+const {
+  getPublicSettings,
+  invalidateSettingsCache,
+  saveSettings,
+  syncComingSoonConfigToSiteConfig,
+} = await import("../services/SettingsService.js");
+const { readMaintenanceState } =
+  await import("../services/maintenanceStateCache.js");
 
 let site;
 let legacy;
@@ -149,11 +154,17 @@ describe("strict maintenance settings reads", () => {
     expect((await readMaintenanceState(getPublicSettings)).enabled).toBe(true);
     query.mockImplementation(async (sql, params) => {
       if (sql.includes("UPDATE app_settings")) {
-        site = { site_config: JSON.parse(params[0]), updated_at: "2026-12-03T00:00:00Z" };
+        site = {
+          site_config: JSON.parse(params[0]),
+          updated_at: "2026-12-03T00:00:00Z",
+        };
         return { rows: [{ id: 1 }], rowCount: 1 };
       }
       if (sql.includes("INSERT INTO app_settings (key, value, updated_at)")) {
-        legacy = { value: JSON.parse(params[1]), updated_at: "2026-12-03T00:00:00Z" };
+        legacy = {
+          value: JSON.parse(params[1]),
+          updated_at: "2026-12-03T00:00:00Z",
+        };
         return { rows: [], rowCount: 1 };
       }
       return rowsFor(sql);
@@ -168,7 +179,8 @@ describe("strict maintenance settings reads", () => {
     legacy.value.siteConfig.maintenanceMode = false;
     legacy.updated_at = "2026-12-04T00:00:00Z";
     query.mockImplementation(async (sql) => {
-      if (sql.includes("UPDATE app_settings")) throw new Error("Mirror unavailable");
+      if (sql.includes("UPDATE app_settings"))
+        throw new Error("Mirror unavailable");
       return rowsFor(sql);
     });
     await syncComingSoonConfigToSiteConfig();
@@ -181,7 +193,9 @@ describe("strict maintenance settings reads", () => {
     process.env.DATABASE_APP_URL = "postgresql://app/fixture";
     delete process.env.DATABASE_URL;
     try {
-      await expect(getPublicSettings({ strict: true })).rejects.toThrow("distinct service database connection");
+      await expect(getPublicSettings({ strict: true })).rejects.toThrow(
+        "distinct service database connection",
+      );
       expect(serviceQuery).not.toHaveBeenCalled();
     } finally {
       if (previousApp === undefined) delete process.env.DATABASE_APP_URL;
@@ -199,13 +213,39 @@ describe("strict maintenance settings reads", () => {
     site = null;
     legacy = null;
     try {
-      await expect(getPublicSettings({ strict: true })).rejects.toThrow("Strict settings are unavailable");
+      await expect(getPublicSettings({ strict: true })).rejects.toThrow(
+        "Strict settings are unavailable",
+      );
     } finally {
       if (previousApp === undefined) delete process.env.DATABASE_APP_URL;
       else process.env.DATABASE_APP_URL = previousApp;
       if (previousOwner === undefined) delete process.env.DATABASE_URL;
       else process.env.DATABASE_URL = previousOwner;
     }
+  });
+
+  it("ignores undecryptable secret fields when reading strict maintenance state", async () => {
+    site = {
+      site_config: {
+        maintenance: {
+          enabled: false,
+          message: "Site message",
+          allowAdminAccess: true,
+        },
+        email: { smtpPassword: "settings:v1:invalid-ciphertext" },
+        smtpPassword: "settings:v1:invalid-ciphertext",
+      },
+      updated_at: "2026-12-03T00:00:00Z",
+    };
+    legacy = null;
+    const pub = await getPublicSettings({ strict: true });
+    expect(pub.maintenance).toMatchObject({
+      enabled: false,
+      message: "Site message",
+      allowAdminAccess: true,
+    });
+    expect(pub).not.toHaveProperty("smtpPassword");
+    expect(pub).not.toHaveProperty("email");
   });
 
   it("uses one fresh SQL read per protected request (controlled single-client 8ms RTT)", async () => {

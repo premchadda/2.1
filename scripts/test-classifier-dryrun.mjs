@@ -4,9 +4,10 @@ import pg from 'pg';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { buildPgSslConfig } from "./lib/pg-ssl.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } });
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, ssl: buildPgSslConfig(process.env.DATABASE_URL) });
 
 // Load taxonomy map
 const taxonomy = JSON.parse(fs.readFileSync(path.join(__dirname, "full-taxonomy.json"), "utf8"));

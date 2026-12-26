@@ -3,6 +3,7 @@ import {
   getCache,
   setCache,
   deleteCacheByPrefix,
+  clearAllCaches,
 } from "../infrastructure/cache/cacheService.js";
 
 // User-scoped routes must authenticate before looking up this key. Include
@@ -20,6 +21,14 @@ const responseScope = (req, userScoped) => {
 export const invalidateResponseCache = async (namespace) => {
   try {
     await deleteCacheByPrefix(namespace);
+  } catch {
+    // Non-fatal
+  }
+};
+
+export const clearAllResponseCaches = async () => {
+  try {
+    await clearAllCaches();
   } catch {
     // Non-fatal
   }
@@ -161,7 +170,13 @@ export const responseCache = (
         // Release the barrier only after the cache write settles (mirrors the
         // namespace branch below): releasing before setCache resolves lets a
         // waiter read before the write lands and duplicate the computation.
-        if (res.statusCode < 400 && body && body.success !== false) {
+        if (
+          res.statusCode < 400 &&
+          body &&
+          body.success !== false &&
+          !res.getHeader?.("X-Settings-Fallback") &&
+          !res.getHeader?.("X-Cache-Skip")
+        ) {
           setCache(prefix, key, body, ttl)
             .catch(() => {})
             .finally(finish);
@@ -264,7 +279,13 @@ export const responseCache = (
       // Restore the original so it is only wrapped once.
       res.json = originalJson;
       res.send = originalSend;
-      if (res.statusCode < 400 && body && body.success !== false) {
+      if (
+        res.statusCode < 400 &&
+        body &&
+        body.success !== false &&
+        !res.getHeader?.("X-Settings-Fallback") &&
+        !res.getHeader?.("X-Cache-Skip")
+      ) {
         setCache(namespace, key, body, ttlSeconds)
           .catch(() => {})
           .finally(finish);
@@ -304,9 +325,9 @@ export const swrCache = (
 
     const userScope = responseScope(req, userScoped);
     // `swr:` marker kept so SWR envelopes never collide with plain bodies
-    // under the same namespace; the namespace itself is applied once by
-    // cacheService.toNamespacedKey.
-    const key = `swr:${userScope}:${req.originalUrl || req.url}`;
+    // under the same namespace; namespace is also included so distinct
+    // swrCache namespaces on the same URL never share one lock key.
+    const key = `swr:${namespace}:${userScope}:${req.originalUrl || req.url}`;
 
     const envelope = await getCache(namespace, key).catch(() => null);
     const now = Date.now();
@@ -403,9 +424,18 @@ export const swrCache = (
     swrInFlight.add(key);
     const originalJson = res.json.bind(res);
     const originalSend = res.send.bind(res);
+    let coldFinished = false;
+    let coldTimer = null;
     const finishCold = () => {
+      if (coldFinished) return;
+      coldFinished = true;
+      if (coldTimer) clearTimeout(coldTimer);
+      res.off?.("close", finishCold);
       swrInFlight.delete(key);
     };
+    coldTimer = setTimeout(finishCold, 30000);
+    if (coldTimer.unref) coldTimer.unref();
+    res.on("close", finishCold);
     res.json = (body) => {
       res.json = originalJson;
       res.send = originalSend;

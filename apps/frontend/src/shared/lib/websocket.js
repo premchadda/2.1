@@ -15,13 +15,33 @@ export const isLiveLeaderboardSocketReady = (candidate) =>
  * for non-DOM runtimes only). Both `initWebSocket` (when no explicit URL is
  * passed) and `useWebSocket` resolve through here so the two can never drift.
  */
+export const normalizeSocketUrl = (rawUrl) => {
+  if (!rawUrl || typeof rawUrl !== "string") return "";
+  const origin = rawUrl
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/\/(?:api(?:\/v\d+)?|v\d+\/api)$/i, "")
+    .replace(/\/+$/, "");
+  // Match apiBase.js: use same-origin rewrite for the hosted Render upstream
+  // in production so session cookies remain first-party.
+  const env = (typeof import.meta !== "undefined" && import.meta.env) || {};
+  if (
+    env.PROD &&
+    origin === "https://trstprep-v-1.onrender.com" &&
+    typeof window !== "undefined"
+  ) {
+    return window.location.origin;
+  }
+  return origin;
+};
+
 export const resolveSocketUrl = () => {
   const env = (typeof import.meta !== "undefined" && import.meta.env) || {};
-  if (env.VITE_SOCKET_URL) return env.VITE_SOCKET_URL;
-  if (env.VITE_BACKEND_URL) return env.VITE_BACKEND_URL;
+  if (env.VITE_SOCKET_URL) return normalizeSocketUrl(env.VITE_SOCKET_URL);
+  if (env.VITE_BACKEND_URL) return normalizeSocketUrl(env.VITE_BACKEND_URL);
   // VITE_API_URL doubles as the socket host when no dedicated socket URL is
-  // set (same origin serves both HTTP and WS in production).
-  if (env.VITE_API_URL) return env.VITE_API_URL;
+  // set — strip any `/api` suffix so Socket.IO connects to the root namespace.
+  if (env.VITE_API_URL) return normalizeSocketUrl(env.VITE_API_URL);
   if (typeof window !== "undefined") {
     // In production fall back to the page origin — never localhost, which
     // would point at the user's own machine on a deployed site.
@@ -48,16 +68,15 @@ export const initWebSocket = ({
   onReconnect,
   onReconnectError,
 } = {}) => {
-  if (socket?.connected) {
+  // Reuse existing socket even while connecting so concurrent callers never
+  // overwrite the module reference and leak an orphaned socket.
+  if (socket) {
     return socket;
   }
 
   // If no URL is provided, resolve through the canonical resolver
   // (VITE_SOCKET_URL → VITE_BACKEND_URL → VITE_API_URL → origin).
-  // (Deliberately no bare localhost default: in production that would point
-  // at the user's own machine. Local dev passes an explicit URL or relies
-  // on origin.)
-  const wsUrl = url || resolveSocketUrl() || "";
+  const wsUrl = normalizeSocketUrl(url) || resolveSocketUrl() || "";
 
   const socketOptions = {
     transports: ["polling", "websocket"],

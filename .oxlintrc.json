@@ -1,0 +1,49 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "env": {
+    "builtin": true,
+    "browser": true,
+    "node": true,
+    "es2024": true
+  },
+  "plugins": ["eslint", "react", "import", "oxc", "unicorn"],
+  "ignorePatterns": [
+    "node_modules",
+    "dist",
+    "build",
+    "coverage",
+    ".turbo",
+    ".venv",
+    "graphify-out",
+    "Dev Files",
+    "**/*.min.js"
+  ],
+  "rules": {
+    "eslint/no-unused-vars": [
+      "warn",
+      { "argsIgnorePattern": "^_", "varsIgnorePattern": "^_" }
+    ],
+    "react/react-in-jsx-scope": "off",
+    "no-console": "off"
+  },
+  "overrides": [
+    {
+      "files": [
+        "apps/backend/**/*.js",
+        "apps/backend/**/*.mjs",
+        "apps/backend/**/*.cjs"
+      ],
+      "env": { "browser": false, "node": true },
+      "rules": {
+        "react/rules-of-hooks": "off"
+      }
+    },
+    {
+      "files": ["**/*.test.*", "**/*.spec.*", "**/__tests__/**", "**/tests/**"],
+      "env": { "jest": true, "vitest": true },
+      "rules": {
+        "eslint/no-unused-vars": "off"
+      }
+    }
+  ]
+}

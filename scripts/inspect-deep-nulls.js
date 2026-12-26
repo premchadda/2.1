@@ -3,6 +3,7 @@ import pg from "pg";
 import path from "path";
 import fs from "fs";
 import { fileURLToPath } from "url";
+import { buildPgSslConfig } from "./lib/pg-ssl.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -20,7 +21,7 @@ if (fs.existsSync(backendEnvPath)) {
 
 const pool = new pg.Pool({
   connectionString: process.env.DATABASE_URL,
-  ssl: process.env.NODE_ENV === "production" ? { rejectUnauthorized: true } : { rejectUnauthorized: false }
+  ssl: buildPgSslConfig(process.env.DATABASE_URL),
 });
 
 async function inspectDeep() {
@@ -53,7 +54,10 @@ async function inspectDeep() {
       LEFT JOIN test_sections sec ON tq.section_id = sec.id;
     `);
 
-    console.log("📌 Questions Derivations via Test Structure:", qDerive.rows[0]);
+    console.log(
+      "📌 Questions Derivations via Test Structure:",
+      qDerive.rows[0],
+    );
 
     // 2. Test_sections derivations via parent tests
     const secDerive = await client.query(`
@@ -105,7 +109,6 @@ async function inspectDeep() {
     `);
 
     console.log("\n📌 Sample 10 questions without subject_id:", sampleQs.rows);
-
   } finally {
     client.release();
     await pool.end();

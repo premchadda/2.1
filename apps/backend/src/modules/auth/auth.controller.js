@@ -202,22 +202,26 @@ export const authController = {
         async () => {
           // Record successful login. Set a flag so lockoutMiddleware's finish
           // handler skips its duplicate success insert (was double-logging).
-          await recordLoginAttempt(email, ipAddress, true, userAgent);
           res.locals.loginAttemptRecorded = true;
 
           // ── 2FA GATE ──────────────────────────────────────────────────────
           // If the user has 2FA enabled, do NOT issue session/tokens yet.
           // Return a short-lived temp token so the client can send the TOTP
           // code via POST /api/auth/login/2fa.
+          // Run the independent login-attempt insert, 2FA check, and security
+          // settings lookup concurrently to cut sequential DB RTTs.
           const userId2fa = user._id || user.id;
           try {
             const { pool } =
               await import("../../infrastructure/database/postgres-helpers.js");
-            const twoFaRow = await pool.query(
-              "SELECT enabled FROM two_factor_secrets WHERE user_id = $1",
-              [String(userId2fa)],
-            );
-            const securitySettings = await getRuntimeSecuritySettings();
+            const [, twoFaRow, securitySettings] = await Promise.all([
+              recordLoginAttempt(email, ipAddress, true, userAgent),
+              pool.query(
+                "SELECT enabled FROM two_factor_secrets WHERE user_id = $1",
+                [String(userId2fa)],
+              ),
+              getRuntimeSecuritySettings(),
+            ]);
             if (
               securitySettings.twoFactorAuth &&
               twoFaRow.rows.length > 0 &&
@@ -331,8 +335,9 @@ export const authController = {
               const activeRows = activeResult.rows;
 
               const limitNum = Number(sessionLimit);
+              let sessionsToRevoke = [];
               if (Number.isFinite(limitNum) && activeRows.length > limitNum) {
-                const sessionsToRevoke = activeRows
+                sessionsToRevoke = activeRows
                   .filter((s) => s.session_id !== sessionId)
                   .slice(limitNum - 1);
 
@@ -342,26 +347,12 @@ export const authController = {
                     `UPDATE user_sessions SET is_active = false WHERE session_id = ANY($1)`,
                     [revokeIds],
                   );
-
-                  await client.query("COMMIT");
-
-                  for (const row of sessionsToRevoke) {
-                    await invalidateSession(
-                      row.session_id,
-                      "system:limit-enforcement",
-                    );
-                  }
-                  logger.info(
-                    `[Auth] Evicted ${sessionsToRevoke.length} session(s) for user ${userId} (limit: ${sessionLimit})`,
-                  );
-                } else {
-                  await client.query("COMMIT");
                 }
-              } else {
-                await client.query("COMMIT");
               }
 
-              // Re-query active other sessions AFTER limit enforcement to ensure accuracy
+              // Read remaining active sessions inside the same transaction
+              // (sees our UPDATE above) instead of paying a second round-trip
+              // transaction after COMMIT.
               const remainingResult = await client.query(
                 `SELECT session_id, device_type, browser, os, country, city, last_active
                 FROM user_sessions
@@ -370,6 +361,21 @@ export const authController = {
                 ORDER BY last_active DESC`,
                 [String(userId), sessionId || ""],
               );
+              await client.query("COMMIT");
+
+              if (sessionsToRevoke.length > 0) {
+                await Promise.all(
+                  sessionsToRevoke.map((row) =>
+                    invalidateSession(
+                      row.session_id,
+                      "system:limit-enforcement",
+                    ),
+                  ),
+                );
+                logger.info(
+                  `[Auth] Evicted ${sessionsToRevoke.length} session(s) for user ${userId} (limit: ${sessionLimit})`,
+                );
+              }
               otherSessions = remainingResult.rows.slice(0, 5).map((s) => ({
                 deviceType: s.device_type,
                 browser: s.browser,
@@ -414,17 +420,18 @@ export const authController = {
             },
           });
 
-          // Bind this device's refresh token to its session (per-device revocation)
-          if (sessionId) {
-            await setSessionRefreshHash(sessionId, refreshToken);
-            await invalidateSessionCache(sessionId);
-          }
-
-          setAuthCookies(res, { token, refreshToken, rememberMe });
-
           // Generate and store initial CSRF token for the session
           const csrfToken = generateCsrfToken();
-          await storeCsrfToken(token, csrfToken);
+          // Bind refresh token, clear stale session cache, and persist CSRF
+          // concurrently — these three operations are independent.
+          await Promise.all([
+            sessionId
+              ? setSessionRefreshHash(sessionId, refreshToken)
+              : Promise.resolve(),
+            sessionId ? invalidateSessionCache(sessionId) : Promise.resolve(),
+            storeCsrfToken(token, csrfToken),
+          ]);
+          setAuthCookies(res, { token, refreshToken, rememberMe });
           setCsrfCookie(res, csrfToken);
 
           auditAuth(req, {

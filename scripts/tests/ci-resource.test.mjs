@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-const read = (name) => readFileSync(new URL(`../../.github/workflows/${name}.yml`, import.meta.url), 'utf8');
+const read = (name) =>
+  readFileSync(new URL(`../../.github/workflows/${name}.yml`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const ci = read('ci');
 const warm = read('keep-warm');
 const job = (name) => ci.split(`\n  ${name}:\n`)[1]?.split(/\n  [a-z0-9-]+:\n/)[0] ?? '';

@@ -116,6 +116,42 @@ function getItemKey(item) {
   return item._id ?? item.public_id ?? item.publicId ?? item.id ?? null;
 }
 
+const EMPTY_DEFAULT_FORM = Object.freeze({});
+const DEFAULT_GET_SUCCESS_MESSAGE = (action, itemName) =>
+  `${itemName} ${action}d successfully!`;
+const DEFAULT_GET_ERROR_MESSAGE = (action, itemName) =>
+  `Failed to ${action} ${itemName}`;
+const DEFAULT_CONFIRM_FN = (msg) =>
+  typeof window !== "undefined" && typeof window.confirm === "function"
+    ? window.confirm(msg)
+    : true;
+const DEFAULT_NOTIFY_FN = (type, message) => {
+  try {
+    if (type === "error") {
+      toast.error(message);
+    } else {
+      toast.success(message);
+    }
+  } catch {
+    if (type === "error") {
+      console.error(message);
+    } else if (
+      typeof process !== "undefined" &&
+      process.env?.NODE_ENV !== "production"
+    ) {
+      console.info(message);
+    }
+  }
+};
+
+function isAbortError(error) {
+  return (
+    error?.name === "CanceledError" ||
+    error?.name === "AbortError" ||
+    error?.code === "ERR_CANCELED"
+  );
+}
+
 /**
  * Generic CRUD Hook for Admin Managers
  * Eliminates 95%+ duplication across 30+ manager components
@@ -126,37 +162,17 @@ function getItemKey(item) {
  * @param {Object} config.defaultFormData - Default form data structure
  * @param {Function} config.getSuccessMessage - Function to get success messages
  * @param {Function} config.getErrorMessage - Function to get error messages
- * @param {boolean} config.useAdminAPI - Whether to use adminAPI (default: false)
  * @param {Function} config.confirmFn - Custom confirm function (default: window.confirm)
  * @returns {Object} CRUD operations and state
  */
 export const useGenericCRUD = ({
   endpoint,
   api,
-  defaultFormData = {},
-  getSuccessMessage = (action, itemName) =>
-    `${itemName} ${action}d successfully!`,
-  getErrorMessage = (action, itemName) => `Failed to ${action} ${itemName}`,
-  useAdminAPI = false,
-  confirmFn = typeof window !== "undefined" &&
-  typeof window.confirm === "function"
-    ? window.confirm.bind(window)
-    : () => true,
-  notifyFn = (type, message) => {
-    try {
-      if (type === "error") {
-        toast.error(message);
-      } else {
-        toast.success(message);
-      }
-    } catch {
-      if (type === "error") {
-        console.error(message);
-      } else {
-        console.log(message);
-      }
-    }
-  },
+  defaultFormData = EMPTY_DEFAULT_FORM,
+  getSuccessMessage = DEFAULT_GET_SUCCESS_MESSAGE,
+  getErrorMessage = DEFAULT_GET_ERROR_MESSAGE,
+  confirmFn = DEFAULT_CONFIRM_FN,
+  notifyFn = DEFAULT_NOTIFY_FN,
 }) => {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -171,32 +187,34 @@ export const useGenericCRUD = ({
   // underlying axios call (and to request() in the fetch fallback path).
   const fetchItems = useCallback(
     async (queryParams = {}, optionsOrSignal = {}) => {
+      const signal =
+        typeof AbortSignal !== "undefined" &&
+        optionsOrSignal instanceof AbortSignal
+          ? optionsOrSignal
+          : optionsOrSignal?.signal;
       try {
         setLoading(true);
-        const signal =
-          typeof AbortSignal !== "undefined" &&
-          optionsOrSignal instanceof AbortSignal
-            ? optionsOrSignal
-            : optionsOrSignal?.signal;
         const response = await api.get(endpoint, {
           params: queryParams,
           ...(signal ? { signal } : {}),
         });
-        if (response.data.success) {
+        if (signal?.aborted) return [];
+        if (response?.data?.success) {
           setItems(response.data.data || []);
           return response.data.data || [];
         }
         const status = response?.status ?? null;
         const err = toCrudError(
           status,
-          response.data?.message || `Failed to fetch ${endpoint}`,
-          response.data,
+          response?.data?.message || `Failed to fetch ${endpoint}`,
+          response?.data,
           getRetryAfter(null, response),
         );
         notifyFn("error", err.message);
         err[CRUD_NOTIFIED] = true;
         throw err;
       } catch (error) {
+        if (signal?.aborted || isAbortError(error)) return [];
         if (error?.[CRUD_NOTIFIED]) throw error;
         console.error(`Failed to fetch ${endpoint}:`, error);
         const status = getErrorStatus(error);
@@ -211,14 +229,21 @@ export const useGenericCRUD = ({
         notifyFn("error", err.message);
         throw err;
       } finally {
-        setLoading(false);
+        if (!signal?.aborted) setLoading(false);
       }
     },
-    [api, endpoint],
+    [api, endpoint, notifyFn],
   );
 
   // Keep ref in sync with latest fetchItems
   fetchItemsRef.current = fetchItems;
+
+  // Reset form (declared before saveItem so saveItem lists it cleanly in deps)
+  const resetForm = useCallback(() => {
+    setFormData(defaultFormData);
+    setEditingId(null);
+    setShowForm(false);
+  }, [defaultFormData]);
 
   // Create or update item.
   // Signal note: optional trailing `optionsOrSignal` (`{ signal }` or an
@@ -249,7 +274,7 @@ export const useGenericCRUD = ({
 
         const action = isEditing ? "update" : "create";
         const itemName = endpoint.replace(/^\//, "").replace(/s$/, ""); // Remove leading slash and plural 's'
-        if (response.data.success) {
+        if (response?.data?.success) {
           await fetchItems();
           resetForm();
           notifyFn("success", getSuccessMessage(action, itemName));
@@ -257,8 +282,8 @@ export const useGenericCRUD = ({
         }
         const err = toCrudError(
           response?.status ?? null,
-          response.data?.message || getErrorMessage(action, itemName),
-          response.data,
+          response?.data?.message || getErrorMessage(action, itemName),
+          response?.data,
           getRetryAfter(null, response),
         );
         notifyFn("error", err.message);
@@ -288,6 +313,7 @@ export const useGenericCRUD = ({
       editingId,
       formData,
       fetchItems,
+      resetForm,
       getSuccessMessage,
       getErrorMessage,
       notifyFn,
@@ -304,7 +330,7 @@ export const useGenericCRUD = ({
 
       try {
         const response = await api.delete(`${endpoint}/${id}`);
-        if (response.data.success) {
+        if (response?.data?.success) {
           // Single optimistic update — no follow-up refetch (avoids a
           // redundant second list update per delete).
           setItems((prev) =>
@@ -322,8 +348,8 @@ export const useGenericCRUD = ({
         const itemName = endpoint.replace(/^\//, "").replace(/s$/, "");
         const err = toCrudError(
           response?.status ?? null,
-          response.data?.message || getErrorMessage("delete", itemName),
-          response.data,
+          response?.data?.message || getErrorMessage("delete", itemName),
+          response?.data,
           getRetryAfter(null, response),
         );
         notifyFn("error", err.message);
@@ -359,13 +385,6 @@ export const useGenericCRUD = ({
     [defaultFormData],
   );
 
-  // Reset form
-  const resetForm = useCallback(() => {
-    setFormData(defaultFormData);
-    setEditingId(null);
-    setShowForm(false);
-  }, [defaultFormData]);
-
   // Toggle active status
   const toggleActive = useCallback(
     async (item) => {
@@ -379,7 +398,7 @@ export const useGenericCRUD = ({
           `${endpoint}/${itemKey}`,
           minimalPayload,
         );
-        if (response.data.success) {
+        if (response?.data?.success) {
           const updatedData = {
             ...item,
             isActive: nextActive,
@@ -400,8 +419,8 @@ export const useGenericCRUD = ({
         const itemName = endpoint.replace(/^\//, "").replace(/s$/, "");
         const err = toCrudError(
           response?.status ?? null,
-          response.data?.message || `Failed to toggle ${itemName}`,
-          response.data,
+          response?.data?.message || `Failed to toggle ${itemName}`,
+          response?.data,
           getRetryAfter(null, response),
         );
         notifyFn("error", err.message);
@@ -427,9 +446,15 @@ export const useGenericCRUD = ({
     [api, endpoint, notifyFn],
   );
 
-  // Initialize on mount — use ref to avoid infinite re-fetch
+  // Initialize on mount — abort cleanly on unmount so unmounted callers
+  // never receive setState calls or error toasts.
   useEffect(() => {
-    fetchItemsRef.current();
+    const controller =
+      typeof AbortController !== "undefined" ? new AbortController() : null;
+    fetchItemsRef.current({}, controller ? { signal: controller.signal } : {});
+    return () => {
+      controller?.abort();
+    };
   }, []);
 
   return {

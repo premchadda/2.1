@@ -498,7 +498,9 @@ async function readStrictPublicSettingsSources() {
     (!process.env.DATABASE_URL ||
       process.env.DATABASE_URL === process.env.DATABASE_APP_URL)
   ) {
-    throw new Error("A distinct service database connection is required for strict settings");
+    throw new Error(
+      "A distinct service database connection is required for strict settings",
+    );
   }
   const { rows } = await dbReplicas.getServicePool().query(`
     SELECT site.site_config, site.updated_at AS site_config_updated_at,
@@ -519,9 +521,14 @@ async function readStrictPublicSettingsSources() {
     row.site_config == null &&
     row.coming_value == null
   ) {
-    throw new Error("Strict settings are unavailable to the service connection");
+    throw new Error(
+      "Strict settings are unavailable to the service connection",
+    );
   }
-  const stored = decryptSettingsSecrets(row.site_config);
+  // Public/maintenance reads never return secret fields (SMTP/payment keys), so
+  // do not decrypt them here — an undecryptable or rotated secret key must not
+  // take the entire API offline with HTTP 503.
+  const stored = row.site_config;
   return [
     normalizeFullSettings(stored && typeof stored === "object" ? stored : null),
     normalizeComingSoonConfigRow({

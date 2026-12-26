@@ -7,7 +7,7 @@ import {
   getEditorAnswer,
 } from "./components/questionOptionEdits";
 import { useState, useEffect, useMemo, useCallback } from "react";
-import { logger } from "@trstprep/shared-config";
+import { logger, exportToCSV } from "@trstprep/shared-config";
 import {
   Plus,
   Edit2,
@@ -1162,8 +1162,8 @@ export default function PracticeQuestionsManager() {
       getSubjectName(q.subject || q.subject_id),
       getChapterName(q.chapter || q.chapter_id),
       getTopicName(q.topic || q.topic_id),
-      `"${(q.questionText || q.question_text || q.text || "").replace(/"/g, '""')}"`,
-      `"${(q.questionTextHi || q.question_text_hi || "").replace(/"/g, '""')}"`,
+      q.questionText || q.question_text || q.text || "",
+      q.questionTextHi || q.question_text_hi || "",
       q.type || "mcq",
       q.difficulty || "medium",
       q.marks || 2,
@@ -1178,32 +1178,18 @@ export default function PracticeQuestionsManager() {
         // BUGFIX (first-option-marked-correct): export an empty cell,
         // not a fabricated "0" (Option A), when the answer is unknown.
         "",
-      `"${(q.options?.[0] || "").replace(/"/g, '""')}"`,
-      `"${(q.options?.[1] || "").replace(/"/g, '""')}"`,
-      `"${(q.options?.[2] || "").replace(/"/g, '""')}"`,
-      `"${(q.options?.[3] || "").replace(/"/g, '""')}"`,
-      `"${(q.explanation || "").replace(/"/g, '""')}"`,
+      q.options?.[0] || "",
+      q.options?.[1] || "",
+      q.options?.[2] || "",
+      q.options?.[3] || "",
+      q.explanation || "",
       q.status || "active",
     ]);
 
-    const csvString = [headers.join(","), ...rows.map((e) => e.join(","))].join(
-      "\n",
-    );
-    // Revived dead: use Blob instead of encodeURI (URI limit ~2MB, Blob handles large exports + proper CSV injection handling already done via quoting)
-    const blob = new Blob(["\uFEFF" + csvString], {
-      type: "text/csv;charset=utf-8;",
-    });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.setAttribute("href", url);
-    link.setAttribute(
-      "download",
-      `practice_questions_${activeSubjectTab}_${Date.now()}.csv`,
-    );
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    exportToCSV(`practice_questions_${activeSubjectTab}_${Date.now()}.csv`, [
+      headers,
+      ...rows,
+    ]);
     toast.success("Exported practice questions to CSV");
   };
 

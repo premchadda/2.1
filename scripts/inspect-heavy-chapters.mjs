@@ -1,7 +1,8 @@
 import dotenv from 'dotenv';
 dotenv.config({ path: 'apps/backend/.env' });
 import pg from 'pg';
-const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } });
+import { buildPgSslConfig } from "./lib/pg-ssl.mjs";
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, ssl: buildPgSslConfig(process.env.DATABASE_URL) });
 
 async function main() {
   console.log("=== TOP 20 HEAVIEST CHAPTERS ACROSS ALL SUBJECTS ===");

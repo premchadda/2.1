@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 const read = (file) =>
-  readFileSync(new URL(`../../${file}`, import.meta.url), "utf8");
+  readFileSync(new URL(`../../${file}`, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const compose = read("docker-compose.yml");
 const dev = read("docker-compose.dev.yml");
 const prod = read("docker-compose.prod.yml");

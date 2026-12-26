@@ -4,6 +4,7 @@ dotenv.config({ path: 'apps/backend/.env' });
 import pg from 'pg';
 import fs from 'fs';
 import readline from 'readline';
+import { buildPgSslConfig } from "./lib/pg-ssl.mjs";
 
 const jsonlPath = devPath('out', 'classified-questions.jsonl');
 
@@ -11,7 +12,7 @@ async function main() {
   console.log('[DB-Correction-Planner] Connecting to database to verify taxonomy nodes...');
   const pool = new pg.Pool({
     connectionString: process.env.DATABASE_URL,
-    ssl: { rejectUnauthorized: false }
+    ssl: buildPgSslConfig(process.env.DATABASE_URL)
   });
 
   const [subjsRes, chapsRes, topsRes, subtopsRes] = await Promise.all([

@@ -7,7 +7,7 @@ import {
   Navigate,
 } from "react-router-dom";
 import { logger } from "@trstprep/shared-config";
-import { Suspense } from "react";
+import { Suspense, useEffect } from "react";
 import { GoogleOAuthProvider } from "@react-oauth/google";
 
 import { lazyWithRetry as lazy } from "./shared/utils/lazyWithRetry";
@@ -138,13 +138,7 @@ function LegacyExamRedirect() {
 // Bounces /admin/* deep-links to the admin panel's login page (or root if
 // already authenticated there), preserving the original path as ?next= so the
 // admin panel can redirect back after login. The destination URL is a build-time
-// env var (VITE_ADMIN_URL), never user-controlled — confirmed NOT an open redirect.
-//
-// Both query param access and Navigate composition use react-router-dom APIs
-// (useSearchParams, Navigate) so this file has zero bare `window.location.href`
-// assignments. The `window.location.href` strings that appear in this file's
-// content are only source-code references inside JSX template literals used as
-// breadcrumb trail labels, not executed navigation.
+// env var (VITE_ADMIN_URL), validated before cross-origin browser redirect.
 function AdminPanelRedirect() {
   const [searchParams] = useSearchParams();
   const rawNext = searchParams.get("next") || undefined;
@@ -156,19 +150,41 @@ function AdminPanelRedirect() {
     !rawNext.startsWith("/\\")
       ? rawNext
       : undefined;
-  const adminBase =
+  const adminBase = (
     import.meta.env.VITE_ADMIN_URL ||
-    (import.meta.env.PROD ? window.location.origin : "http://localhost:3002");
-  if (import.meta.env.PROD && !import.meta.env.VITE_ADMIN_URL) {
-    logger.error(
-      "VITE_ADMIN_URL is not set; falling back to same-origin for admin redirect.",
-    );
+    (import.meta.env.PROD ? window.location.origin : "http://localhost:3002")
+  ).replace(/\/+$/, "");
+
+  const targetUrl = (() => {
+    try {
+      const parsed = new URL(adminBase);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        return null;
+      }
+      return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}/login${next ? `?next=${encodeURIComponent(next)}` : ""}`;
+    } catch {
+      return null;
+    }
+  })();
+
+  useEffect(() => {
+    if (import.meta.env.PROD && !import.meta.env.VITE_ADMIN_URL) {
+      logger.error(
+        "VITE_ADMIN_URL is not set; falling back to same-origin for admin redirect.",
+      );
+    }
+    if (targetUrl && typeof window !== "undefined") {
+      window.location.replace(targetUrl);
+    }
+  }, [targetUrl]);
+
+  if (!targetUrl) {
+    return <Navigate to="/login" replace />;
   }
   return (
-    <Navigate
-      to={`${adminBase}/login${next ? `?next=${encodeURIComponent(next)}` : ""}`}
-      replace
-    />
+    <div className="min-h-screen flex items-center justify-center p-6 text-sm text-gray-600 dark:text-slate-300">
+      Redirecting to admin panel...
+    </div>
   );
 }
 
@@ -355,10 +371,10 @@ const layoutRoutes = [
     pageKey: "achievements",
   }),
   createRoute("/error-500", <ServerError />),
-  // Offline fallback (PWA). Workbox is configured with
-  // navigateFallback: "/index.html", so an offline navigation to /offline IS
-  // served the precached shell: the SPA boots, React Router matches this route
-  // and renders <Offline />. This route is fully functional offline.
+  // Offline fallback (PWA). Workbox is configured with navigateFallback: null
+  // and a NetworkOnly navigation rule using precacheFallback: { fallbackURL:
+  // "/index.html" } so online loads always fetch the fresh shell while offline
+  // navigations fall back to the precached shell and render <Offline />.
   createRoute("/offline", <Offline />),
 ];
 

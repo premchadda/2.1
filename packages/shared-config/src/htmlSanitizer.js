@@ -60,25 +60,115 @@ if (purify) {
         node.removeAttribute(attr.name);
       }
     });
-    // Style attribute hygiene: CSS exfiltration / expression vector.
-    // Allow inline style ONLY on KaTeX math layout nodes for dimension/alignment
-    // (height, vertical-align, top, width, margin, etc.) and strictly forbid
-    // url(), expression(), javascript:, @import, or behaviors.
+    // Style attribute hygiene: CSS exfiltration / UI-redressing vector.
+    // Allow ONLY explicit KaTeX layout properties (never position:fixed/sticky,
+    // z-index, background, inset, opacity, pointer-events, viewport units, or
+    // url()/expression()/javascript:/@import/behavior). Rebuild the attribute
+    // solely from validated declarations.
     if (node.hasAttribute("style")) {
       const cls = node.getAttribute("class") || "";
+      const katexAncestor =
+        typeof node.closest === "function" ? node.closest(".katex") : null;
       const isKatexNode =
         /katex|vlist|strut|mord|mbin|mrel|msupsub|mfrac|accent|delimsizing|nulldelimiter/i.test(
           cls,
-        ) ||
-        (typeof node.closest === "function" && node.closest(".katex") !== null);
+        ) || katexAncestor !== null;
       const styleVal = node.getAttribute("style") || "";
-      const isSafeCss =
-        !/url\(|expression\(|javascript:|behavior|@import/i.test(styleVal) &&
-        /^(?:(?:[a-z-]+):\s*[-0-9.a-z%#]+\s*(?:;|$)\s*)+$/i.test(
-          styleVal.trim(),
-        );
+      const SAFE_LEN_RE = /^(?:(0|auto)|(-?\d*\.?\d+)(em|rem|ex|px|%))$/i;
+      const isSafeLen = (prop, val) => {
+        const m = SAFE_LEN_RE.exec(val);
+        if (!m) return false;
+        if (m[1]) return true;
+        const n = Number(m[2]);
+        const unit = m[3].toLowerCase();
+        if (!Number.isFinite(n)) return false;
+        const abs = Math.abs(n);
+        if (prop.startsWith("border-") && prop.endsWith("-width")) {
+          if (n < 0) return false;
+          return unit === "px" ? n <= 10 : unit === "%" ? false : n <= 1;
+        }
+        if (unit === "px") return abs <= 200;
+        if (unit === "%") return abs <= 100;
+        return abs <= 25;
+      };
+      const SAFE_COLOR = /^(?:#[0-9a-f]{3,6}|[a-z]{3,20})$/i;
+      const LEN_PROPS = new Set([
+        "height",
+        "min-height",
+        "max-height",
+        "width",
+        "min-width",
+        "max-width",
+        "top",
+        "left",
+        "right",
+        "bottom",
+        "margin",
+        "margin-top",
+        "margin-right",
+        "margin-bottom",
+        "margin-left",
+        "padding",
+        "padding-top",
+        "padding-right",
+        "padding-bottom",
+        "padding-left",
+        "border-width",
+        "border-top-width",
+        "border-right-width",
+        "border-bottom-width",
+        "border-left-width",
+        "vertical-align",
+        "line-height",
+        "font-size",
+      ]);
 
-      if (!isKatexNode || !isSafeCss) {
+      const safeDecls = [];
+      if (
+        isKatexNode &&
+        !/url\(|expression\(|javascript:|behavior|@import|var\(|calc\(/i.test(
+          styleVal,
+        )
+      ) {
+        for (const rawDecl of styleVal.split(";")) {
+          const colon = rawDecl.indexOf(":");
+          if (colon <= 0) continue;
+          const prop = rawDecl.slice(0, colon).trim().toLowerCase();
+          const val = rawDecl.slice(colon + 1).trim();
+          if (!val) continue;
+          if (LEN_PROPS.has(prop) && isSafeLen(prop, val)) {
+            safeDecls.push(`${prop}:${val}`);
+          } else if (
+            prop === "position" &&
+            (/^(?:relative|static)$/i.test(val) ||
+              (/^absolute$/i.test(val) &&
+                katexAncestor !== null &&
+                katexAncestor !== node))
+          ) {
+            safeDecls.push(`${prop}:${val.toLowerCase()}`);
+          } else if (
+            (prop === "color" ||
+              prop === "background-color" ||
+              prop === "border-color") &&
+            SAFE_COLOR.test(val)
+          ) {
+            safeDecls.push(`${prop}:${val}`);
+          } else if (prop === "border-style" && /^solid$/i.test(val)) {
+            safeDecls.push(`${prop}:solid`);
+          } else if (
+            prop === "display" &&
+            /^(?:inline|inline-block|block|inline-flex|flex|table|table-cell|table-row)$/i.test(
+              val,
+            )
+          ) {
+            safeDecls.push(`${prop}:${val.toLowerCase()}`);
+          }
+        }
+      }
+
+      if (safeDecls.length > 0) {
+        node.setAttribute("style", safeDecls.join(";"));
+      } else {
         node.removeAttribute("style");
       }
     }

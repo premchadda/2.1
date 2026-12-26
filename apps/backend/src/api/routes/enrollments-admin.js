@@ -59,106 +59,94 @@ router.get("/admin/list", async (req, res) => {
 
     const pageNum = Math.max(parseInt(page, 10) || 1, 1);
     const limitNum = Math.min(Math.max(parseInt(limit, 10) || 20, 1), 500);
+    const offset = (pageNum - 1) * limitNum;
 
-    const dbQuery = {};
-    if (seriesId) dbQuery.seriesId = Number(seriesId) || seriesId;
-    if (userId) dbQuery.userId = Number(userId) || userId;
-    if (status) dbQuery.status = status;
-
-    // Fetch enrollments bounded to 500 records max
-    const enrollments = await dbHelpers.find("enrollments", dbQuery, 500);
-
-    // Efficiently fetch only the users and series referenced by these enrollments
-    const userIds = [
-      ...new Set(enrollments.map((e) => e.userId).filter(Boolean)),
-    ];
-    const seriesIds = [
-      ...new Set(enrollments.map((e) => e.seriesId).filter(Boolean)),
-    ];
-
-    const [userRows, seriesRows] = await Promise.all([
-      userIds.length > 0
-        ? pool
-            .query(
-              `SELECT id, name, email, phone, is_pro_user AS "isProUser", pro_pass_expiry AS "proPassExpiry", created_at AS "createdAt"
-             FROM users WHERE id = ANY($1::int[])`,
-              [userIds],
-            )
-            .then((r) => r.rows)
-        : [],
-      seriesIds.length > 0
-        ? pool
-            .query(
-              `SELECT id, title, name FROM test_series WHERE id = ANY($1::int[])`,
-              [seriesIds],
-            )
-            .then((r) => r.rows)
-        : [],
-    ]);
-
-    const userMap = new Map(userRows.map((u) => [String(u.id), u]));
-    const seriesMap = new Map(seriesRows.map((s) => [String(s.id), s]));
-
-    let enrichedEnrollments = [];
-
-    for (const enrollment of enrollments) {
-      if (!enrollment.seriesId) continue;
-
-      const user = userMap.get(String(enrollment.userId));
-      const series = seriesMap.get(String(enrollment.seriesId));
-
-      if (!user) continue;
-
-      enrichedEnrollments.push({
-        id: enrollment.id,
-        userId: user.id,
-        userName: user.name || "Unknown",
-        userEmail: user.email || "",
-        userPhone: user.phone || null,
-        isProUser: !!user.isProUser,
-        proPassExpiry: user.proPassExpiry || null,
-        seriesId: enrollment.seriesId,
-        seriesName:
-          series?.title || series?.name || `Series #${enrollment.seriesId}`,
-        enrolledAt:
-          enrollment.enrolledAt ||
-          enrollment.enrolled_at ||
-          user.createdAt ||
-          null,
-        status: enrollment.status || "active",
-        progress: enrollment.progress || 0,
-        isPaid: enrollment.isPaid || false,
-        amount: enrollment.amount || 0,
-      });
+    const conditions = ["e.series_id IS NOT NULL"];
+    const params = [];
+    if (seriesId) {
+      params.push(String(seriesId));
+      conditions.push(`e.series_id::text = $${params.length}`);
     }
-
-    if (search) {
-      const searchTerm = search.toLowerCase();
-      enrichedEnrollments = enrichedEnrollments.filter(
-        (e) =>
-          e.userName?.toLowerCase().includes(searchTerm) ||
-          e.userEmail?.toLowerCase().includes(searchTerm) ||
-          e.seriesName?.toLowerCase().includes(searchTerm),
+    if (userId) {
+      params.push(String(userId));
+      conditions.push(`e.user_id::text = $${params.length}`);
+    }
+    if (status) {
+      params.push(String(status));
+      conditions.push(`e.status = $${params.length}`);
+    }
+    if (search && typeof search === "string" && search.trim()) {
+      params.push(`%${search.trim()}%`);
+      const p = `$${params.length}`;
+      conditions.push(
+        `(u.name ILIKE ${p} OR u.email ILIKE ${p} OR ts.title ILIKE ${p} OR ts.name ILIKE ${p})`,
       );
     }
+    const whereSql = conditions.join(" AND ");
 
-    enrichedEnrollments.sort(
-      (a, b) => new Date(b.enrolledAt || 0) - new Date(a.enrolledAt || 0),
-    );
+    const [countRes, pageRes] = await Promise.all([
+      pool.query(
+        `SELECT COUNT(*)::int AS total
+           FROM enrollments e
+           JOIN users u ON u.id = e.user_id
+           LEFT JOIN test_series ts ON ts.id = e.series_id
+          WHERE ${whereSql}`,
+        params,
+      ),
+      pool.query(
+        `SELECT
+           e.id,
+           u.id AS user_id,
+           u.name AS user_name,
+           u.email AS user_email,
+           u.phone AS user_phone,
+           u.is_pro_user AS is_pro_user,
+           u.pro_pass_expiry AS pro_pass_expiry,
+           e.series_id,
+           COALESCE(ts.title, ts.name) AS series_name,
+           COALESCE(e.enrolled_at, u.created_at) AS enrolled_at,
+           COALESCE(e.status, 'active') AS status,
+           COALESCE(e.progress, 0) AS progress,
+           COALESCE(e.is_paid, false) AS is_paid,
+           COALESCE(e.amount, 0) AS amount
+         FROM enrollments e
+         JOIN users u ON u.id = e.user_id
+         LEFT JOIN test_series ts ON ts.id = e.series_id
+        WHERE ${whereSql}
+        ORDER BY COALESCE(e.enrolled_at, u.created_at) DESC NULLS LAST, e.id DESC
+        LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        [...params, limitNum, offset],
+      ),
+    ]);
 
-    const offset = (pageNum - 1) * limitNum;
-    const paginated = enrichedEnrollments.slice(offset, offset + limitNum);
+    const total = Number(countRes.rows[0]?.total) || 0;
+    const paginated = pageRes.rows.map((row) => ({
+      id: row.id,
+      userId: row.user_id,
+      userName: row.user_name || "Unknown",
+      userEmail: row.user_email || "",
+      userPhone: row.user_phone || null,
+      isProUser: !!row.is_pro_user,
+      proPassExpiry: row.pro_pass_expiry || null,
+      seriesId: row.series_id,
+      seriesName: row.series_name || `Series #${row.series_id}`,
+      enrolledAt: row.enrolled_at || null,
+      status: row.status || "active",
+      progress: Number(row.progress) || 0,
+      isPaid: !!row.is_paid,
+      amount: Number(row.amount) || 0,
+    }));
 
     res.json({
       success: true,
       data: paginated,
       count: paginated.length,
-      total: enrichedEnrollments.length,
+      total,
       pagination: {
         page: pageNum,
         limit: limitNum,
-        total: enrichedEnrollments.length,
-        totalPages: Math.ceil(enrichedEnrollments.length / limitNum),
+        total,
+        totalPages: Math.ceil(total / limitNum),
       },
     });
   } catch (error) {
@@ -226,8 +214,9 @@ router.post("/admin/enroll", adminEnrollLimiter, async (req, res) => {
     });
 
     if (sendNotification) {
+      const validSeriesIdSet = new Set(validSeriesIds.map(String));
       const seriesNames = allSeries
-        .filter((s) => validSeriesIds.includes(s.id || s._id))
+        .filter((s) => validSeriesIdSet.has(String(s.id || s._id)))
         .map((s) => s.title || s.name);
 
       await dbHelpers.insertOne("notifications", {
@@ -398,28 +387,33 @@ router.get("/user/:userId", async (req, res) => {
       });
     }
 
-    const allEnrollments = await dbHelpers.find("enrollments", {
-      userId,
-      isActive: true,
-    });
-    const allSeries = await dbHelpers.find("testSeries", { isActive: true });
+    const { rows } = await pool.query(
+      `SELECT
+         e.id,
+         e.series_id,
+         COALESCE(ts.title, ts.name) AS series_name,
+         e.enrolled_at,
+         COALESCE(e.status, 'active') AS status,
+         COALESCE(e.progress, 0) AS progress,
+         COALESCE(e.is_paid, false) AS is_paid,
+         COALESCE(e.amount, 0) AS amount
+       FROM enrollments e
+       LEFT JOIN test_series ts ON ts.id = e.series_id
+      WHERE e.user_id = $1 AND e.is_active = true
+      ORDER BY e.enrolled_at DESC NULLS LAST, e.id DESC`,
+      [user.id],
+    );
 
-    const userEnrollments = allEnrollments.map((enrollment) => {
-      const series = allSeries.find(
-        (s) => String(s.id || s._id) === String(enrollment.seriesId),
-      );
-      return {
-        id: enrollment.id,
-        seriesId: enrollment.seriesId,
-        seriesName:
-          series?.title || series?.name || `Series #${enrollment.seriesId}`,
-        enrolledAt: enrollment.enrolledAt || enrollment.enrolled_at || null,
-        status: enrollment.status || "active",
-        progress: enrollment.progress || 0,
-        isPaid: enrollment.isPaid || false,
-        amount: enrollment.amount || 0,
-      };
-    });
+    const userEnrollments = rows.map((row) => ({
+      id: row.id,
+      seriesId: row.series_id,
+      seriesName: row.series_name || `Series #${row.series_id}`,
+      enrolledAt: row.enrolled_at || null,
+      status: row.status || "active",
+      progress: Number(row.progress) || 0,
+      isPaid: !!row.is_paid,
+      amount: Number(row.amount) || 0,
+    }));
 
     res.json({
       success: true,
@@ -444,67 +438,73 @@ router.get("/admin/stats", async (req, res) => {
     const { seriesId } = req.query;
 
     if (seriesId) {
-      const enrollments = await dbHelpers.find("enrollments", {
-        seriesId: parseInt(seriesId),
-        isActive: true,
-      });
-
-      const allUsers = await dbHelpers.find("users");
-      const series = await dbHelpers.findById("testSeries", parseInt(seriesId));
-
-      const enrolledUsers = allUsers.filter((u) =>
-        enrollments.some((e) => String(e.userId) === String(u.id)),
-      );
-
+      const parsedSeriesId = parseInt(seriesId, 10);
+      if (!Number.isInteger(parsedSeriesId) || parsedSeriesId <= 0) {
+        return res
+          .status(400)
+          .json({ success: false, message: "Invalid seriesId" });
+      }
+      const [aggRes, series] = await Promise.all([
+        pool.query(
+          `SELECT
+             COUNT(*)::int AS total_enrollments,
+             COUNT(*) FILTER (WHERE e.status = 'active')::int AS active_enrollments,
+             COUNT(*) FILTER (WHERE u.is_pro_user IS TRUE)::int AS pro_enrollments
+           FROM enrollments e
+           LEFT JOIN users u ON u.id = e.user_id
+          WHERE e.series_id = $1 AND e.is_active = true`,
+          [parsedSeriesId],
+        ),
+        dbHelpers.findById("testSeries", parsedSeriesId),
+      ]);
+      const row = aggRes.rows[0] || {};
       res.json({
         success: true,
         data: {
           seriesId,
           seriesName: series?.title || series?.name || "Unknown",
-          totalEnrollments: enrollments.length,
-          activeEnrollments: enrollments.filter((e) => e.status === "active")
-            .length,
-          proEnrollments: enrolledUsers.filter((u) => u.isProUser).length,
+          totalEnrollments: Number(row.total_enrollments) || 0,
+          activeEnrollments: Number(row.active_enrollments) || 0,
+          proEnrollments: Number(row.pro_enrollments) || 0,
         },
       });
     } else {
-      const stats = await EnrollmentService.getEnrollmentStats(dbHelpers);
-
-      const allUsers = await dbHelpers.find("users");
-      const allSeries = await dbHelpers.find("testSeries");
-      const enrollments = await dbHelpers.find("enrollments", {
-        isActive: true,
-      });
-
-      const seriesEnrollments = {};
-      enrollments.forEach((e) => {
-        if (e.seriesId) {
-          seriesEnrollments[e.seriesId] =
-            (seriesEnrollments[e.seriesId] || 0) + 1;
-        }
-      });
-
-      const topSeries = Object.entries(seriesEnrollments)
-        .map(([sid, count]) => {
-          const series = allSeries.find(
-            (s) => String(s.id || s._id) === String(sid),
-          );
-          return {
-            seriesId: sid,
-            seriesName: series?.title || series?.name || "Unknown",
-            enrollments: count,
-          };
-        })
-        .sort((a, b) => b.enrollments - a.enrollments)
-        .slice(0, 10);
+      const [stats, usersRes, seriesCountRes, topSeriesRes] = await Promise.all(
+        [
+          EnrollmentService.getEnrollmentStats(dbHelpers),
+          pool.query(
+            `SELECT COUNT(*)::int AS total_users FROM users WHERE is_active IS NOT FALSE`,
+          ),
+          pool.query(
+            `SELECT COUNT(DISTINCT series_id)::int AS series_count
+               FROM enrollments WHERE is_active = true AND series_id IS NOT NULL`,
+          ),
+          pool.query(
+            `SELECT
+               e.series_id,
+               COALESCE(ts.title, ts.name, 'Unknown') AS series_name,
+               COUNT(*)::int AS enrollments
+             FROM enrollments e
+             LEFT JOIN test_series ts ON ts.id = e.series_id
+            WHERE e.is_active = true AND e.series_id IS NOT NULL
+            GROUP BY e.series_id, ts.title, ts.name
+            ORDER BY enrollments DESC, e.series_id ASC
+            LIMIT 10`,
+          ),
+        ],
+      );
 
       res.json({
         success: true,
         data: {
           ...stats,
-          totalUsers: allUsers.filter((u) => u.isActive !== false).length,
-          topEnrolledSeries: topSeries,
-          seriesCount: Object.keys(seriesEnrollments).length,
+          totalUsers: Number(usersRes.rows[0]?.total_users) || 0,
+          topEnrolledSeries: topSeriesRes.rows.map((r) => ({
+            seriesId: String(r.series_id),
+            seriesName: r.series_name,
+            enrollments: Number(r.enrollments) || 0,
+          })),
+          seriesCount: Number(seriesCountRes.rows[0]?.series_count) || 0,
         },
       });
     }

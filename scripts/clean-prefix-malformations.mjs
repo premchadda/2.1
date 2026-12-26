@@ -1,10 +1,11 @@
 import pg from 'pg';
 import dotenv from 'dotenv';
+import { buildPgSslConfig } from "./lib/pg-ssl.mjs";
 dotenv.config({ path: 'apps/backend/.env' });
 
 const pool = new pg.Pool({
   connectionString: process.env.DATABASE_URL,
-  ssl: { rejectUnauthorized: false }
+  ssl: buildPgSslConfig(process.env.DATABASE_URL)
 });
 
 // Justified bilingual names for the 10 subject-mirror and 5 generic misc chapters

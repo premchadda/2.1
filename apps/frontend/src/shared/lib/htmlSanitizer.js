@@ -10,14 +10,31 @@ import { sanitizeHtml as sharedSanitizeHtml } from "@trstprep/shared-config";
 export const sanitizeHtml = (html) => {
   if (!html) return html;
   const needsWrap = typeof html === "string" && !html.trim().startsWith("<");
-  const payload = needsWrap
-    ? `<span data-sanitizer-wrap="1">${html}</span>`
-    : html;
-  const sanitized = sharedSanitizeHtml(payload);
-  if (needsWrap && typeof sanitized === "string") {
-    return sanitized
-      .replace(/^<span data-sanitizer-wrap="1">/i, "")
-      .replace(/<\/span>$/i, "");
+  if (!needsWrap) return sharedSanitizeHtml(html);
+  // Wrap non-HTML-prefixed input in a plain <span> (no data-* attr, since
+  // ALLOW_DATA_ATTR is false) so DOMPurify preserves leading bare text nodes
+  // such as "Intro <p>Body</p>", then unwrap that exact outer <span> by depth.
+  const sanitized = sharedSanitizeHtml(`<span>${html}</span>`);
+  if (typeof sanitized !== "string" || !sanitized.startsWith("<span>")) {
+    return sanitized;
+  }
+  let depth = 0;
+  let i = 0;
+  while (i < sanitized.length) {
+    const open = sanitized.indexOf("<span", i);
+    const close = sanitized.indexOf("</span>", i);
+    if (close === -1) break;
+    if (open !== -1 && open < close) {
+      const next = sanitized[open + 5];
+      if (next === ">" || /\s/.test(next || "")) depth += 1;
+      i = open + 5;
+    } else {
+      depth -= 1;
+      if (depth === 0) {
+        return sanitized.slice(6, close) + sanitized.slice(close + 7);
+      }
+      i = close + 7;
+    }
   }
   return sanitized;
 };

@@ -2,6 +2,7 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import http from 'http';
+import { buildPgSslConfig } from "./lib/pg-ssl.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -107,7 +108,7 @@ function fetchJson(url) {
     }
   }
 
-  const client = new pg.Client({ connectionString: dbUrl, ssl: { rejectUnauthorized: false } });
+  const client = new pg.Client({ connectionString: dbUrl, ssl: buildPgSslConfig(dbUrl) });
   await client.connect();
 
   const platformStats = await client.query('SELECT id, label, value FROM platform_stats ORDER BY id;');

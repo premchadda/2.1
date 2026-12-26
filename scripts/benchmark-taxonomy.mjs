@@ -6,6 +6,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { TaxonomyClassifier } from '../apps/backend/src/services/taxonomyClassifier.service.mjs';
+import { buildPgSslConfig } from "./lib/pg-ssl.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -38,7 +39,7 @@ async function runBenchmark() {
 
   const pool = new pg.Pool({
     connectionString: process.env.DATABASE_READ_URL || process.env.DATABASE_URL,
-    ssl: { rejectUnauthorized: false }
+    ssl: buildPgSslConfig(process.env.DATABASE_READ_URL || process.env.DATABASE_URL)
   });
 
   try {

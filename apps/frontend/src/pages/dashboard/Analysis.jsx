@@ -80,7 +80,7 @@ function AnalysisContent({ user, userId }) {
       return undefined;
     }
 
-    const load = async () => {
+    const load = async ({ forceFresh = false } = {}) => {
       const request = ++latestRequest;
       const current = () => active && request === latestRequest;
       setRefreshing(true);
@@ -114,7 +114,7 @@ function AnalysisContent({ user, userId }) {
           "Could not load performance analytics",
         ),
         settle(
-          userAPI.getAttempts({ dedup: false }),
+          userAPI.getAttempts(forceFresh ? { dedup: false } : undefined),
           (response) => {
             const payload = response?.data;
             const attempts = payload?.data ?? payload;
@@ -130,11 +130,17 @@ function AnalysisContent({ user, userId }) {
       }
     };
 
+    const handleInvalidation = () => {
+      void load({ forceFresh: true });
+    };
     void load();
-    window.addEventListener("trstprep:data-invalidated", load);
+    window.addEventListener("trstprep:data-invalidated", handleInvalidation);
     return () => {
       active = false;
-      window.removeEventListener("trstprep:data-invalidated", load);
+      window.removeEventListener(
+        "trstprep:data-invalidated",
+        handleInvalidation,
+      );
     };
   }, [userId]);
 

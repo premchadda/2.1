@@ -4,6 +4,7 @@ dotenv.config({ path: 'apps/backend/.env' });
 import pg from 'pg';
 import fs from 'fs';
 import readline from 'readline';
+import { buildPgSslConfig } from "./lib/pg-ssl.mjs";
 
 const jsonlPath = devPath('out', 'classified-questions.jsonl');
 
@@ -11,7 +12,7 @@ async function main() {
   console.log('Connecting to PostgreSQL to fetch DB-wise test and question stats...');
   const pool = new pg.Pool({
     connectionString: process.env.DATABASE_URL,
-    ssl: { rejectUnauthorized: false }
+    ssl: buildPgSslConfig(process.env.DATABASE_URL)
   });
 
   // 1. Live DB-wise query: reasoning questions per test

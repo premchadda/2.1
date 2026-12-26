@@ -2,8 +2,9 @@ import dotenv from 'dotenv';
 dotenv.config({ path: 'apps/backend/.env' });
 import pg from 'pg';
 import crypto from 'crypto';
+import { buildPgSslConfig } from "./lib/pg-ssl.mjs";
 
-const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } });
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, ssl: buildPgSslConfig(process.env.DATABASE_URL) });
 
 async function main() {
   console.log("=== STEP 2: SEEDING MISSING SUBTOPICS FOR THE 17 TOPICS ===");

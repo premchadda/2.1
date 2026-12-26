@@ -13,6 +13,7 @@ import path from 'path';
 import readline from 'readline';
 import { fileURLToPath } from 'url';
 import { TaxonomyClassifier, sanitizeQuestionText } from '../apps/backend/src/services/taxonomyClassifier.service.mjs';
+import { buildPgSslConfig } from "./lib/pg-ssl.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -96,7 +97,7 @@ async function main() {
 
   const pool = new pg.Pool({
     connectionString: process.env.DATABASE_READ_URL || process.env.DATABASE_URL,
-    ssl: { rejectUnauthorized: false }
+    ssl: buildPgSslConfig(process.env.DATABASE_READ_URL || process.env.DATABASE_URL)
   });
 
   try {

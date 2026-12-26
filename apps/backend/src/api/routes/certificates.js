@@ -1,6 +1,6 @@
 import express from "express";
 import { asyncHandler } from "../../middleware/asyncHandler.js";
-import { protect, admin } from "../../middleware/auth.middleware.js";
+import { protect } from "../../middleware/auth.middleware.js";
 import { createRateLimiter } from "../../middleware/rateLimiterFactory.js";
 import { pool } from "../../infrastructure/database/postgres-helpers.js";
 import certificateService from "../../services/certificateService.js";
@@ -91,13 +91,11 @@ router.get(
   asyncHandler(async (req, res) => {
     const hash = String(req.params.hash || "").trim();
     if (!HASH_RE.test(hash)) {
-      return res
-        .status(400)
-        .json({
-          success: false,
-          isValid: false,
-          message: "Invalid verification hash",
-        });
+      return res.status(400).json({
+        success: false,
+        isValid: false,
+        message: "Invalid verification hash",
+      });
     }
     const result = await certificateService.verifyCertificate(hash);
     if (!result.isValid) {
@@ -107,31 +105,7 @@ router.get(
   }),
 );
 
-/**
- * Admin-only certificate revocation.
- */
-router.post(
-  "/admin/revoke/:hash",
-  protect,
-  admin,
-  asyncHandler(async (req, res) => {
-    const hash = String(req.params.hash || "").trim();
-    if (!HASH_RE.test(hash)) {
-      return res
-        .status(400)
-        .json({ success: false, message: "Invalid verification hash" });
-    }
-    const revoked = await certificateService.revokeCertificate(hash);
-    if (!revoked) {
-      return res
-        .status(404)
-        .json({
-          success: false,
-          message: "Certificate not found or already revoked",
-        });
-    }
-    return res.json({ success: true, revoked: true });
-  }),
-);
+// Admin revocation lives exclusively at POST /api/admin/certificates/:hash/revoke
+// (admin.js) so it inherits the full canonical adminGuardRouter pipeline.
 
 export default router;

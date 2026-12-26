@@ -8,7 +8,7 @@ export default defineConfig({
   resolve: {
     alias: {
       "virtual:pwa-register/react": path.resolve(
-        __dirname,
+        import.meta.dirname,
         "./src/test/mocks/pwa-register.js",
       ),
     },

@@ -63,7 +63,12 @@ export const sendPushNotification = async (user) => {
   // No delivery transport is configured in this application. The dispatcher
   // already persists the in-app notification; generating a payload is not a
   // successful push receipt and must not be presented as one.
-  return { success: false, skipped: true, channel: "push", reason: "push_transport_unconfigured" };
+  return {
+    success: false,
+    skipped: true,
+    channel: "push",
+    reason: "push_transport_unconfigured",
+  };
 };
 
 export function isWithinQuietHours(userPrefs = {}, date = new Date()) {
@@ -107,8 +112,16 @@ export const registerPushToken = async (
        RETURNING id, user_id, token, device_type`,
       [String(userId), token, deviceType, p256dh, auth],
     );
-    if (!result.rows[0]) return { success: false, reason: "push_subscription_storage_unavailable" };
-    return { success: true, subscription: result.rows[0], deliveryAvailable: false };
+    if (!result.rows[0])
+      return {
+        success: false,
+        reason: "push_subscription_storage_unavailable",
+      };
+    return {
+      success: true,
+      subscription: result.rows[0],
+      deliveryAvailable: false,
+    };
   } catch {
     // Never store endpoint credentials in general-purpose profile JSON:
     // there is no sender that reads that fallback and it can expose tokens.
@@ -178,18 +191,43 @@ export const dispatchNotification = async (
   if (sendEmail || sendPush) {
     try {
       const prefs = await readOwnNotificationPreferences(userId);
-      const legacy = typeof user.notificationPreferences === "string"
-        ? JSON.parse(user.notificationPreferences)
-        : user.notificationPreferences || user.notification_preferences || {};
-      const disabled = (...values) => values.some(v => v === false || v === "false");
-      if (disabled(prefs.email_notifications, legacy.email, legacy.email_notifications)) {
+      const legacy =
+        typeof user.notificationPreferences === "string"
+          ? JSON.parse(user.notificationPreferences)
+          : user.notificationPreferences || user.notification_preferences || {};
+      const disabled = (...values) =>
+        values.some((v) => v === false || v === "false");
+      if (
+        disabled(
+          prefs.email_notifications,
+          legacy.email,
+          legacy.email_notifications,
+        )
+      ) {
         effectiveSendEmail = false;
       }
-      if (disabled(prefs.push_notifications, legacy.push, legacy.push_notifications)) {
+      if (
+        disabled(
+          prefs.push_notifications,
+          legacy.push,
+          legacy.push_notifications,
+        )
+      ) {
         effectiveSendPush = false;
       }
-      if (["reminder", "mock_reminder", "test_reminder", "test_scheduled"].includes(type) &&
-          disabled(prefs.test_reminders, legacy.testReminders, legacy.test_reminders)) {
+      if (
+        [
+          "reminder",
+          "mock_reminder",
+          "test_reminder",
+          "test_scheduled",
+        ].includes(type) &&
+        disabled(
+          prefs.test_reminders,
+          legacy.testReminders,
+          legacy.test_reminders,
+        )
+      ) {
         effectiveSendEmail = false;
         effectiveSendPush = false;
       }
@@ -198,7 +236,10 @@ export const dispatchNotification = async (
       // into permission to send externally; preserve the in-app record.
       effectiveSendEmail = false;
       effectiveSendPush = false;
-      logger.warn("[NotificationService] Recipient preferences unavailable; external channels skipped");
+      logger.warn(
+        { err: err?.message },
+        "[NotificationService] Recipient preferences unavailable; external channels skipped",
+      );
     }
   }
   const notificationEnabled = (key) => {
@@ -330,9 +371,10 @@ export const handleNotificationJob = async (jobName, payload = {}) => {
     const testId = payload.testId || payload.test_id;
     const seriesSlug = await resolveSeriesSlug(payload, testId);
     const attemptId = payload.attemptId || payload.attempt_id;
-    const resultLink = testId && seriesSlug
-      ? `/${encodeURIComponent(seriesSlug)}/tests/${encodeURIComponent(testId)}/result${attemptId ? `?attemptId=${encodeURIComponent(attemptId)}` : ""}`
-      : null;
+    const resultLink =
+      testId && seriesSlug
+        ? `/${encodeURIComponent(seriesSlug)}/tests/${encodeURIComponent(testId)}/result${attemptId ? `?attemptId=${encodeURIComponent(attemptId)}` : ""}`
+        : null;
 
     return dispatchNotification(payload.userId, {
       title: "Test result available",
@@ -406,9 +448,10 @@ export const handleNotificationJob = async (jobName, payload = {}) => {
     const title = payload.testTitle || "Live Mock Test";
     const testId = payload.testId || payload.test_id;
     const seriesSlug = await resolveSeriesSlug(payload, testId);
-    const testLink = testId && seriesSlug
-      ? `/${encodeURIComponent(seriesSlug)}/tests/${encodeURIComponent(testId)}/instructions`
-      : null;
+    const testLink =
+      testId && seriesSlug
+        ? `/${encodeURIComponent(seriesSlug)}/tests/${encodeURIComponent(testId)}/instructions`
+        : null;
 
     return dispatchNotification(payload.userId, {
       title: `Upcoming Mock Test: ${title}`,
