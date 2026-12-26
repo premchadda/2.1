@@ -99,6 +99,7 @@ docker run --rm --label "$label" --network "container:$db" \
     mkdir -p /tmp/rehearsal/scripts /tmp/rehearsal/apps/backend
     cp /fixture/*.mjs /tmp/rehearsal/scripts/
     ln -s /app/src /tmp/rehearsal/apps/backend/src
+    ln -s /app/config /tmp/rehearsal/apps/backend/config
     ln -s /app/node_modules /tmp/rehearsal/node_modules
     cd /tmp/rehearsal
     node scripts/install-bootstrap-baseline.mjs

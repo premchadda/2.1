@@ -150,3 +150,14 @@ test("activation CLI refuses legacy mutation flags and implicit owner URL", () =
     );
   }
 });
+
+// The Docker migration smoke copies only CLI wrappers and symlinks the
+// baked runtime tree into the repository-shaped rehearsal directory.
+test("baked migration rehearsal packages the early preview guard", () => {
+  const dockerfile = readFileSync("apps/backend/Dockerfile", "utf8");
+  const smoke = readFileSync("scripts/docker-image-smoke.sh", "utf8");
+  assert.match(dockerfile, /COPY apps\/backend\/config\/ \.\/config\//);
+  assert.match(smoke, /ln -s \/app\/config \/tmp\/rehearsal\/apps\/backend\/config/);
+  assert.match(smoke, /ln -s \/app\/src \/tmp\/rehearsal\/apps\/backend\/src/);
+  assert.match(smoke, /node scripts\/run-migrations\.mjs/);
+});
