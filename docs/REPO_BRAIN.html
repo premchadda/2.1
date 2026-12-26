@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Trstprep V2.1 — Repo Brain (Updated 26 Dec 2026)</title>
+<title>Trstprep V2.1 — Repo Brain (Updated 27 Dec 2026)</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
@@ -1305,7 +1305,7 @@ tr:hover td {
 <!-- 1. OVERVIEW -->
 <div class="section" id="overview">
 <h2 class="section-title">1. Overview</h2>
-<p class="section-desc">Complete repository map, refreshed from the current worktree and knowledge graph on <span data-brain="refreshed">26 Dec 2026</span>. This document is the single source of truth for the Trstprep monorepo's architecture, route inventory, middleware stack, database schema, frontend routes, admin panel, CI/CD pipeline, and runtime health signals. Every claim is backed by filesystem evidence or graph-report citations — nothing is inferred without a source. Numbers marked with auto-sync spans are refreshed automatically after every commit (see the Auto-sync section at the bottom).</p>
+<p class="section-desc">Complete repository map, refreshed from the current worktree and knowledge graph on <span data-brain="refreshed">27 Dec 2026</span>. This document is the single source of truth for the Trstprep monorepo's architecture, route inventory, middleware stack, database schema, frontend routes, admin panel, CI/CD pipeline, and runtime health signals. Every claim is backed by filesystem evidence or graph-report citations — nothing is inferred without a source. Numbers marked with auto-sync spans are refreshed automatically after every commit (see the Auto-sync section at the bottom).</p>
 
 <!-- 3D HERO KNOWLEDGE GRAPH VISUALIZER -->
 <div class="hero-3d-wrapper">
@@ -1321,23 +1321,23 @@ tr:hover td {
     <div class="hero-hud-badges">
       <div class="hud-pill">
         <span class="hud-label">HEAD</span>
-        <span class="hud-val font-mono text-cyan"><span data-brain="head">f0e1bcb9</span></span>
+        <span class="hud-val font-mono text-cyan"><span data-brain="head">15692885</span></span>
       </div>
       <div class="hud-pill">
         <span class="hud-label">REFRESHED</span>
-        <span class="hud-val"><span data-brain="refreshed">26 Dec 2026</span></span>
+        <span class="hud-val"><span data-brain="refreshed">27 Dec 2026</span></span>
       </div>
       <div class="hud-pill">
         <span class="hud-label">NODES</span>
-        <span class="hud-val text-emerald"><span data-brain="graph_nodes">14838</span></span>
+        <span class="hud-val text-emerald"><span data-brain="graph_nodes">14879</span></span>
       </div>
       <div class="hud-pill">
         <span class="hud-label">EDGES</span>
-        <span class="hud-val text-purple"><span data-brain="graph_edges">34346</span></span>
+        <span class="hud-val text-purple"><span data-brain="graph_edges">34170</span></span>
       </div>
       <div class="hud-pill">
         <span class="hud-label">CLUSTERS</span>
-        <span class="hud-val text-amber"><span data-brain="graph_communities">677</span></span>
+        <span class="hud-val text-amber"><span data-brain="graph_communities">670</span></span>
       </div>
     </div>
   </div>
@@ -1530,8 +1530,8 @@ tr:hover td {
 <h2 class="section-title">Live Snapshot</h2>
 <p class="section-desc">Evidence-backed repository state. Counts below are from the current filesystem scan; graph metrics are from <a href="../graphify-out/GRAPH_REPORT.md">graphify-out/GRAPH_REPORT.md</a>. Every number can be verified by grepping the source tree — this section exists so you don't have to.</p>
 <div class="snapshot-grid">
-<div class="snapshot-item"><h3>Repository identity</h3><p><code>trstprep-monorepo</code> v2.1.0, pnpm workspaces, Turborepo ^2.11.17, ESM, Node &gt;=22, pnpm 11.29.1. Current HEAD: <code><span data-brain="head">f0e1bcb9</span></code>. The monorepo root <code>package.json</code> defines workspace globs for <code>apps/*</code> and <code>packages/*</code>, with Turborepo task pipelines for <code>build</code>, <code>lint</code>, <code>test</code>, and <code>dev</code>. All packages use <code>"type": "module"</code> for native ESM imports.</p></div>
-<div class="snapshot-item"><h3>Graph coverage</h3><p><span data-brain="graph_nodes">14838</span> nodes, <span data-brain="graph_edges">34346</span> edges, and <span data-brain="graph_communities">677</span> communities (refreshed <span data-brain="refreshed">26 Dec 2026</span> after deduplication collapsed thousands of noisy duplicate labels — the earlier 15,828-node count included ~6.4k near-duplicate entity labels). The graph identifies the god nodes (dbHelpers 127 edges, PostgresHelpers 272, protect() 101, sanitizeErrorMessage() 94, admin() 72, responseCache() 47, getRedisClient() 43) and cross-domain hyperedges. Query the graph at <code>graphify-out/</code> instead of grepping blindly.</p></div>
+<div class="snapshot-item"><h3>Repository identity</h3><p><code>trstprep-monorepo</code> v2.1.0, pnpm workspaces, Turborepo ^2.11.17, ESM, Node &gt;=22, pnpm 11.29.1. Current HEAD: <code><span data-brain="head">15692885</span></code>. The monorepo root <code>package.json</code> defines workspace globs for <code>apps/*</code> and <code>packages/*</code>, with Turborepo task pipelines for <code>build</code>, <code>lint</code>, <code>test</code>, and <code>dev</code>. All packages use <code>"type": "module"</code> for native ESM imports.</p></div>
+<div class="snapshot-item"><h3>Graph coverage</h3><p><span data-brain="graph_nodes">14879</span> nodes, <span data-brain="graph_edges">34170</span> edges, and <span data-brain="graph_communities">670</span> communities (refreshed <span data-brain="refreshed">27 Dec 2026</span> after deduplication collapsed thousands of noisy duplicate labels — the earlier 15,828-node count included ~6.4k near-duplicate entity labels). The graph identifies the god nodes (dbHelpers 127 edges, PostgresHelpers 272, protect() 101, sanitizeErrorMessage() 94, admin() 72, responseCache() 47, getRedisClient() 43) and cross-domain hyperedges. Query the graph at <code>graphify-out/</code> instead of grepping blindly.</p></div>
 <div class="snapshot-item"><h3>Application surface</h3><p><code>apps/backend/src</code>: <span data-brain="backend_src_files">859</span> files (<span data-brain="backend_route_files">91</span> route files, module directories, <span data-brain="backend_middleware">31</span> middleware, 14 core services, AI services, import services); <code>apps/frontend/src</code>: <span data-brain="frontend_src_files">440</span> files (<span data-brain="frontend_pages">128</span> page components, common components, hooks, lib files); <code>apps/admin-panel/src</code>: <span data-brain="admin_src_files">300</span> files (36 manager files, common components, hooks). Counts exclude graphify-out artifact directories.</p></div>
 <div class="snapshot-item"><h3>Backend shape</h3><p><span data-brain="backend_route_files">91</span> API route files in <code>api/routes/</code> + <span data-brain="backend_module_route_files">33</span> module route files in <code>modules/*/</code>. The composition root (<code>app-port5001.js</code>, 1,256 lines) mounts <span data-brain="api_mounts">75</span> canonical <code>/api</code> route entries, plus the sessions router and extracted admin routes. Middleware stack: <span data-brain="backend_middleware">31</span> middleware files handling auth, CSRF, rate limiting, audit, caching, compression, and error handling. Entry point starts 3 background jobs (scheduler, outbox poller, attempt cleaner) and 6 BullMQ queues at boot.</p></div>
 <div class="snapshot-item"><h3>Data evolution</h3><p><span data-brain="migration_files">200</span> migration files present (numbered 000–209 with retired-number gaps 004–017), auto-run at boot via <code>migrationRunner.js</code>. Sequence currently reaches migration 209 (<code>video_progress</code> RLS &amp; default-privilege tightening); 155–209 add notes, cutoffs, RLS hardening, identity graph, option/passage versions, section hierarchy, revisions/syllabi/templates, catalog quizzes, video totals, adaptive exams/KB, simple FTS, nonrow ACLs, and doubt forum scoped runtime. PostgreSQL/Supabase is accessed through write (<code>DATABASE_URL</code>) and optional read (<code>DATABASE_READ_URL</code>) pools with <code>warmPools()</code> at startup. Redis supports BullMQ queues, Socket.IO adapter, session cache, rate limiting, and pub/sub messaging.</p></div>

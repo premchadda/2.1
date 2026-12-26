@@ -323,7 +323,7 @@ services:
   #   backend-net bridge. For managed Redis (Upstash/ElastiCache), set REDIS_URL
   #   in .env (the backends default to redis://redis:6379 only when unset).
   redis:
-    image: redis:7-alpine
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     ports:
       - "127.0.0.1:6379:6379"
     volumes:
@@ -356,7 +356,7 @@ services:
   # node scripts/local-db-parity.mjs --run (see docs/LOCAL_DATABASE_PARITY.md).
   # For a managed database, configure DATABASE_URL separately as before.
   backend-db:
-    image: pgvector/pgvector:pg16
+    image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
     environment:
       - POSTGRES_USER=${POSTGRES_USER:-postgres}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
@@ -435,7 +435,7 @@ services:
   # (renew loop every 12h). To force a renew manually:
   #   docker compose run --rm certbot renew
   certbot:
-    image: certbot/certbot:v2.11.0
+    image: certbot/certbot:v2.11.0@sha256:ddf9e5d226a56e886986838fa0ebedc0237511c78664352e8d0f4346ee022cd8
     security_opt:
       - no-new-privileges:true
     volumes:
@@ -455,7 +455,7 @@ services:
   # Reload nginx on the host after issuance:
   #   docker compose exec nginx nginx -s reload
   certbot-init:
-    image: certbot/certbot:v2.11.0
+    image: certbot/certbot:v2.11.0@sha256:ddf9e5d226a56e886986838fa0ebedc0237511c78664352e8d0f4346ee022cd8
     profiles: ["init"]
     security_opt:
       - no-new-privileges:true
@@ -483,7 +483,7 @@ services:
 
   # FIX 2.16: Prometheus bound to localhost, on internal monitoring network only
   prometheus:
-    image: prom/prometheus:v2.53.0
+    image: prom/prometheus:v2.53.0@sha256:075b1ba2c4ebb04bc3a6ab86c06ec8d8099f8fda1c96ef6d104d9bb1def1d8bc
     ports:
       - "127.0.0.1:9090:9090"
     volumes:
@@ -506,7 +506,7 @@ services:
 
   # FIX 2.16: Grafana bound to localhost, admin password from env, anonymous access disabled
   grafana:
-    image: grafana/grafana-oss:11.1.0
+    image: grafana/grafana-oss:11.1.0@sha256:079600c9517b678c10cda6006b4487d3174512fd4c6cface37df7822756ed7a5
     ports:
       - "127.0.0.1:3003:3000"
     environment:
@@ -537,7 +537,7 @@ services:
   # http://loki:3100. Not published publicly. Note: this service must NOT use the
   # loki logging driver itself (it would depend on itself), so it keeps json-file.
   loki:
-    image: grafana/loki:2.9.2
+    image: grafana/loki:2.9.2@sha256:6074e01dbe03cbf8f848c478f7e98df326f984d263162eff5bd47db3970f7ffb
     command: -config.file=/etc/loki/local-config.yaml
     volumes:
       - loki-data:/loki

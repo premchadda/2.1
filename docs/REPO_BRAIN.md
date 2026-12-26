@@ -2,9 +2,9 @@
 
 > **Document Type:** Live Architectural Bible & System Encyclopedia  
 > **Repository:** `trstprep-monorepo` v2.1.0 (Turborepo + pnpm workspaces)  
-> **Current HEAD:** <span data-brain="head">f0e1bcb9</span>  
-> **Last Refreshed:** <span data-brain="refreshed">26 Dec 2026</span>  
-> **AST Knowledge Graph Coverage:** <span data-brain="graph_nodes">14838</span> Nodes · <span data-brain="graph_edges">34346</span> Edges · <span data-brain="graph_communities">677</span> Communities  
+> **Current HEAD:** <span data-brain="head">15692885</span>  
+> **Last Refreshed:** <span data-brain="refreshed">27 Dec 2026</span>  
+> **AST Knowledge Graph Coverage:** <span data-brain="graph_nodes">14879</span> Nodes · <span data-brain="graph_edges">34170</span> Edges · <span data-brain="graph_communities">670</span> Communities  
 > **Verification Status:** 126 Test Suites / 1,159 Tests Passing (100% GREEN) · 0 Lint Errors · <span data-brain="migration_files">200</span> Database Migrations
 
 ---
@@ -30,11 +30,11 @@ Every metric below is wired to an AST extraction marker (`<span data-brain="key"
 
 | Metric Category           | Observable Signal             | Live Count / Marker                                              | Architectural Verification Source                     |
 | :------------------------ | :---------------------------- | :--------------------------------------------------------------- | :---------------------------------------------------- |
-| **Git Commit Reference**  | Monorepo HEAD                 | <span data-brain="head">f0e1bcb9</span>                          | `git rev-parse --short HEAD`                          |
-| **Last Synchronized**     | Build & Audit Date            | <span data-brain="refreshed">26 Dec 2026</span>                  | Automatic commit timestamp                            |
-| **Knowledge Graph Nodes** | Extracted Code Entities       | <span data-brain="graph_nodes">14838</span> nodes                | `graphify-out/graph.json`                             |
-| **Knowledge Graph Edges** | Semantic & Code Relationships | <span data-brain="graph_edges">34346</span> edges                | `graphify-out/graph.json`                             |
-| **Knowledge Communities** | Distinct Cluster Hubs         | <span data-brain="graph_communities">677</span> communities      | `graphify-out/GRAPH_REPORT.md`                        |
+| **Git Commit Reference**  | Monorepo HEAD                 | <span data-brain="head">15692885</span>                          | `git rev-parse --short HEAD`                          |
+| **Last Synchronized**     | Build & Audit Date            | <span data-brain="refreshed">27 Dec 2026</span>                  | Automatic commit timestamp                            |
+| **Knowledge Graph Nodes** | Extracted Code Entities       | <span data-brain="graph_nodes">14879</span> nodes                | `graphify-out/graph.json`                             |
+| **Knowledge Graph Edges** | Semantic & Code Relationships | <span data-brain="graph_edges">34170</span> edges                | `graphify-out/graph.json`                             |
+| **Knowledge Communities** | Distinct Cluster Hubs         | <span data-brain="graph_communities">670</span> communities      | `graphify-out/GRAPH_REPORT.md`                        |
 | **Backend Source Files**  | Application Logic & Routes    | <span data-brain="backend_src_files">859</span> source files     | `apps/backend/src` tree walk                          |
 | **API Route Files**       | Primary Route Handlers        | <span data-brain="backend_route_files">91</span> route files     | `apps/backend/src/api/routes`                         |
 | **Module Route Handlers** | Domain Micro-Routes           | <span data-brain="backend_module_route_files">33</span> files    | `apps/backend/src/modules/**/*.routes.js`             |
