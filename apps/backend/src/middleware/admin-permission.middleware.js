@@ -140,6 +140,12 @@ const actionForRequest = (method, segments, body) => {
   if (method !== "POST") return "edit";
 
   const operation = String(segments.at(-1) || "").toLowerCase();
+  if (
+    segments[0]?.toLowerCase() === "users" &&
+    segments[2]?.toLowerCase() === "2fa" &&
+    operation === "disable"
+  )
+    return "edit";
   if (DELETE_POST_ACTIONS.has(operation)) return "delete";
   if (EDIT_POST_ACTIONS.has(operation)) return "edit";
   if (operation === "bulk-operation") {

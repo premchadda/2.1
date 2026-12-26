@@ -1,3 +1,4 @@
+import "../config/previewIsolation.js";
 import "./middleware/expressAsyncErrors.js";
 import express from "express"; // server-boot-v8
 import dns from "dns";

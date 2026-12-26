@@ -16,7 +16,7 @@ const adminEmailAllowed = (policy) =>
   [
     policy.emailOnRegistration ?? policy.email_on_registration ?? true,
     policy.emailOnPayment ?? policy.email_on_payment ?? true,
-  ].some((value) => value === true || value === "true");
+  ].some((value) => value === true || (typeof value === "string" && value.toLowerCase() === "true"));
 
 const frequencyDays = (value) =>
   !value || value === "instant"
@@ -45,7 +45,7 @@ const ACTIVE_USER_SQL = `
   u.is_active = true AND COALESCE(u.is_deleted, false) = false AND u.deleted_at IS NULL`;
 
 const ADMIN_POLICY_SQL = `
-  SELECT COALESCE(site_config->'notifications', '{}'::jsonb) AS policy
+  SELECT site_config->'notifications' AS policy
   FROM app_settings WHERE is_active = true ORDER BY id ASC LIMIT 1`;
 
 // One atomic, bounded transaction per page (one SQL statement). The existing
@@ -94,7 +94,7 @@ export const REMINDER_BATCH_SQL = `
                                channel, is_read, action_url, metadata, is_active,
                                created_at, updated_at)
     SELECT (payload->>'notificationUuid')::uuid, (payload->>'userId')::int,
-           $7::text, $8::text, 'reminder', 'in_app', false, NULL,
+           $7::text, $8::text, 'test_reminder', 'in_app', false, NULL,
            jsonb_build_object('reason', $9::text, 'link', NULL),
            true, CURRENT_TIMESTAMP AT TIME ZONE 'UTC', CURRENT_TIMESTAMP AT TIME ZONE 'UTC'
     FROM marked
@@ -189,7 +189,7 @@ export const CLAIM_EMAIL_SQL = `
     LEFT JOIN notification_preferences p ON p.user_id = u.id
     CROSS JOIN LATERAL (${ADMIN_POLICY_SQL}) cfg
     WHERE n.public_id_uuid = $1::uuid AND n.user_id = $2::int
-      AND n.type = 'reminder' AND n.metadata->>'reason' = $3::text
+      AND n.type IN ('test_reminder', 'reminder') AND n.metadata->>'reason' = $3::text
       AND n.created_at >= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') - INTERVAL '6 hours'
       AND jsonb_typeof(cfg.policy) = 'object'
       AND n.is_active = true AND NOT COALESCE(n.is_deleted, false) AND n.deleted_at IS NULL

@@ -126,7 +126,6 @@ export default function NotificationsManager() {
   const [notifications, setNotifications] = useState([]);
   const [notificationCounts, setNotificationCounts] = useState(null);
   const listRequest = useRef(0);
-  const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [showForm, setShowForm] = useState(false);
@@ -148,6 +147,9 @@ export default function NotificationsManager() {
   });
   const [userSearch, setUserSearch] = useState("");
   const [filteredUsers, setFilteredUsers] = useState([]);
+  const [recipientLookup, setRecipientLookup] = useState("idle");
+  const [recipientRetry, setRecipientRetry] = useState(0);
+  const [selectedRecipient, setSelectedRecipient] = useState(null);
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize] = useState(15);
 
@@ -186,48 +188,47 @@ export default function NotificationsManager() {
   }, [fetchNotifications]);
 
   useEffect(() => {
-    fetchUsers();
-  }, []);
-
-  const fetchUsers = async (query = "") => {
-    try {
-      const params = { limit: 100 };
-      if (query?.trim()) params.search = query.trim();
-      const response = await apiClient.get("/admin/users", { params });
-      const data = response.data?.data ?? response.data?.users ?? [];
-      if (Array.isArray(data)) {
-        setUsers(data);
-        if (!query) setFilteredUsers(data.slice(0, 10));
-      }
-    } catch (error) {
-      logger.error("Failed to fetch users:", error);
-    }
-  };
-
-  const searchUsers = (query) => {
-    setUserSearch(query);
-    if (!query?.trim()) {
-      setFilteredUsers(users.slice(0, 10));
+    const query = userSearch.trim();
+    // Direct integer IDs remain supported, including for admins without user-list access.
+    if (
+      !showForm ||
+      sendMode !== "single" ||
+      selectedRecipient ||
+      query.length < 2 ||
+      /^\d+$/.test(query)
+    ) {
+      setFilteredUsers([]);
+      setRecipientLookup("idle");
       return;
     }
-    const q = query.toLowerCase();
-    const results = users.filter(
-      (u) =>
-        String(u.name ?? "")
-          .toLowerCase()
-          .includes(q) ||
-        String(u.email ?? "")
-          .toLowerCase()
-          .includes(q) ||
-        String(u.id ?? u._id ?? "")
-          .toLowerCase()
-          .includes(q),
-    );
-    setFilteredUsers(results.slice(0, 10));
-    if (results.length === 0 && query.trim().length > 2) {
-      fetchUsers(query);
-    }
-  };
+    const controller = new AbortController();
+    setFilteredUsers([]);
+    setRecipientLookup("loading");
+    const timer = setTimeout(async () => {
+      try {
+        const response = await apiClient.get("/admin/users", {
+          params: { limit: 10, search: query },
+          signal: controller.signal,
+        });
+        const data = response.data?.data ?? response.data?.users;
+        if (response.data?.success === false || !Array.isArray(data))
+          throw new Error("Recipient lookup failed");
+        if (!controller.signal.aborted) {
+          setFilteredUsers(data.slice(0, 10));
+          setRecipientLookup(data.length ? "ready" : "empty");
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          logger.error("Failed to find recipient:", error);
+          setRecipientLookup("error");
+        }
+      }
+    }, 250);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [showForm, sendMode, userSearch, selectedRecipient, recipientRetry]);
 
   const selectUserGroup = (group) => {
     setFormData((prev) => ({ ...prev, recipientGroup: group }));
@@ -261,8 +262,8 @@ export default function NotificationsManager() {
       toast.error("Title and message are required");
       return;
     }
-    if (sendMode === "single" && !formData.userId) {
-      toast.error("Select a recipient user");
+    if (sendMode === "single" && !/^[1-9]\d*$/.test(formData.userId)) {
+      toast.error("Select a recipient or enter a positive numeric user ID");
       return;
     }
     if (sendMode === "bulk" && !formData.recipientGroup) {
@@ -344,6 +345,10 @@ export default function NotificationsManager() {
       sentVia: ["in_app"],
     });
     setUserSearch("");
+    setSelectedRecipient(null);
+    setFilteredUsers([]);
+    setRecipientLookup("idle");
+    setSendMode("single");
     setShowForm(false);
   };
 
@@ -760,16 +765,18 @@ export default function NotificationsManager() {
                           id="recipient-user"
                           type="text"
                           required
-                          value={formData.userId}
+                          value={userSearch}
                           onChange={(e) => {
                             const val = e.target.value;
-                            setFormData((prev) => ({ ...prev, userId: val }));
+                            setSelectedRecipient(null);
+                            setFilteredUsers([]);
+                            setFormData((prev) => ({
+                              ...prev,
+                              userId: /^[1-9]\d*$/.test(val.trim())
+                                ? val.trim()
+                                : "",
+                            }));
                             setUserSearch(val);
-                            searchUsers(val);
-                          }}
-                          onFocus={() => {
-                            if (!filteredUsers.length && users.length)
-                              setFilteredUsers(users.slice(0, 10));
                           }}
                           className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-gray-900 dark:text-white"
                           placeholder="Search by name or email, or enter user ID"
@@ -790,7 +797,14 @@ export default function NotificationsManager() {
                                     ...prev,
                                     userId: String(user.id ?? user._id),
                                   }));
-                                  setUserSearch(user.name ?? user.email);
+                                  setSelectedRecipient(
+                                    String(user.id ?? user._id),
+                                  );
+                                  setUserSearch(
+                                    user.name ||
+                                      user.email ||
+                                      String(user.id ?? user._id),
+                                  );
                                   setFilteredUsers([]);
                                 }}
                                 className="w-full text-left px-3 py-2 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center justify-between"
@@ -807,6 +821,35 @@ export default function NotificationsManager() {
                               </button>
                             ))}
                           </div>
+                        )}
+                        {recipientLookup === "loading" && (
+                          <p
+                            role="status"
+                            className="text-xs text-gray-500 mt-1"
+                          >
+                            Searching recipients…
+                          </p>
+                        )}
+                        {recipientLookup === "empty" && (
+                          <p className="text-xs text-gray-500 mt-1">
+                            No matching users found.
+                          </p>
+                        )}
+                        {recipientLookup === "error" && (
+                          <p
+                            role="alert"
+                            className="text-xs text-gray-500 mt-1"
+                          >
+                            Cannot search users. Enter a user ID or{" "}
+                            <button
+                              type="button"
+                              className="underline"
+                              onClick={() => setRecipientRetry((v) => v + 1)}
+                            >
+                              Retry
+                            </button>
+                            .
+                          </p>
                         )}
                         {formData.userId && (
                           <p className="text-xs text-gray-500 mt-1">
@@ -1051,6 +1094,7 @@ export default function NotificationsManager() {
                       type="submit"
                       disabled={
                         sending ||
+                        (sendMode === "single" && !formData.userId) ||
                         (sendMode === "bulk" && !formData.recipientGroup)
                       }
                       className="flex items-center gap-2 px-5 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 text-sm font-semibold shadow-md shadow-indigo-500/20 transition"

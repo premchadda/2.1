@@ -126,6 +126,12 @@ describe("secondary page request paths", () => {
       page: 3,
     });
   });
+  it("uses the returned enriched page size for offsets, leaving no gap", async () => {
+    query.mockResolvedValueOnce({ rows: [{ id: null, bookmark_total: "120" }] });
+    const body = await read("/api/bookmarks?page=2&limit=100&includeDetails=true");
+    expect(query).toHaveBeenCalledWith(expect.any(String), [73, 20, 20]);
+    expect(body).toMatchObject({ page: 2, limit: 20, total: 120 });
+  });
   it("keeps lightweight bookmark reads count-free", async () => {
     query.mockResolvedValueOnce({
       rows: [{ id: 5, user_id: 73, title: "saved" }],

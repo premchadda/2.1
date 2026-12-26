@@ -318,10 +318,18 @@ router.post("/push-token", protect, async (req, res) => {
       });
     }
 
+    if (!result.success) {
+      return res.status(503).json({
+        success: false,
+        code: "PUSH_UNAVAILABLE",
+        message: "Push notification registration is currently unavailable",
+      });
+    }
     res.json({
       success: true,
-      message: "Push notification token registered successfully",
+      message: "Push token saved; delivery is not configured",
       data: result.subscription || { registered: true },
+      deliveryAvailable: false,
     });
   } catch (error) {
     logger.error("Register push token error:", error);

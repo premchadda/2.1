@@ -433,12 +433,13 @@ router.get(
   responseCache("bookmarks-list", 30, { userScoped: true }),
   async (req, res) => {
     try {
-      const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+      const parsedPage = parseInt(req.query.page, 10);
+      const page = Number.isSafeInteger(parsedPage) && parsedPage > 0
+        ? Math.min(100000, parsedPage) : 1;
       const limit = Math.min(
         Math.max(parseInt(req.query.limit, 10) || 20, 1),
         100,
       );
-      const offset = (page - 1) * limit;
       // Default lightweight when paginating wide: includeDetails=false when
       // limit>20 unless explicitly requested (avoids expensive JOINs).
       const rawInclude = req.query.includeDetails;
@@ -453,6 +454,7 @@ router.get(
       // path observed in production (5s+ at limit=100). Paginate wide with
       // includeDetails=false; fetch details per page instead.
       const effectiveLimit = includeDetails ? Math.min(limit, 20) : limit;
+      const offset = (page - 1) * effectiveLimit;
       const pageSql = `SELECT id, user_id, item_id, item_type, title, notes, is_active, created_at, updated_at
        FROM bookmarks
        WHERE user_id = $1 AND is_active = true

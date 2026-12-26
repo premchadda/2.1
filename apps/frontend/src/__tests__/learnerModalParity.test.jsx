@@ -20,6 +20,7 @@ import Signup from "../features/auth/Signup";
 import SettingsContent from "../pages/dashboard/SettingsContent";
 import ProfileSecurityTab from "../pages/dashboard/profile/ProfileSecurityTab";
 import QuestionDetailModal from "../pages/dashboard/components/QuestionDetailModal";
+import { bookmarksAPI } from "../shared/lib/dataService";
 import ImageZoomModal from "../pages/tests/components/ImageZoomModal";
 import KnowledgeVaultModal from "../pages/tests/components/KnowledgeVaultModal";
 import FundamentalsGym from "../pages/tests/components/FundamentalsGym";
@@ -312,6 +313,40 @@ describe("learner modal entry points", () => {
       await screen.findByRole("dialog", { name: "Question details" }),
       opener,
     );
+  });
+
+  it("does not fetch first-page details or show a verified solution for unavailable older bookmarks", async () => {
+    bookmarksAPI.getAll.mockClear();
+    const opener = openHarness(
+      (open, close) =>
+        open && (
+          <QuestionDetailModal
+            bookmark={{
+              id: 205,
+              itemType: "question",
+              title: "Unavailable fixture",
+              item: null,
+            }}
+            currentIndex={0}
+            totalCount={1}
+            onClose={close}
+          />
+        ),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "Question details",
+    });
+    expect(
+      within(dialog).getByText(/question details or solution are unavailable/i),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("button", { name: "Show Sol" }),
+    ).toBeDisabled();
+    expect(bookmarksAPI.getAll).not.toHaveBeenCalled();
+    expect(
+      within(dialog).queryByText(/verified solution/i),
+    ).not.toBeInTheDocument();
+    assertEscape(dialog, opener);
   });
 
   it("opens and dismisses the real exams category dialog (ID 14)", async () => {

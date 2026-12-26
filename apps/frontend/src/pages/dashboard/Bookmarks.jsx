@@ -33,9 +33,27 @@ import QuestionDetailModal from "./components/QuestionDetailModal";
 // Bookmark ids already warned about an unknown itemType (module scope so the
 // warn-once guard survives re-renders; getLink runs during render).
 const unknownTypeWarned = new Set();
+const PAGE_SIZE = 20;
+const PAGES_PER_WINDOW = 10;
+const validTotal = (value) => Number.isSafeInteger(value) && value >= 0;
+const bookmarkId = (b) => String(b._id ?? b.id);
+const nextPageExists = (rows, requestedPage, total) =>
+  validTotal(total)
+    ? requestedPage * PAGE_SIZE < total
+    : rows.length >= PAGE_SIZE;
 
 export default function Bookmarks() {
   const { user } = useAuth();
+  // Keep saved questions, reports, modal state and in-flight mutations scoped
+  // to a single signed-in identity, even when the router does not remount.
+  const identity = user?.id ?? user?._id ?? user?.publicId ?? user?.email;
+  return (
+    <BookmarksForUser key={user ? `user:${identity}` : "guest"} user={user} />
+  );
+}
+
+function BookmarksForUser({ user }) {
+  const signedIn = Boolean(user);
   const [activeTab, setActiveTab] = useState("questions"); // 'questions' | 'other' | 'reported'
   const [bookmarks, setBookmarks] = useState([]);
   const [myReports, setMyReports] = useState([]);
@@ -45,6 +63,7 @@ export default function Bookmarks() {
   const [reportError, setReportError] = useState(null);
   const [totalCount, setTotalCount] = useState(0);
   const [page, setPage] = useState(1);
+  const [windowStart, setWindowStart] = useState(1);
   const [hasMore, setHasMore] = useState(true);
   const [loading, setLoading] = useState(true);
 
@@ -57,14 +76,16 @@ export default function Bookmarks() {
   const [activeModalIndex, setActiveModalIndex] = useState(null);
 
   const bookmarkRequest = useRef(null);
+  const pagingRequest = useRef(null);
   const reportRequest = useRef(null);
 
-  const fetchBookmarks = useCallback(async (signal) => {
+  const fetchBookmarks = useCallback(async (signal, startPage = 1) => {
     if (!signal || signal.aborted) return;
     setLoading(true);
+    setLoadingMore(false);
     setError(null);
     try {
-      const response = await bookmarksAPI.getAll(1, 20, {
+      const response = await bookmarksAPI.getAll(startPage, PAGE_SIZE, {
         includeDetails: true,
         signal,
       });
@@ -73,16 +94,17 @@ export default function Bookmarks() {
       // The enriched list already includes the same owner-scoped active
       // count. Only ask the legacy count endpoint if older API data omitted it.
       const listTotal = response.total;
-      const total =
-        Number.isSafeInteger(listTotal) && listTotal >= 0
-          ? listTotal
-          : (await bookmarksAPI.getCount({ signal }).catch(() => null))
-              ?.count || 0;
+      const total = validTotal(listTotal)
+        ? listTotal
+        : ((await bookmarksAPI.getCount({ signal }).catch(() => null))?.count ??
+          null);
       if (signal.aborted) return;
       setBookmarks(rows);
       setTotalCount(total);
-      setPage(1);
-      setHasMore(rows.length >= 20);
+      setPage(startPage);
+      setWindowStart(startPage);
+      setHasMore(nextPageExists(rows, startPage, total));
+      setActiveModalIndex(null);
     } catch (err) {
       if (signal.aborted) return;
       logger.error("Failed to fetch bookmarks:", err?.message ?? err);
@@ -93,7 +115,7 @@ export default function Bookmarks() {
   }, []);
 
   useEffect(() => {
-    if (!user) {
+    if (!signedIn) {
       setLoading(false);
       return;
     }
@@ -101,8 +123,8 @@ export default function Bookmarks() {
     bookmarkRequest.current = controller;
     setLoadingMore(false);
     void fetchBookmarks(controller.signal);
-    return () => controller.abort();
-  }, [user, fetchBookmarks]);
+    return () => bookmarkRequest.current?.abort();
+  }, [signedIn, fetchBookmarks]);
 
   const fetchMyReports = useCallback(async (signal) => {
     if (!signal || signal.aborted) return;
@@ -121,12 +143,12 @@ export default function Bookmarks() {
   }, []);
 
   useEffect(() => {
-    if (!user || activeTab !== "reported") return;
+    if (!signedIn || activeTab !== "reported") return;
     const controller = new AbortController();
     reportRequest.current = controller;
     void fetchMyReports(controller.signal);
     return () => controller.abort();
-  }, [user, activeTab, fetchMyReports]);
+  }, [signedIn, activeTab, fetchMyReports]);
 
   const tabError = activeTab === "reported" ? reportError : error;
   const retryActiveTab = () =>
@@ -134,29 +156,48 @@ export default function Bookmarks() {
       ? fetchMyReports(reportRequest.current?.signal)
       : fetchBookmarks(bookmarkRequest.current?.signal);
 
-  const loadMore = async () => {
+  const loadPage = async (targetPage, replace = false) => {
     const signal = bookmarkRequest.current?.signal;
-    if (!signal || signal.aborted || loadingMore) return;
-    // Cap client-side accumulation at 200 rows to bound DOM/memory cost.
-    // Users past the cap should refine filters instead of paging further
-    // (server-side pagination remains the source of truth; consider
-    // virtualization if this cap ever needs raising).
-    const MAX_BOOKMARK_ROWS = 200;
-    if (bookmarks.length >= MAX_BOOKMARK_ROWS) return;
+    if (
+      !signal ||
+      signal.aborted ||
+      pagingRequest.current ||
+      loading ||
+      targetPage < 1
+    )
+      return;
+    pagingRequest.current = signal;
+    setLoadingMore(true);
     try {
-      setLoadingMore(true);
-      const nextPage = page + 1;
-      const response = await bookmarksAPI.getAll(nextPage, 20, {
+      const response = await bookmarksAPI.getAll(targetPage, PAGE_SIZE, {
         includeDetails: true,
         signal,
       });
-      const newBookmarks = response.data || [];
+      const nextRows = response.data || [];
       if (!signal.aborted) {
-        setBookmarks((prev) =>
-          [...prev, ...newBookmarks].slice(0, MAX_BOOKMARK_ROWS),
+        // Keep at most ten server pages mounted; replacing the window still
+        // gives access to every older bookmark instead of a hidden 200-row cap.
+        setBookmarks((prev) => {
+          if (replace) return nextRows;
+          const ids = new Set(prev.map(bookmarkId));
+          return [
+            ...prev,
+            ...nextRows.filter((row) => !ids.has(bookmarkId(row))),
+          ];
+        });
+        if (replace) {
+          setWindowStart(targetPage);
+          setActiveModalIndex(null);
+        }
+        setPage(targetPage);
+        if (validTotal(response.total)) setTotalCount(response.total);
+        setHasMore(
+          nextPageExists(
+            nextRows,
+            targetPage,
+            validTotal(response.total) ? response.total : totalCount,
+          ),
         );
-        setPage(nextPage);
-        setHasMore(newBookmarks.length >= 20);
       }
     } catch (err) {
       if (!signal.aborted) {
@@ -164,25 +205,49 @@ export default function Bookmarks() {
         toast.error("Failed to load more items.");
       }
     } finally {
+      if (pagingRequest.current === signal) pagingRequest.current = null;
       if (!signal.aborted) setLoadingMore(false);
     }
   };
+  const atWindowLimit = page - windowStart + 1 >= PAGES_PER_WINDOW;
+  const loadMore = () => loadPage(page + 1, atWindowLimit);
+  const goToPreviousWindow = () =>
+    loadPage(Math.max(1, windowStart - PAGES_PER_WINDOW), true);
 
   const removeBookmark = async (id) => {
+    const signal = bookmarkRequest.current?.signal;
+    if (!signal || signal.aborted) return;
     try {
       await bookmarksAPI.remove(id);
-      setBookmarks((prev) => prev.filter((b) => b._id !== id && b.id !== id));
-      setTotalCount((prev) => Math.max(0, prev - 1));
+      if (signal.aborted) return;
+      setBookmarks((prev) => prev.filter((b) => bookmarkId(b) !== String(id)));
+      setTotalCount((prev) =>
+        validTotal(prev) ? Math.max(0, prev - 1) : prev,
+      );
+      setActiveModalIndex(null);
+      // Offset pagination shifts after deletion. Cancel an in-flight older
+      // page and reload one fresh page; otherwise a row beyond the deleted
+      // one can be skipped, or a stale response can resurrect it.
+      bookmarkRequest.current.abort();
+      pagingRequest.current = null;
+      const controller = new AbortController();
+      bookmarkRequest.current = controller;
       toast.success("Question removed from saved list");
+      await fetchBookmarks(controller.signal);
     } catch (err) {
-      logger.error("Failed to remove bookmark:", err?.message ?? err);
-      toast.error("Failed to remove item.");
+      if (!signal.aborted) {
+        logger.error("Failed to remove bookmark:", err?.message ?? err);
+        toast.error("Failed to remove item.");
+      }
     }
   };
 
   const handleUpdateNote = async (id, newNotes) => {
+    const signal = bookmarkRequest.current?.signal;
+    if (!signal || signal.aborted) return;
     try {
       await bookmarksAPI.update(id, { notes: newNotes });
+      if (signal.aborted) return;
       setBookmarks((prev) =>
         prev.map((b) =>
           b._id === id || b.id === id ? { ...b, notes: newNotes } : b,
@@ -429,13 +494,7 @@ export default function Bookmarks() {
                 className="px-3 py-1.5 sm:py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-extrabold text-xs rounded-xl shadow-xs flex items-center gap-1.5 shrink-0 transition transform hover:scale-[1.02] justify-center"
               >
                 <Play className="w-3.5 h-3.5 fill-current" />
-                <span>
-                  Practice Saved (
-                  {totalCount > bookmarks.length
-                    ? totalCount
-                    : questionBookmarks.length}
-                  )
-                </span>
+                <span>Practice Saved Questions</span>
               </Link>
             )}
           </div>
@@ -473,9 +532,7 @@ export default function Bookmarks() {
             <span>Saved Questions</span>
             {questionBookmarks.length > 0 && (
               <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-indigo-100 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 font-extrabold">
-                {totalCount > bookmarks.length
-                  ? `${questionBookmarks.length}/${totalCount}`
-                  : questionBookmarks.length}
+                {questionBookmarks.length}
               </span>
             )}
           </button>
@@ -695,13 +752,17 @@ export default function Bookmarks() {
                 <Sparkles className="w-10 h-10 text-amber-400 mx-auto mb-2 opacity-80" />
                 <h3 className="text-base font-bold text-gray-800 dark:text-gray-200 mb-1">
                   {questionBookmarks.length === 0
-                    ? "No Saved Questions Yet"
+                    ? hasMore || windowStart > 1
+                      ? "No Questions in These Saved Items"
+                      : "No Saved Questions Yet"
                     : "No Matching Questions"}
                 </h3>
                 <p className="text-xs text-gray-500 dark:text-gray-400 max-w-sm mx-auto">
                   {questionBookmarks.length === 0
-                    ? "Bookmark questions during tests or practice sessions to review them in this active recall hub."
-                    : "Try clearing your search query or subject filters."}
+                    ? hasMore || windowStart > 1
+                      ? "Load more saved items or return to an earlier group."
+                      : "Bookmark questions during tests or practice sessions to review them in this active recall hub."
+                    : "Try clearing your search query or subject filters, or load more saved items."}
                 </p>
               </div>
             ) : (
@@ -944,25 +1005,6 @@ export default function Bookmarks() {
                 </div>
               )
             )}
-
-            {/* Load More Button */}
-            {user && hasMore && questionBookmarks.length >= 20 && (
-              <div className="text-center pt-2">
-                {bookmarks.length >= 200 ? (
-                  <p className="text-xs text-gray-500 dark:text-gray-400">
-                    Showing 200 of {totalCount || bookmarks.length} — refine
-                    filters to narrow results.
-                  </p>
-                ) : (
-                  <button
-                    onClick={loadMore}
-                    className="px-4 py-2 text-xs font-bold text-indigo-600 dark:text-indigo-400 bg-white dark:bg-gray-800 border border-indigo-200 dark:border-indigo-800 rounded-lg hover:bg-indigo-50 dark:hover:bg-indigo-900/30 transition-colors shadow-2xs"
-                  >
-                    Load More Questions
-                  </button>
-                )}
-              </div>
-            )}
           </div>
         )}
 
@@ -973,7 +1015,9 @@ export default function Bookmarks() {
               <div className="text-center py-8 bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 p-6">
                 <Bookmark className="w-10 h-10 text-gray-300 dark:text-gray-600 mx-auto mb-2" />
                 <h3 className="text-base font-bold text-gray-800 dark:text-gray-200 mb-1">
-                  No Other Saved Resources
+                  {hasMore || windowStart > 1
+                    ? "No Resources in These Saved Items"
+                    : "No Other Saved Resources"}
                 </h3>
                 <p className="text-xs text-gray-500 dark:text-gray-400 max-w-sm mx-auto">
                   Saved test series, study materials, and video lessons will
@@ -1042,6 +1086,52 @@ export default function Bookmarks() {
             )}
           </div>
         )}
+
+        {/* Both tabs share the mixed, owner-scoped bookmark pagination. */}
+        {user &&
+          activeTab !== "reported" &&
+          !loading &&
+          (hasMore || windowStart > 1) && (
+            <div className="text-center space-y-2 pt-2">
+              <p
+                className="text-xs text-gray-500 dark:text-gray-400"
+                aria-live="polite"
+              >
+                Showing saved items {(windowStart - 1) * PAGE_SIZE + 1}–
+                {(windowStart - 1) * PAGE_SIZE + bookmarks.length}
+                {validTotal(totalCount) ? ` of ${totalCount}` : ""}. Search and
+                filters apply to these loaded items.
+              </p>
+              <div className="flex justify-center gap-2 flex-wrap">
+                {windowStart > 1 && (
+                  <button
+                    type="button"
+                    disabled={loadingMore}
+                    onClick={goToPreviousWindow}
+                    className="px-4 py-2 text-xs font-bold text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800 rounded-lg disabled:opacity-50"
+                  >
+                    Previous Saved Items
+                  </button>
+                )}
+                {hasMore && (
+                  <button
+                    type="button"
+                    disabled={loadingMore}
+                    onClick={loadMore}
+                    className="px-4 py-2 text-xs font-bold text-indigo-600 dark:text-indigo-400 bg-white dark:bg-gray-800 border border-indigo-200 dark:border-indigo-800 rounded-lg hover:bg-indigo-50 dark:hover:bg-indigo-900/30 transition-colors disabled:opacity-50"
+                  >
+                    {loadingMore
+                      ? "Loading…"
+                      : atWindowLimit
+                        ? "Load Older Saved Items"
+                        : activeTab === "questions"
+                          ? "Load More Questions"
+                          : "Load More Resources"}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
         {/* TAB 3: MY REPORTED QUESTIONS & DISPUTE TRACKER */}
         {activeTab === "reported" && (

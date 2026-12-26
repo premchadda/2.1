@@ -101,33 +101,12 @@ describe("Push Notification Dispatcher & Quiet Hours Engine", () => {
       );
     });
 
-    it("falls back to user metadata when push_subscriptions table is missing", async () => {
-      mockPoolQuery.mockRejectedValueOnce(
-        new Error('relation "push_subscriptions" does not exist'),
-      );
-      mockFindById.mockResolvedValueOnce({
-        id: 101,
-        notificationPreferences: { email: true },
-      });
-      mockUpdateById.mockResolvedValueOnce({ id: 101 });
-
-      const res = await registerPushToken(101, {
-        token: "web-push-token-abc",
-        deviceType: "web",
-      });
-
-      expect(res.success).toBe(true);
-      expect(res.fallback).toBe(true);
-      expect(mockUpdateById).toHaveBeenCalledWith(
-        "users",
-        101,
-        expect.objectContaining({
-          notificationPreferences: expect.objectContaining({
-            pushToken: "web-push-token-abc",
-            deviceType: "web",
-          }),
-        }),
-      );
+    it("rejects missing subscription storage without copying a token into profile metadata", async () => {
+      mockPoolQuery.mockRejectedValueOnce(Object.assign(new Error("missing table"), { code: "42P01" }));
+      const res = await registerPushToken(101, { token: "web-push-token-abc", deviceType: "web" });
+      expect(res).toEqual({ success: false, reason: "push_subscription_storage_unavailable" });
+      expect(mockFindById).not.toHaveBeenCalled();
+      expect(mockUpdateById).not.toHaveBeenCalled();
     });
   });
 
@@ -224,7 +203,7 @@ describe("Push Notification Dispatcher & Quiet Hours Engine", () => {
       });
 
       expect(paymentRes.inApp).toBeDefined();
-      expect(paymentRes.push.success).toBe(true);
+      expect(paymentRes.push).toMatchObject({ success: false, reason: "push_transport_unconfigured" });
     });
   });
 

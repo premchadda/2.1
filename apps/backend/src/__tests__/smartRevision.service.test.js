@@ -67,7 +67,7 @@ describe("Smart Revision & Spaced Repetition Service", () => {
       // Priority high = 2, interval = 1 day
       expect(mockPoolClient.query).toHaveBeenCalledWith(
         expect.stringContaining("INSERT INTO revision_queue"),
-        [1, 101, 2, expect.any(Date), 1],
+        [1, 101, 2, expect.any(Date), 1, false],
       );
     });
 
@@ -86,7 +86,7 @@ describe("Smart Revision & Spaced Repetition Service", () => {
       expect(result.priority).toBe("medium");
       expect(mockPoolClient.query).toHaveBeenCalledWith(
         expect.stringContaining("UPDATE revision_queue SET priority = $1"),
-        [1, 1, 101], // medium = 1
+        [1, 1, 101, false], // medium = 1
       );
     });
   });
@@ -119,7 +119,7 @@ describe("Smart Revision & Spaced Repetition Service", () => {
       expect(due[1].priority).toBe("low");
       expect(mockPool.query).toHaveBeenCalledWith(
         expect.stringContaining("WHERE rq.user_id = $1"),
-        [1],
+        [1, false],
       );
     });
   });
@@ -208,7 +208,7 @@ describe("Smart Revision & Spaced Repetition Service", () => {
     expect(sql).toContain("q.subject_id = $3");
     expect(sql).not.toContain("q.*");
     expect(sql).not.toContain("q.correct_option");
-    expect(params).toEqual([1, 42, 3, 25]);
+    expect(params).toEqual([1, 42, 3, 25, false]);
   });
 
   describe("getMostCommonTopics", () => {

@@ -28,11 +28,39 @@ async function revokeUserAuthState(userId, { revokeSessions = false } = {}) {
       `UPDATE user_sessions SET is_active = false WHERE user_id = $1 AND is_active = true RETURNING id, session_id, user_id`,
       [numericId],
     );
-    const { notifySessionRevocation } = await import("../../services/SessionCaptureService.js");
+    const { notifySessionRevocation } =
+      await import("../../services/SessionCaptureService.js");
     for (const row of revoked) {
       await notifySessionRevocation(row, "system:account-state");
     }
   }
+}
+
+// User administration grants do not confer authority over privileged accounts.
+async function canManageAccountSecurity(actor, target) {
+  if (target.role !== "admin") return true;
+  const permissions = Array.isArray(actor?.permissions)
+    ? actor.permissions
+    : [];
+  if (actor?.isAdmin !== true) return false;
+  if (permissions.includes("*") || permissions.includes("*:*")) return true;
+  if (!permissions.includes("roles:*") && !permissions.includes("roles:edit"))
+    return false;
+  const { rows } = await pool.query(
+    `SELECT 1 FROM user_roles ur
+      JOIN role_permissions rp ON rp.role_id = ur.role_id
+      JOIN permissions p ON p.id = rp.permission_id
+      WHERE ur.user_id = $1 AND p.name IN ('*', '*:*') LIMIT 1`,
+    [target.id],
+  );
+  return rows.length === 0;
+}
+
+function forbiddenAccountSecurity(res) {
+  return res.status(403).json({
+    success: false,
+    message: "Insufficient permission to manage this administrator account",
+  });
 }
 
 router.use(protect);
@@ -201,19 +229,50 @@ router.put("/users/:id/pro-pass", admin, async (req, res) => {
         .status(404)
         .json({ success: false, message: "User not found" });
     }
+    if (isProUser !== undefined && typeof isProUser !== "boolean") {
+      return res
+        .status(400)
+        .json({ success: false, message: "isProUser must be a boolean value" });
+    }
     const isProBool =
       isProUser !== undefined
-        ? Boolean(isProUser)
+        ? isProUser
         : Boolean(
             user.is_pro_user ?? user.isProUser ?? user.is_pro ?? user.isPro,
           );
+    const effectivePassType = passType || user.pass_type || user.passType;
+    const plan =
+      effectivePassType && effectivePassType !== "free"
+        ? effectivePassType
+        : "pro_yearly";
+    const planDays = {
+      pro_monthly: 30,
+      pro_pass_monthly: 30,
+      pro_yearly: 365,
+      pro_pass_yearly: 365,
+      pro_lifetime: 36500,
+      trial: 7,
+    };
+    const previousExpiry =
+      user.pro_expiry ||
+      user.proExpiry ||
+      user.pro_pass_expiry ||
+      user.proPassExpiry;
+    if (
+      isProBool &&
+      proPassExpiry &&
+      !Number.isFinite(Date.parse(proPassExpiry))
+    ) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid Pro Pass expiry" });
+    }
     const expiry = isProBool
       ? proPassExpiry ||
-        user.pro_expiry ||
-        user.proExpiry ||
-        user.pro_pass_expiry ||
-        user.proPassExpiry ||
-        new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString()
+        (Date.parse(previousExpiry) > Date.now() ? previousExpiry : null) ||
+        new Date(
+          Date.now() + (planDays[plan] || 365) * 86_400_000,
+        ).toISOString()
       : null;
     const updated = await dbHelpers.updateById("users", req.params.id, {
       isProUser: isProBool,
@@ -221,11 +280,13 @@ router.put("/users/:id/pro-pass", admin, async (req, res) => {
       pro_expiry: expiry,
       proPassExpiry: expiry,
       pro_pass_expiry: expiry,
-      pass_type: isProBool
-        ? passType || user.pass_type || user.passType || "pro_yearly"
-        : "free",
+      pass_type: isProBool ? plan : "free",
     });
-    await invalidateUserCache(updated?.id ?? user.id);
+    if (!updated)
+      return res
+        .status(404)
+        .json({ success: false, message: "User not found" });
+    await invalidateUserCache(updated.id ?? user.id);
     res.json({ success: true, data: sanitizeUser(updated) });
   } catch {
     res.status(500).json({ success: false, message: "Internal server error" });
@@ -310,16 +371,16 @@ router.post("/users/:id/2fa/disable", async (req, res) => {
       return res
         .status(404)
         .json({ success: false, message: "User not found" });
-    if (String(userId) === String(req.user.id)) {
+    if (String(user.id) === String(req.user.id)) {
       return res.status(400).json({
         success: false,
         message: "Use personal Disable 2FA for your own account",
       });
     }
-    const numericId = Number.parseInt(userId, 10);
-    const deleteParam = Number.isInteger(numericId) ? numericId : userId;
+    if (!(await canManageAccountSecurity(req.user, user)))
+      return forbiddenAccountSecurity(res);
     await pool.query("DELETE FROM two_factor_secrets WHERE user_id = $1", [
-      deleteParam,
+      user.id,
     ]);
     logger.info(
       `[Admin] ${req.user.email} disabled 2FA for user ${user.email} (${userId})`,
@@ -529,11 +590,17 @@ router.put("/users/:id/status", admin, async (req, res) => {
         message: "You cannot deactivate your own account",
       });
     }
+    if (!(await canManageAccountSecurity(req.user, user)))
+      return forbiddenAccountSecurity(res);
     const updated = await dbHelpers.updateById("users", req.params.id, {
       isActive,
       updatedAt: new Date().toISOString(),
     });
-    await revokeUserAuthState(updated?.id ?? user.id, {
+    if (!updated)
+      return res
+        .status(404)
+        .json({ success: false, message: "User not found" });
+    await revokeUserAuthState(updated.id ?? user.id, {
       revokeSessions: isActive === false,
     });
     res.json({ success: true, data: sanitizeUser(updated) });
@@ -717,6 +784,8 @@ router.delete("/users/:id", async (req, res) => {
         message: "You cannot delete your own account",
       });
     }
+    if (!(await canManageAccountSecurity(req.user, user)))
+      return forbiddenAccountSecurity(res);
     const deleted = await dbHelpers.softDelete(
       "users",
       req.params.id,
@@ -739,22 +808,25 @@ router.delete("/users/:id", async (req, res) => {
 router.put("/users/:userId/session-limit", async (req, res) => {
   try {
     const { userId: userIdParam } = req.params;
-    let userId;
     const user = await findEntityByIdentifier(dbHelpers, "users", userIdParam);
-    if (user) {
-      userId = user.id || user._id;
-    } else {
-      userId = parseInt(userIdParam, 10);
-    }
+    const userId = user?.id ?? user?._id;
 
-    if (!userId || isNaN(userId)) {
+    if (!Number.isInteger(Number(userId)) || Number(userId) <= 0) {
       return res
         .status(404)
         .json({ success: false, message: "User not found" });
     }
+    if (!(await canManageAccountSecurity(req.user, user)))
+      return forbiddenAccountSecurity(res);
 
     const { sessionLimit, session_limit } = req.body;
     const rawLimit = sessionLimit !== undefined ? sessionLimit : session_limit;
+    if (rawLimit === undefined) {
+      return res.status(400).json({
+        success: false,
+        message: "sessionLimit is required; send null to clear it",
+      });
+    }
     let limit = null;
     if (rawLimit !== undefined && rawLimit !== null && rawLimit !== "") {
       const parsed =
@@ -763,7 +835,7 @@ router.put("/users/:userId/session-limit", async (req, res) => {
           : typeof rawLimit === "string" && /^\d+$/.test(rawLimit.trim())
             ? Number(rawLimit.trim())
             : NaN;
-      if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 0) {
+      if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > 2147483647) {
         return res.status(400).json({
           success: false,
           message: "sessionLimit must be a non-negative integer or null",
@@ -772,10 +844,14 @@ router.put("/users/:userId/session-limit", async (req, res) => {
       limit = parsed;
     }
 
-    await pool.query(`UPDATE users SET session_limit = $1 WHERE id = $2`, [
-      limit,
-      userId,
-    ]);
+    const result = await pool.query(
+      `UPDATE users SET session_limit = $1 WHERE id = $2 RETURNING id`,
+      [limit, userId],
+    );
+    if (!result.rows[0])
+      return res
+        .status(404)
+        .json({ success: false, message: "User not found" });
 
     await invalidateUserCache(Number(userId));
 
