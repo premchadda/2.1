@@ -12,13 +12,14 @@ import {
   Edit3,
   Trash2,
   HelpCircle,
-  Sparkles,
   Save,
   Check,
 } from "lucide-react";
 import MathRenderer from "../../../shared/components/MathRenderer";
 import sanitizeHtml from "../../../shared/lib/sanitizeHtml";
-import { getSubjectEmoji } from "../../../shared/config";
+import { getAssetUrl, getSubjectEmoji } from "../../../shared/config";
+import PassagePanel from "../../../shared/components/PassagePanel";
+import QuestionDirections from "../../../shared/components/QuestionDirections";
 import { toast } from "react-hot-toast";
 import { useConfirm } from "../../../shared/components/common/ConfirmModal";
 
@@ -36,6 +37,9 @@ export default function QuestionDetailModal({
 }) {
   const [selectedOption, setSelectedOption] = useState(null);
   const [showSolution, setShowSolution] = useState(false);
+  const [reattempt, setReattempt] = useState(true);
+  const [language, setLanguage] = useState("en");
+  const [imageFailed, setImageFailed] = useState(false);
   const [noteText, setNoteText] = useState("");
   const [savingNote, setSavingNote] = useState(false);
   const [noteSaved, setNoteSaved] = useState(false);
@@ -46,19 +50,34 @@ export default function QuestionDetailModal({
   // cannot recover an older saved item and must not substitute stale content.
   const hasInlineItem = bookmark?.item != null;
   const item = bookmark?.item || {};
+  const locked = Boolean(item.isLocked || item.isSolutionLocked);
+  const hasHindi = Boolean(
+    item.questionTextHi ||
+    item.question_text_hi ||
+    item.optionsHi ||
+    item.options_hi,
+  );
+  const isHindi = language === "hi" && hasHindi;
+  const revealEligible =
+    hasInlineItem && !locked && (!reattempt || selectedOption !== null);
 
   const dialogRef = useAccessibleDialog({
     open: Boolean(bookmark),
     onDismiss: onClose,
   });
 
-  // Sync state when bookmark changes
+  // Note updates on the same item must not reset an in-progress reattempt.
+  const questionId = bookmark?._id ?? bookmark?.id;
+  const initialNote = bookmark?.notes || "";
   useEffect(() => {
     setSelectedOption(null);
     setShowSolution(false);
-    setNoteText(bookmark?.notes || "");
     setNoteSaved(false);
-  }, [bookmark]);
+    setImageFailed(false);
+  }, [questionId]);
+  useEffect(() => {
+    setNoteText(initialNote);
+  }, [questionId, initialNote]);
 
   // Keyboard navigation
   const handleKeyDown = useCallback(
@@ -74,11 +93,11 @@ export default function QuestionDetailModal({
         onNext();
       } else if (e.key === "ArrowLeft" && hasPrev) {
         onPrev();
-      } else if (e.key.toLowerCase() === "s" && hasInlineItem) {
+      } else if (e.key.toLowerCase() === "s" && revealEligible) {
         setShowSolution((prev) => !prev);
       }
     },
-    [onNext, onPrev, hasNext, hasPrev, hasInlineItem],
+    [onNext, onPrev, hasNext, hasPrev, revealEligible],
   );
 
   if (!bookmark) return null;
@@ -115,6 +134,7 @@ export default function QuestionDetailModal({
   };
 
   const questionText =
+    (isHindi && extractText(item.questionTextHi || item.question_text_hi)) ||
     extractText(item.question_text) ||
     extractText(item.questionText) ||
     extractText(item.question) ||
@@ -122,15 +142,20 @@ export default function QuestionDetailModal({
     extractText(bookmark?.title) ||
     `Question #${bookmark?.itemId || bookmark?.id || "Saved"}`;
   const explanationText =
+    (isHindi && extractText(item.explanationHi || item.explanation_hi)) ||
     extractText(item.explanation) ||
     extractText(item.solution) ||
     extractText(item.description) ||
     "";
+  const rawSubject =
+    extractText(
+      item.subjectName ||
+        bookmark.subjectName ||
+        item.subject ||
+        bookmark.subject,
+    ) || "";
   const subject =
-    extractText(item.subject) ||
-    extractText(bookmark?.subject) ||
-    extractText(item.category) ||
-    "General";
+    rawSubject && !/^\d+$/.test(rawSubject) ? rawSubject : "Unclassified";
   const topic =
     extractText(item.topic) ||
     extractText(item.chapter) ||
@@ -144,7 +169,8 @@ export default function QuestionDetailModal({
 
   // Parse Options
   const parseOptions = () => {
-    let raw = item.options;
+    let raw = (isHindi && (item.optionsHi || item.options_hi)) || item.options;
+    if (item.isLocked) return [];
     if (typeof raw === "string") {
       try {
         raw = JSON.parse(raw);
@@ -195,11 +221,9 @@ export default function QuestionDetailModal({
     if (/^[A-Da-d]$/.test(str)) return str.toUpperCase();
 
     // Check if 0-indexed integer (0 -> A, 1 -> B, 2 -> C, 3 -> D)
-    const num = parseInt(str, 10);
-    if (!isNaN(num) && num >= 0) {
-      if (optionsList[num]?.key) return optionsList[num].key;
-      return String.fromCharCode(65 + num);
-    }
+    const num = /^\d+$/.test(str) ? Number(str) : NaN;
+    if (Number.isSafeInteger(num) && optionsList[num]?.key)
+      return optionsList[num].key;
 
     // Match by option text
     const matched = optionsList.find(
@@ -207,16 +231,26 @@ export default function QuestionDetailModal({
     );
     if (matched) return matched.key;
 
-    return str.toUpperCase();
+    return null;
   };
 
-  const correctKey = getCorrectKey();
-  const canReveal = hasInlineItem && Boolean(correctKey || explanationText);
+  const correctKey = locked ? null : getCorrectKey();
+  const canReveal =
+    hasInlineItem && !locked && Boolean(correctKey || explanationText);
+  const mayShowSolution =
+    canReveal &&
+    (!reattempt || selectedOption !== null || optionsList.length === 0);
+  const rawImage = item.imageUrl || item.image_url || item.image;
+  const imageUrl =
+    !item.isLocked &&
+    typeof rawImage === "string" &&
+    /^(https?:\/\/|\/(?!\/)|data:image\/(png|jpe?g|webp|gif);base64,)/i.test(
+      rawImage,
+    )
+      ? getAssetUrl(rawImage)
+      : null;
 
-  const handleOptionSelect = (key) => {
-    setSelectedOption(key);
-    setShowSolution(true); // Auto-reveal explanation for immediate feedback
-  };
+  const handleOptionSelect = (key) => setSelectedOption(key);
 
   const handleSaveNote = async () => {
     if (!onUpdateNote) return;
@@ -240,10 +274,10 @@ export default function QuestionDetailModal({
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-[10005] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 overflow-hidden animate-in fade-in duration-150"
+      className="fixed inset-0 z-[10005] bg-slate-950/60 flex items-center justify-center sm:p-4 overflow-hidden"
     >
       <div
-        className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl max-w-[95vw] sm:max-w-xl w-full shadow-2xl flex flex-col max-h-[82vh] max-h-[82dvh] sm:max-h-[80vh] sm:max-h-[80dvh] overflow-hidden my-auto transition-all"
+        className="bg-slate-50 dark:bg-gray-900 sm:border border-gray-200 dark:border-gray-800 sm:rounded-2xl w-full h-full sm:h-auto sm:max-w-2xl sm:max-h-[90dvh] shadow-2xl flex flex-col overflow-hidden my-auto"
         ref={dialogRef}
         tabIndex={-1}
         onKeyDown={handleKeyDown}
@@ -283,6 +317,16 @@ export default function QuestionDetailModal({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {hasHindi && (
+              <button
+                type="button"
+                className="px-2 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 text-xs font-semibold dark:text-white"
+                onClick={() => setLanguage(isHindi ? "en" : "hi")}
+                aria-label="Switch question language"
+              >
+                {isHindi ? "EN" : "हिंदी"}
+              </button>
+            )}
             {totalCount > 0 && (
               <span className="text-[11px] font-mono font-bold text-gray-500 dark:text-gray-400 bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 rounded border border-gray-200 dark:border-gray-700">
                 {currentIndex + 1}/{totalCount}
@@ -292,6 +336,7 @@ export default function QuestionDetailModal({
               onClick={onClose}
               className="p-1 rounded-lg bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700 text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white transition"
               title="Close (Esc)"
+              aria-label="Close question details"
             >
               <X className="w-4 h-4" />
             </button>
@@ -299,7 +344,25 @@ export default function QuestionDetailModal({
         </div>
 
         {/* Modal Scrollable Body */}
-        <div className="p-3 sm:p-4 overflow-y-auto space-y-2.5 sm:space-y-3 text-xs sm:text-sm flex-1">
+        <div
+          className="p-3.5 sm:p-5 overflow-y-auto space-y-3 text-sm flex-1"
+          lang={isHindi ? "hi" : "en"}
+        >
+          {!item.isLocked && (
+            <>
+              <PassagePanel
+                passage={item.passage}
+                passageHi={item.passageHi}
+                title={item.passageTitle}
+                language={isHindi ? "hi" : "en"}
+              />
+              <QuestionDirections
+                directions={item.directions}
+                directionsHi={item.directionsHi}
+                language={isHindi ? "hi" : "en"}
+              />
+            </>
+          )}
           {/* Question statement from the exact enriched bookmark only. */}
           <div className="bg-gray-50 dark:bg-gray-950/60 p-3 sm:p-3.5 rounded-xl border border-gray-200/80 dark:border-gray-800/80 space-y-1.5">
             <div className="text-[9px] sm:text-[10px] font-extrabold text-indigo-600 dark:text-indigo-400 uppercase tracking-wider flex items-center gap-1">
@@ -309,17 +372,33 @@ export default function QuestionDetailModal({
             <div className="text-xs sm:text-sm font-semibold text-gray-900 dark:text-gray-100 leading-relaxed">
               <MathRenderer text={sanitizeHtml(questionText)} />
             </div>
+            {imageUrl && !imageFailed && (
+              <img
+                src={imageUrl}
+                onError={() => setImageFailed(true)}
+                alt="Question figure"
+                className="max-w-full max-h-[50vh] object-contain mx-auto rounded"
+              />
+            )}
+            {(imageFailed || (!imageUrl && item.imageAssetId)) && (
+              <p
+                role="status"
+                className="text-amber-700 dark:text-amber-300 text-xs"
+              >
+                The question figure is unavailable.
+              </p>
+            )}
           </div>
 
-          {/* Active Recall Notice */}
-          {optionsList.length > 0 && !selectedOption && canReveal && (
-            <div className="flex items-center justify-between text-[10px] sm:text-[11px] text-gray-500 dark:text-gray-400 bg-indigo-50/50 dark:bg-indigo-950/30 px-2.5 py-1 rounded-lg border border-indigo-100 dark:border-indigo-900/40">
-              <span className="flex items-center gap-1 text-indigo-600 dark:text-indigo-400 font-bold">
-                <Sparkles className="w-3 h-3" />
-                <span>Active Recall:</span>
-              </span>
-              <span>Select an option before viewing solution</span>
-            </div>
+          {locked && (
+            <p
+              className="text-sm text-amber-800 dark:text-amber-300"
+              role="status"
+            >
+              {item.isLocked
+                ? "This question requires access to the original content."
+                : "The solution is unavailable while its live test is locked."}
+            </p>
           )}
 
           {/* MCQ Options List (Compact) */}
@@ -332,7 +411,7 @@ export default function QuestionDetailModal({
                 let btnStyle =
                   "bg-white dark:bg-gray-950 hover:bg-gray-50 dark:hover:bg-gray-800/80 border-gray-200 dark:border-gray-800 text-gray-800 dark:text-gray-200";
 
-                if (selectedOption && correctKey) {
+                if (showSolution && canReveal && correctKey) {
                   if (isCorrect) {
                     btnStyle =
                       "bg-emerald-50 dark:bg-emerald-950/40 border-emerald-500 dark:border-emerald-600 text-emerald-900 dark:text-emerald-200 font-bold shadow-xs";
@@ -340,20 +419,27 @@ export default function QuestionDetailModal({
                     btnStyle =
                       "bg-rose-50 dark:bg-rose-950/40 border-rose-500 dark:border-rose-600 text-rose-900 dark:text-rose-200 font-bold";
                   }
+                } else if (isSelected) {
+                  btnStyle =
+                    "bg-indigo-50 dark:bg-indigo-950/40 border-indigo-500 dark:border-indigo-400 text-indigo-800 dark:text-indigo-200 font-bold";
                 }
 
                 return (
                   <button
                     key={opt.key}
                     onClick={() => handleOptionSelect(opt.key)}
-                    className={`w-full p-2 sm:p-2.5 rounded-xl border text-left text-xs sm:text-sm flex items-center justify-between gap-2.5 transition duration-150 ${btnStyle}`}
+                    aria-pressed={isSelected}
+                    className={`w-full p-3.5 sm:p-4 rounded-xl border text-left text-sm sm:text-base flex items-center justify-between gap-2.5 transition duration-150 ${btnStyle}`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
                       <span
                         className={`w-5 h-5 rounded-full font-bold flex items-center justify-center text-[10px] shrink-0 ${
-                          selectedOption && isCorrect
+                          showSolution && canReveal && isCorrect
                             ? "bg-emerald-600 text-white"
-                            : selectedOption && correctKey && isSelected
+                            : showSolution &&
+                                canReveal &&
+                                correctKey &&
+                                isSelected
                               ? "bg-rose-600 text-white"
                               : "bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300"
                         }`}
@@ -365,10 +451,11 @@ export default function QuestionDetailModal({
                       </span>
                     </div>
 
-                    {selectedOption && isCorrect && (
+                    {showSolution && canReveal && isCorrect && (
                       <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                     )}
-                    {selectedOption &&
+                    {showSolution &&
+                      canReveal &&
                       correctKey &&
                       isSelected &&
                       !isCorrect && (
@@ -381,10 +468,34 @@ export default function QuestionDetailModal({
           ) : (
             <div className="p-2.5 bg-gray-50 dark:bg-gray-950 rounded-xl border border-gray-200 dark:border-gray-800 text-[11px] text-gray-500">
               {canReveal
-                ? "No MCQ options attached. Use Show Sol to view available details."
+                ? "No MCQ options attached. Use View Solution to read the available explanation."
                 : "Question details or solution are unavailable for this saved item."}
             </div>
           )}
+
+          <button
+            type="button"
+            onClick={() => setShowSolution((prev) => !prev)}
+            disabled={!mayShowSolution}
+            className="w-full min-h-11 rounded-lg border border-indigo-500 text-indigo-700 dark:text-indigo-300 dark:border-indigo-400 font-semibold bg-white dark:bg-gray-800 disabled:opacity-50 disabled:cursor-not-allowed flex justify-center gap-2 items-center"
+          >
+            {showSolution ? (
+              <EyeOff className="w-4 h-4" />
+            ) : (
+              <Eye className="w-4 h-4" />
+            )}
+            {showSolution ? "Hide Solution" : "View Solution"}
+          </button>
+          {!showSolution &&
+            reattempt &&
+            !selectedOption &&
+            canReveal &&
+            optionsList.length > 0 && (
+              <p className="text-xs text-gray-500 dark:text-gray-400">
+                Reattempt mode is on. Select an option or turn off reattempt
+                mode to view the solution.
+              </p>
+            )}
 
           {/* Solution & Explanation Section */}
           {showSolution && canReveal && (
@@ -393,15 +504,17 @@ export default function QuestionDetailModal({
                 <span className="flex items-center gap-1.5">
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   <span>
-                    Verified Solution{" "}
-                    {correctKey ? `• Option (${correctKey})` : ""}
+                    Solution {correctKey ? `• Option (${correctKey})` : ""}
                   </span>
-                </span>
-                <span className="text-[9px] bg-emerald-100 dark:bg-emerald-900/80 text-emerald-800 dark:text-emerald-200 px-1.5 py-0.2 rounded font-extrabold border border-emerald-300 dark:border-emerald-700">
-                  QA Verified
                 </span>
               </div>
 
+              {selectedOption && !correctKey && (
+                <p className="text-xs text-gray-600 dark:text-gray-300">
+                  Your selection: {selectedOption}. Review the explanation to
+                  check your answer; this saved review is not a scored attempt.
+                </p>
+              )}
               {explanationText ? (
                 <div className="leading-relaxed space-y-1 text-gray-800 dark:text-gray-200 pt-0.5 text-xs">
                   <MathRenderer text={sanitizeHtml(explanationText)} />
@@ -422,12 +535,13 @@ export default function QuestionDetailModal({
                 <span>My Personal Sticky Note</span>
               </span>
               <span className="text-[9px] text-gray-500 dark:text-gray-400">
-                Auto-synced
+                Saved on request
               </span>
             </div>
             <textarea
               aria-label="Note text"
               value={noteText}
+              maxLength={1000}
               onChange={(e) => setNoteText(e.target.value)}
               className="w-full bg-white dark:bg-gray-950 border border-gray-200 dark:border-gray-800 rounded-lg p-2 text-gray-900 dark:text-gray-100 text-xs focus:ring-1 focus:ring-amber-500 focus:outline-none placeholder-gray-400"
               rows={2}
@@ -456,20 +570,27 @@ export default function QuestionDetailModal({
         </div>
 
         {/* Modal Bottom Action & Flip Navigation Bar (Compact) */}
-        <div className="bg-gray-50 dark:bg-gray-950 px-3.5 sm:px-4 py-2 sm:py-2.5 border-t border-gray-200 dark:border-gray-800 flex items-center justify-between shrink-0">
-          {/* Solution Toggle & Trash */}
+        <div className="bg-white dark:bg-gray-950 px-3.5 sm:px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-gray-200 dark:border-gray-800 flex items-center justify-between flex-wrap gap-2 shrink-0">
+          {/* Reattempt mode and saved-item action */}
           <div className="flex items-center gap-1.5">
             <button
-              onClick={() => setShowSolution((prev) => !prev)}
-              disabled={!canReveal}
-              className="disabled:opacity-40 disabled:cursor-not-allowed px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950 dark:hover:bg-indigo-900 text-indigo-700 dark:text-indigo-300 font-bold rounded-lg border border-indigo-200 dark:border-indigo-800 flex items-center gap-1 text-[11px] transition"
+              type="button"
+              role="switch"
+              aria-checked={reattempt}
+              aria-label="Reattempt mode"
+              onClick={() => {
+                setReattempt((previous) => !previous);
+                setShowSolution(false);
+                setSelectedOption(null);
+              }}
+              className="flex items-center gap-2 text-xs font-semibold text-gray-700 dark:text-gray-300 py-2 px-1"
             >
-              {showSolution ? (
-                <EyeOff className="w-3 h-3" />
-              ) : (
-                <Eye className="w-3 h-3" />
-              )}
-              <span>{showSolution ? "Hide Sol" : "Show Sol"}</span>
+              Reattempt mode
+              <span
+                className={`w-10 h-6 rounded-full p-1 flex items-center transition-colors ${reattempt ? "bg-indigo-600 justify-end" : "bg-gray-300 dark:bg-gray-700 justify-start"}`}
+              >
+                <span className="w-4 h-4 rounded-full bg-white shadow-sm" />
+              </span>
             </button>
 
             {onRemove && (
@@ -482,12 +603,12 @@ export default function QuestionDetailModal({
                     danger: true,
                   });
                   if (ok) {
-                    onRemove(bookmark._id || bookmark.id);
-                    onClose();
+                    await onRemove(bookmark._id || bookmark.id);
                   }
                 }}
                 className="p-1 text-gray-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 rounded-lg transition"
                 title="Remove Bookmark"
+                aria-label="Remove bookmark"
               >
                 <Trash2 className="w-3.5 h-3.5" />
               </button>

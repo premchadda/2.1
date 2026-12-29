@@ -44,6 +44,50 @@ const numericRecord = (value) => {
   return Number.isFinite(number) ? number : null;
 };
 
+const eligibleForPerformance = (attempt) =>
+  attempt.isDeleted !== true &&
+  attempt.is_deleted !== true &&
+  !["abandoned", "expired", "revoked", "in_progress"].includes(
+    String(attempt.status ?? "").toLowerCase(),
+  ) &&
+  isCompletedAttempt({
+    ...attempt,
+    isCompleted: attempt.isCompleted ?? attempt.is_completed,
+  });
+
+function answerCounts(attempt) {
+  const correct = numericRecord(
+    attempt.correct ?? attempt.correctAnswers ?? attempt.correct_answers,
+  );
+  const wrong = numericRecord(
+    attempt.wrong ?? attempt.wrongAnswers ?? attempt.wrong_answers,
+  );
+  return correct !== null && correct >= 0 && wrong !== null && wrong >= 0
+    ? { correct, wrong }
+    : null;
+}
+
+function recordedSeconds(attempt) {
+  return [
+    attempt.timeSpent ?? attempt.time_spent,
+    attempt.totalTimeSpent ?? attempt.total_time_spent,
+  ]
+    .map(numericRecord)
+    .find((value) => value !== null && value > 0);
+}
+
+function scorePercentage(attempt) {
+  const score = numericRecord(attempt.score);
+  const marks = numericRecord(attempt.totalMarks ?? attempt.total_marks);
+  return score !== null && marks > 0 ? (score / marks) * 100 : null;
+}
+
+function answerAccuracy(correct, wrong) {
+  return correct + wrong > 0
+    ? Math.round((correct / (correct + wrong)) * 1000) / 10
+    : null;
+}
+
 // Aggregate already-loaded attempt headers, not current question keys or the
 // capped recent-test list. Only actual submission timestamps assign a day.
 export function buildDailyAttemptActivity(attempts, now = new Date()) {
@@ -59,7 +103,9 @@ export function buildDailyAttemptActivity(attempts, now = new Date()) {
         {
           date,
           attempts: 0,
-          questions: 0,
+          correct: 0,
+          wrong: 0,
+          answeredAttempts: 0,
           timeSeconds: 0,
           timedAttempts: 0,
           scoredAttempts: 0,
@@ -70,63 +116,117 @@ export function buildDailyAttemptActivity(attempts, now = new Date()) {
   );
 
   for (const attempt of attempts) {
-    if (
-      attempt.isDeleted === true ||
-      attempt.is_deleted === true ||
-      ["abandoned", "expired", "revoked", "in_progress"].includes(
-        String(attempt.status ?? "").toLowerCase(),
-      ) ||
-      !isCompletedAttempt({
-        ...attempt,
-        isCompleted: attempt.isCompleted ?? attempt.is_completed,
-      })
-    )
-      continue;
+    if (!eligibleForPerformance(attempt)) continue;
     const day = byDay.get(
       submissionDay(attempt.submittedAt ?? attempt.submitted_at),
     );
     if (!day) continue;
 
     day.attempts += 1;
-    day.questions +=
-      Math.max(
-        0,
-        numericRecord(
-          attempt.correct ?? attempt.correctAnswers ?? attempt.correct_answers,
-        ) ?? 0,
-      ) +
-      Math.max(
-        0,
-        numericRecord(
-          attempt.wrong ?? attempt.wrongAnswers ?? attempt.wrong_answers,
-        ) ?? 0,
-      );
-
-    const seconds = [
-      attempt.timeSpent ?? attempt.time_spent,
-      attempt.totalTimeSpent ?? attempt.total_time_spent,
-    ]
-      .map(numericRecord)
-      .find((value) => value !== null && value > 0);
+    const counts = answerCounts(attempt);
+    if (counts) {
+      day.correct += counts.correct;
+      day.wrong += counts.wrong;
+      day.answeredAttempts += 1;
+    }
+    const seconds = recordedSeconds(attempt);
     if (seconds !== undefined) {
       day.timeSeconds += seconds;
       day.timedAttempts += 1;
     }
-    const score = numericRecord(attempt.score);
-    const marks = numericRecord(attempt.totalMarks ?? attempt.total_marks);
-    if (score !== null && marks > 0) {
-      day.scoreSum += (score / marks) * 100;
+    const percentage = scorePercentage(attempt);
+    if (percentage !== null) {
+      day.scoreSum += percentage;
       day.scoredAttempts += 1;
     }
   }
 
   return [...byDay.values()].map(({ scoreSum, ...day }) => ({
     ...day,
+    questions:
+      day.attempts && !day.answeredAttempts ? null : day.correct + day.wrong,
+    accuracy: answerAccuracy(day.correct, day.wrong),
     timeSeconds: day.attempts && !day.timedAttempts ? null : day.timeSeconds,
     scorePercent: day.scoredAttempts
       ? Math.round((scoreSum / day.scoredAttempts) * 10) / 10
       : null,
   }));
+}
+
+// All-time totals and time-of-day patterns use the same eligible attempt headers.
+// A submission time describes when a test finished, not when studying began.
+const submissionHour = new Intl.DateTimeFormat("en-GB", {
+  timeZone: dailyTimeZone,
+  hour: "2-digit",
+  hourCycle: "h23",
+});
+
+export function buildAttemptOverview(attempts) {
+  const buckets = ["morning", "afternoon", "evening", "night"].map((id) => ({
+    id,
+    attempts: 0,
+    correct: 0,
+    wrong: 0,
+    answeredAttempts: 0,
+  }));
+  let totalAttempts = 0;
+  let undatedAttempts = 0;
+  let timedAttempts = 0;
+  let totalTimeSeconds = 0;
+  let scoredAttempts = 0;
+  let scoreSum = 0;
+
+  for (const attempt of attempts) {
+    if (!eligibleForPerformance(attempt)) continue;
+    totalAttempts++;
+    const seconds = recordedSeconds(attempt);
+    if (seconds !== undefined) {
+      totalTimeSeconds += seconds;
+      timedAttempts++;
+    }
+    const percentage = scorePercentage(attempt);
+    if (percentage !== null) {
+      scoreSum += percentage;
+      scoredAttempts++;
+    }
+    const submitted = attempt.submittedAt ?? attempt.submitted_at;
+    const date = submitted ? new Date(submitted) : null;
+    if (!date || !Number.isFinite(date.getTime())) {
+      undatedAttempts++;
+      continue;
+    }
+    const hour = Number(submissionHour.format(date));
+    const index =
+      hour >= 4 && hour < 10
+        ? 0
+        : hour >= 10 && hour < 16
+          ? 1
+          : hour >= 16 && hour < 22
+            ? 2
+            : 3;
+    const bucket = buckets[index];
+    bucket.attempts++;
+    const counts = answerCounts(attempt);
+    if (counts) {
+      bucket.correct += counts.correct;
+      bucket.wrong += counts.wrong;
+      bucket.answeredAttempts++;
+    }
+  }
+  return {
+    totalAttempts,
+    scoredAttempts,
+    averageScorePercent: scoredAttempts
+      ? Math.round((scoreSum / scoredAttempts) * 10) / 10
+      : null,
+    timedAttempts,
+    totalTimeSeconds: totalAttempts && !timedAttempts ? null : totalTimeSeconds,
+    undatedAttempts,
+    focusBuckets: buckets.map(({ correct, wrong, ...bucket }) => ({
+      ...bucket,
+      accuracy: answerAccuracy(correct, wrong),
+    })),
+  };
 }
 
 /**

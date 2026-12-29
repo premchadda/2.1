@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { logger } from "@trstprep/shared-config";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Helmet } from "react-helmet-async";
 import {
   Bookmark,
@@ -8,11 +8,12 @@ import {
   BookOpen,
   FileText,
   Video,
-  AlertCircle,
   Flag,
   CheckCircle2,
-  Sparkles,
   ChevronRight,
+  ChevronDown,
+  ChevronUp,
+  ArrowLeft,
   Search,
   HelpCircle,
   Play,
@@ -22,30 +23,159 @@ import {
 } from "lucide-react";
 import { useAuth } from "../../shared/providers/AuthContext";
 import { bookmarksAPI, apiClient } from "../../shared/lib/dataService";
-import { getSubjectEmoji } from "../../shared/config";
 import { getVideoUrl } from "../study/studyMaterialUtils";
 import { toast } from "react-hot-toast";
 import MathRenderer from "../../shared/components/MathRenderer";
-import PassagePanel from "../../shared/components/PassagePanel";
-import QuestionDirections from "../../shared/components/QuestionDirections";
 import QuestionDetailModal from "./components/QuestionDetailModal";
 
-// Bookmark ids already warned about an unknown itemType (module scope so the
-// warn-once guard survives re-renders; getLink runs during render).
-const unknownTypeWarned = new Set();
 const PAGE_SIZE = 20;
 const PAGES_PER_WINDOW = 10;
 const validTotal = (value) => Number.isSafeInteger(value) && value >= 0;
-const bookmarkId = (b) => String(b._id ?? b.id);
-const nextPageExists = (rows, requestedPage, total) =>
-  validTotal(total)
-    ? requestedPage * PAGE_SIZE < total
-    : rows.length >= PAGE_SIZE;
+const bookmarkId = (b) => String(b?._id ?? b?.id ?? "");
+const nextPageExists = (rows, page, total) =>
+  validTotal(total) ? page * PAGE_SIZE < total : rows.length >= PAGE_SIZE;
+
+const categories = [
+  {
+    id: "question",
+    label: "Saved Questions",
+    unit: "questions",
+    icon: HelpCircle,
+    tint: "bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300",
+  },
+  {
+    id: "video",
+    label: "Videos",
+    unit: "videos",
+    icon: Video,
+    tint: "bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300",
+  },
+  {
+    id: "study-material",
+    label: "Study Materials",
+    unit: "materials",
+    icon: BookOpen,
+    tint: "bg-purple-100 text-purple-700 dark:bg-purple-950/60 dark:text-purple-300",
+  },
+  {
+    id: "chapter",
+    label: "Chapters",
+    unit: "chapters",
+    icon: BookOpen,
+    tint: "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300",
+  },
+  {
+    id: "test",
+    label: "Tests",
+    unit: "tests",
+    icon: FileText,
+    tint: "bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300",
+  },
+  {
+    id: "other",
+    label: "Other Resources",
+    unit: "items",
+    icon: Bookmark,
+    tint: "bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300",
+  },
+  {
+    id: "reported",
+    label: "My Reported Doubts",
+    unit: "reports",
+    icon: Flag,
+    tint: "bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300",
+  },
+];
+
+const card =
+  "bg-white dark:bg-gray-800 border border-slate-200 dark:border-gray-700 rounded-xl";
+const focus =
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-gray-900";
+
+function textValue(value) {
+  if (!value || value === "[object Object]") return "";
+  if (typeof value === "string") {
+    if (value.trim().startsWith("{") && value.trim().endsWith("}")) {
+      try {
+        return textValue(JSON.parse(value));
+      } catch {
+        /* plain text */
+      }
+    }
+    return value;
+  }
+  if (typeof value === "object")
+    return textValue(
+      value.en || value.hi || value.text || value.question || "",
+    );
+  return String(value);
+}
+
+const subjectLabel = (b) => {
+  const name = textValue(
+    b.item?.subjectName || b.subjectName || b.item?.subject || b.subject,
+  );
+  return name && !/^\d+$/.test(name) ? name : "Unclassified";
+};
+const questionTitle = (b) =>
+  textValue(
+    b.item?.questionText ||
+      b.item?.question_text ||
+      b.item?.question ||
+      b.item?.title ||
+      b.title,
+  ) || (b.itemId ? `Question #${b.itemId}` : "Saved question");
+const resourceTitle = (b) =>
+  textValue(b.title || b.item?.title) || "Saved resource";
+const dateLabel = (value) => {
+  if (!value) return "";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? ""
+    : date.toLocaleDateString("en-IN", {
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+      });
+};
+
+function resourceLink(b) {
+  const item = b.item;
+  if (!item || item.isActive === false || item.is_active === false) return null;
+  const id = item.slug || item.publicId || item.id || item._id;
+  const seg = (value) => encodeURIComponent(String(value));
+  if (!id) return null;
+  // Historical chapter/video rows may have been resolved against the wrong
+  // table. Do not silently open a different resource on an obvious mismatch.
+  if (
+    ["chapter", "video"].includes(b.itemType) &&
+    b.title &&
+    item.title &&
+    textValue(b.title).trim() !== textValue(item.title).trim()
+  )
+    return null;
+  switch (b.itemType) {
+    case "test": {
+      const series = item.seriesSlug || item.seriesId;
+      return series
+        ? `/test/${seg(series)}/${seg(item.id || item.publicId || id)}/instructions`
+        : null;
+    }
+    case "study-material":
+      return `/study/${seg(id)}`;
+    case "chapter": {
+      const material = item.studyMaterialSlug || item.studyMaterialId;
+      return material ? `/study/${seg(material)}/${seg(id)}` : null;
+    }
+    case "video":
+      return getVideoUrl(item);
+    default:
+      return null;
+  }
+}
 
 export default function Bookmarks() {
   const { user } = useAuth();
-  // Keep saved questions, reports, modal state and in-flight mutations scoped
-  // to a single signed-in identity, even when the router does not remount.
   const identity = user?.id ?? user?._id ?? user?.publicId ?? user?.email;
   return (
     <BookmarksForUser key={user ? `user:${identity}` : "guest"} user={user} />
@@ -53,152 +183,300 @@ export default function Bookmarks() {
 }
 
 function BookmarksForUser({ user }) {
-  const signedIn = Boolean(user);
-  const [activeTab, setActiveTab] = useState("questions"); // 'questions' | 'other' | 'reported'
-  const [bookmarks, setBookmarks] = useState([]);
-  const [myReports, setMyReports] = useState([]);
-  const [reportsLoading, setReportsLoading] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState(null);
-  const [reportError, setReportError] = useState(null);
-  const [totalCount, setTotalCount] = useState(0);
+  const [params, setParams] = useSearchParams();
+  const view = categories.some((c) => c.id === params.get("view"))
+    ? params.get("view")
+    : "all";
+  const subject = view === "question" ? params.get("subject") || "" : "";
+  const difficulty = view === "question" ? params.get("difficulty") || "" : "";
+  const notesOnly = view === "question" && params.get("notes") === "1";
+  const search = (params.get("q") || "").slice(0, 200);
+  const detailId = params.get("question") || "";
+  const [settledSearch, setSettledSearch] = useState(search);
+  const [expanded, setExpanded] = useState(false);
+  const [layout, setLayout] = useState("list");
+  const [rows, setRows] = useState([]);
+  const [loadedFilterKey, setLoadedFilterKey] = useState(null);
+  const [facets, setFacets] = useState(null);
+  const [total, setTotal] = useState(null);
   const [page, setPage] = useState(1);
   const [windowStart, setWindowStart] = useState(1);
-  const [hasMore, setHasMore] = useState(true);
+  const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
-
-  // Filters & Modal State for Questions
-  const [searchQuery, setSearchQuery] = useState("");
-  const [selectedSubject, setSelectedSubject] = useState("all");
-  const [selectedDifficulty, setSelectedDifficulty] = useState("all");
-  const [hasNotesOnly, setHasNotesOnly] = useState(false);
-  const [layoutMode, setLayoutMode] = useState("list"); // 'list' | 'grid'
-  const [activeModalIndex, setActiveModalIndex] = useState(null);
-
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState(null);
+  const [reports, setReports] = useState([]);
+  const [reportsLoading, setReportsLoading] = useState(false);
+  const [reportError, setReportError] = useState(null);
+  const [reportsTotal, setReportsTotal] = useState(null);
+  const [reportsPage, setReportsPage] = useState(1);
+  const [reportsMore, setReportsMore] = useState(false);
+  const [directDetail, setDirectDetail] = useState(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState(null);
   const bookmarkRequest = useRef(null);
   const pagingRequest = useRef(null);
   const reportRequest = useRef(null);
+  const detailRequest = useRef(null);
+  const removePending = useRef(new Set());
+  const [removing, setRemoving] = useState([]);
+  const signedIn = Boolean(user);
 
-  const fetchBookmarks = useCallback(async (signal, startPage = 1) => {
-    if (!signal || signal.aborted) return;
-    setLoading(true);
-    setLoadingMore(false);
-    setError(null);
-    try {
-      const response = await bookmarksAPI.getAll(startPage, PAGE_SIZE, {
-        includeDetails: true,
-        signal,
-      });
-      if (signal.aborted) return;
-      const rows = response.data || [];
-      // The enriched list already includes the same owner-scoped active
-      // count. Only ask the legacy count endpoint if older API data omitted it.
-      const listTotal = response.total;
-      const total = validTotal(listTotal)
-        ? listTotal
-        : ((await bookmarksAPI.getCount({ signal }).catch(() => null))?.count ??
-          null);
-      if (signal.aborted) return;
-      setBookmarks(rows);
-      setTotalCount(total);
-      setPage(startPage);
-      setWindowStart(startPage);
-      setHasMore(nextPageExists(rows, startPage, total));
-      setActiveModalIndex(null);
-    } catch (err) {
-      if (signal.aborted) return;
-      logger.error("Failed to fetch bookmarks:", err?.message ?? err);
-      setError("Failed to load saved items. Please try again.");
-    } finally {
-      if (!signal.aborted) setLoading(false);
-    }
-  }, []);
+  const setFields = useCallback(
+    (fields, options = {}) => {
+      setParams((previous) => {
+        const next = new URLSearchParams(previous);
+        for (const [key, value] of Object.entries(fields)) {
+          if (value === "" || value == null || value === false)
+            next.delete(key);
+          else next.set(key, String(value));
+        }
+        return next;
+      }, options);
+    },
+    [setParams],
+  );
+
+  const selectView = (value) => {
+    setExpanded(false);
+    setSettledSearch("");
+    setFields({
+      view: value === "all" ? "" : value,
+      subject: "",
+      difficulty: "",
+      notes: "",
+      question: "",
+      q: "",
+    });
+  };
 
   useEffect(() => {
-    if (!signedIn) {
+    const timer = setTimeout(() => setSettledSearch(search), 250);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  // Preserve the last catalog request while Reports is open. Switching back
+  // to exactly that view does not reload all saved data unnecessarily.
+  const lastCatalog = useRef(null);
+  const catalogEnabled = view !== "reported" || Boolean(lastCatalog.current);
+  const catalogView =
+    view === "reported" ? lastCatalog.current?.view || "all" : view;
+  const catalogSubject =
+    view === "reported" ? lastCatalog.current?.subject || "" : subject;
+  const catalogDifficulty =
+    view === "reported" ? lastCatalog.current?.difficulty || "" : difficulty;
+  const catalogNotes =
+    view === "reported" ? lastCatalog.current?.notesOnly || false : notesOnly;
+  const catalogSearch =
+    view === "reported" ? lastCatalog.current?.search || "" : settledSearch;
+  useEffect(() => {
+    if (view !== "reported")
+      lastCatalog.current = {
+        view: catalogView,
+        subject: catalogSubject,
+        difficulty: catalogDifficulty,
+        notesOnly: catalogNotes,
+        search: catalogSearch,
+      };
+  }, [
+    view,
+    catalogView,
+    catalogSubject,
+    catalogDifficulty,
+    catalogNotes,
+    catalogSearch,
+  ]);
+
+  const filters = useMemo(
+    () => ({
+      itemType: catalogView === "all" ? "" : catalogView,
+      subject: catalogSubject,
+      q: catalogSearch,
+      difficulty: catalogDifficulty,
+      hasNotes: catalogNotes,
+    }),
+    [
+      catalogView,
+      catalogSubject,
+      catalogSearch,
+      catalogDifficulty,
+      catalogNotes,
+    ],
+  );
+
+  const filterKey = JSON.stringify(filters);
+  const catalogLoading = loading || loadedFilterKey !== filterKey;
+
+  const requestPage = useCallback(
+    (target, signal, additional = {}) =>
+      bookmarksAPI.getAll(target, PAGE_SIZE, {
+        catalog: true,
+        includeDetails: true,
+        ...filters,
+        ...additional,
+        signal,
+      }),
+    [filters],
+  );
+
+  const fetchBookmarks = useCallback(
+    async (signal) => {
+      if (!signal || signal.aborted) return;
+      setLoading(true);
+      setLoadingMore(false);
+      setError(null);
+      try {
+        const response = await requestPage(1, signal);
+        if (signal.aborted) return;
+        const data = Array.isArray(response?.data) ? response.data : [];
+        setRows(data);
+        setFacets(response.facets ?? null);
+        const count = validTotal(response.total) ? response.total : null;
+        setTotal(count);
+        setPage(1);
+        setWindowStart(1);
+        setHasMore(nextPageExists(data, 1, count));
+      } catch (err) {
+        if (!signal.aborted) {
+          logger.error("Failed to fetch bookmarks:", err?.message ?? err);
+          setRows([]);
+          setTotal(null);
+          setFacets(null);
+          setHasMore(false);
+          setError("Failed to load saved items. Please try again.");
+        }
+      } finally {
+        if (!signal.aborted) {
+          setLoadedFilterKey(filterKey);
+          setLoading(false);
+        }
+      }
+    },
+    [requestPage, filterKey],
+  );
+
+  useEffect(() => {
+    if (!signedIn || !catalogEnabled) {
       setLoading(false);
       return;
     }
     const controller = new AbortController();
     bookmarkRequest.current = controller;
-    setLoadingMore(false);
+    pagingRequest.current = null;
     void fetchBookmarks(controller.signal);
     return () => bookmarkRequest.current?.abort();
-  }, [signedIn, fetchBookmarks]);
+  }, [signedIn, catalogEnabled, fetchBookmarks]);
 
-  const fetchMyReports = useCallback(async (signal) => {
+  const refresh = useCallback(() => {
+    bookmarkRequest.current?.abort();
+    pagingRequest.current = null;
+    const controller = new AbortController();
+    bookmarkRequest.current = controller;
+    return fetchBookmarks(controller.signal);
+  }, [fetchBookmarks]);
+
+  const mounted = useRef(true);
+  const refreshCurrent = useRef(refresh);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    refreshCurrent.current = refresh;
+  }, [refresh]);
+
+  const fetchReports = useCallback(async (signal, targetPage = 1) => {
     if (!signal || signal.aborted) return;
     setReportsLoading(true);
     setReportError(null);
     try {
-      const res = await apiClient.get("/api/practice/reports/my", { signal });
-      if (!signal.aborted) setMyReports(res.data?.data || []);
+      const response = await apiClient.get(
+        targetPage === 1
+          ? "/api/practice/reports/my"
+          : `/api/practice/reports/my?page=${targetPage}`,
+        { signal },
+      );
+      if (!signal.aborted) {
+        const data = Array.isArray(response.data?.data)
+          ? response.data.data
+          : [];
+        const count = validTotal(response.data?.total)
+          ? response.data.total
+          : null;
+        setReports((previous) =>
+          targetPage === 1
+            ? data
+            : [
+                ...previous,
+                ...data.filter(
+                  (row) => !previous.some((old) => old.id === row.id),
+                ),
+              ],
+        );
+        setReportsTotal(count);
+        setReportsPage(targetPage);
+        const limit = Number(response.data?.limit) || 50;
+        setReportsMore(
+          validTotal(count) ? targetPage * limit < count : data.length >= limit,
+        );
+      }
     } catch (err) {
-      if (signal.aborted) return;
-      logger.error("Failed to fetch reported questions:", err?.message ?? err);
-      setReportError("Failed to fetch reported questions.");
+      if (!signal.aborted) {
+        logger.error(
+          "Failed to fetch reported questions:",
+          err?.message ?? err,
+        );
+        setReportError("Failed to fetch reported questions.");
+      }
     } finally {
       if (!signal.aborted) setReportsLoading(false);
     }
   }, []);
-
   useEffect(() => {
-    if (!signedIn || activeTab !== "reported") return;
+    if (!signedIn || view !== "reported") return;
     const controller = new AbortController();
     reportRequest.current = controller;
-    void fetchMyReports(controller.signal);
+    void fetchReports(controller.signal);
     return () => controller.abort();
-  }, [signedIn, activeTab, fetchMyReports]);
+  }, [signedIn, view, fetchReports]);
 
-  const tabError = activeTab === "reported" ? reportError : error;
-  const retryActiveTab = () =>
-    activeTab === "reported"
-      ? fetchMyReports(reportRequest.current?.signal)
-      : fetchBookmarks(bookmarkRequest.current?.signal);
-
-  const loadPage = async (targetPage, replace = false) => {
+  const loadPage = async (target, replace = false) => {
     const signal = bookmarkRequest.current?.signal;
     if (
       !signal ||
       signal.aborted ||
       pagingRequest.current ||
       loading ||
-      targetPage < 1
+      target < 1
     )
       return;
     pagingRequest.current = signal;
     setLoadingMore(true);
     try {
-      const response = await bookmarksAPI.getAll(targetPage, PAGE_SIZE, {
-        includeDetails: true,
-        signal,
+      const response = await requestPage(target, signal);
+      if (signal.aborted) return;
+      const data = Array.isArray(response.data) ? response.data : [];
+      setRows((previous) => {
+        if (replace) return data;
+        const ids = new Set(previous.map(bookmarkId));
+        return [
+          ...previous,
+          ...data.filter((row) => !ids.has(bookmarkId(row))),
+        ];
       });
-      const nextRows = response.data || [];
-      if (!signal.aborted) {
-        // Keep at most ten server pages mounted; replacing the window still
-        // gives access to every older bookmark instead of a hidden 200-row cap.
-        setBookmarks((prev) => {
-          if (replace) return nextRows;
-          const ids = new Set(prev.map(bookmarkId));
-          return [
-            ...prev,
-            ...nextRows.filter((row) => !ids.has(bookmarkId(row))),
-          ];
-        });
-        if (replace) {
-          setWindowStart(targetPage);
-          setActiveModalIndex(null);
-        }
-        setPage(targetPage);
-        if (validTotal(response.total)) setTotalCount(response.total);
-        setHasMore(
-          nextPageExists(
-            nextRows,
-            targetPage,
-            validTotal(response.total) ? response.total : totalCount,
-          ),
-        );
-      }
+      if (replace) setWindowStart(target);
+      setPage(target);
+      if (response.facets) setFacets(response.facets);
+      if (validTotal(response.total)) setTotal(response.total);
+      setHasMore(
+        nextPageExists(
+          data,
+          target,
+          validTotal(response.total) ? response.total : total,
+        ),
+      );
     } catch (err) {
       if (!signal.aborted) {
         logger.error("Failed to load more bookmarks:", err?.message ?? err);
@@ -209,1112 +487,691 @@ function BookmarksForUser({ user }) {
       if (!signal.aborted) setLoadingMore(false);
     }
   };
-  const atWindowLimit = page - windowStart + 1 >= PAGES_PER_WINDOW;
-  const loadMore = () => loadPage(page + 1, atWindowLimit);
-  const goToPreviousWindow = () =>
-    loadPage(Math.max(1, windowStart - PAGES_PER_WINDOW), true);
 
-  const removeBookmark = async (id) => {
+  const questionRows = rows.filter((row) => row.itemType === "question");
+  const activeIndex = (catalogLoading ? [] : questionRows).findIndex(
+    (row) => bookmarkId(row) === detailId,
+  );
+  const activeDetail =
+    activeIndex >= 0
+      ? questionRows[activeIndex]
+      : directDetail?.id === detailId
+        ? directDetail.bookmark
+        : null;
+
+  // Direct URL entry can point to an older question outside the loaded page.
+  // Fetch the exact owner-scoped bookmark, never substitute page 1.
+  useEffect(() => {
+    if (!signedIn || !detailId || activeIndex >= 0 || catalogLoading) return;
+    const controller = new AbortController();
+    detailRequest.current = controller;
+    setDetailLoading(true);
+    setDetailError(null);
+    setDirectDetail(null);
+    bookmarksAPI
+      .getAll(1, 1, {
+        catalog: true,
+        itemType: "question",
+        bookmarkId: detailId,
+        includeDetails: true,
+        signal: controller.signal,
+      })
+      .then((response) => {
+        if (controller.signal.aborted) return;
+        const item = response.data?.find(
+          (row) => row.itemType === "question" && bookmarkId(row) === detailId,
+        );
+        if (!item) setDetailError("This saved question is unavailable.");
+        else setDirectDetail({ id: detailId, bookmark: item });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted)
+          setDetailError(
+            "Could not open this saved question. Try reopening it.",
+          );
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setDetailLoading(false);
+      });
+    return () => controller.abort();
+  }, [signedIn, detailId, activeIndex, catalogLoading]);
+
+  const openDetail = (id, replace = false) => {
+    setDetailError(null);
+    setDetailLoading(false);
+    setDirectDetail(null);
+    setFields({ question: id }, { replace });
+  };
+  const closeDetail = () => {
+    detailRequest.current?.abort();
+    setFields({ question: "" }, { replace: true });
+    setDirectDetail(null);
+    setDetailLoading(false);
+    setDetailError(null);
+  };
+
+  const remove = async (id) => {
+    const key = String(id);
     const signal = bookmarkRequest.current?.signal;
-    if (!signal || signal.aborted) return;
+    if (!signal || signal.aborted || removePending.current.has(key))
+      return false;
+    removePending.current.add(key);
+    setRemoving([...removePending.current]);
     try {
       await bookmarksAPI.remove(id);
-      if (signal.aborted) return;
-      setBookmarks((prev) => prev.filter((b) => bookmarkId(b) !== String(id)));
-      setTotalCount((prev) =>
-        validTotal(prev) ? Math.max(0, prev - 1) : prev,
-      );
-      setActiveModalIndex(null);
-      // Offset pagination shifts after deletion. Cancel an in-flight older
-      // page and reload one fresh page; otherwise a row beyond the deleted
-      // one can be skipped, or a stale response can resurrect it.
-      bookmarkRequest.current.abort();
-      pagingRequest.current = null;
-      const controller = new AbortController();
-      bookmarkRequest.current = controller;
-      toast.success("Question removed from saved list");
-      await fetchBookmarks(controller.signal);
+      if (!mounted.current) return false;
+      setRows((prev) => prev.filter((row) => bookmarkId(row) !== key));
+      if (detailId === key) closeDetail();
+      toast.success("Item removed from saved list");
+      await refreshCurrent.current();
+      return true;
     } catch (err) {
-      if (!signal.aborted) {
+      if (mounted.current) {
         logger.error("Failed to remove bookmark:", err?.message ?? err);
         toast.error("Failed to remove item.");
       }
+      return false;
+    } finally {
+      removePending.current.delete(key);
+      if (mounted.current) setRemoving([...removePending.current]);
     }
   };
 
-  const handleUpdateNote = async (id, newNotes) => {
+  const updateNote = async (id, notes) => {
     const signal = bookmarkRequest.current?.signal;
     if (!signal || signal.aborted) return;
-    try {
-      await bookmarksAPI.update(id, { notes: newNotes });
-      if (signal.aborted) return;
-      setBookmarks((prev) =>
-        prev.map((b) =>
-          b._id === id || b.id === id ? { ...b, notes: newNotes } : b,
-        ),
+    await bookmarksAPI.update(id, { notes });
+    if (signal.aborted) return;
+    setRows((prev) =>
+      prev.map((row) =>
+        bookmarkId(row) === String(id) ? { ...row, notes } : row,
+      ),
+    );
+    setDirectDetail((prev) =>
+      prev?.id === String(id)
+        ? { ...prev, bookmark: { ...prev.bookmark, notes } }
+        : prev,
+    );
+  };
+
+  const activeCategory = categories.find((c) => c.id === view);
+  const countFor = (id) => {
+    if (id === "reported") return reportsTotal;
+    if (!facets || !facets.types) return null;
+    if (id === "other")
+      return Math.max(
+        0,
+        facets.totalSaved - (Number(facets.types.question) || 0),
       );
-    } catch (err) {
-      logger.error("Failed to update bookmark note:", err?.message ?? err);
-      throw err;
-    }
+    return Number(facets.types[id]) || 0;
   };
-
-  const extractText = (val) => {
-    if (!val) return "";
-    if (typeof val === "string") {
-      if (val === "[object Object]") return "";
-      if (val.trim().startsWith("{") && val.trim().endsWith("}")) {
-        try {
-          const p = JSON.parse(val);
-          return (
-            p.en || p.hi || p.text || p.question || Object.values(p)[0] || val
-          );
-        } catch {
-          return val;
-        }
-      }
-      return val;
-    }
-    if (typeof val === "object") {
-      return (
-        val.en ||
-        val.hi ||
-        val.text ||
-        val.question ||
-        Object.values(val)[0] ||
-        ""
-      );
-    }
-    return String(val);
-  };
-
-  const formatQuestionSnippet = (val) => {
-    const raw = extractText(val);
-    if (!raw) return "";
-    let clean = String(raw).trim();
-    // Strip redundant leading and trailing <p> tags while preserving content
-    clean = clean
-      .replace(/^<p\b[^>]*>/i, "")
-      .replace(/<\/p>$/i, "")
-      .trim();
-    return clean;
-  };
-
-  const getTimeAgo = (dateString) => {
-    if (!dateString) return "Recently";
-    const date = new Date(dateString);
-    const now = new Date();
-    const diffMs = now - date;
-    const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-    if (!Number.isFinite(diffDays) || diffDays < 0) return "Recently";
-    if (diffDays === 0) return "Today";
-    if (diffDays === 1) return "Yesterday";
-    if (diffDays < 7) return `${diffDays}d ago`;
-    if (diffDays < 30) return `${Math.floor(diffDays / 7)}w ago`;
-    return `${Math.floor(diffDays / 30)}m ago`;
-  };
-
-  // Filter bookmarks by Type
-  const questionBookmarks = useMemo(() => {
-    return bookmarks.filter((b) => b.itemType === "question");
-  }, [bookmarks]);
-
-  const otherBookmarks = useMemo(() => {
-    return bookmarks.filter((b) => b.itemType !== "question");
-  }, [bookmarks]);
-
-  // Extract unique subjects from saved questions
-  const availableSubjects = useMemo(() => {
-    const set = new Set();
-    questionBookmarks.forEach((b) => {
-      const sub = (
-        extractText(b.item?.subject) ||
-        extractText(b.subject) ||
-        extractText(b.item?.category) ||
-        "General"
-      ).trim();
-      if (sub) set.add(sub);
-    });
-    return Array.from(set).sort();
-  }, [questionBookmarks]);
-
-  // Filtered Questions list based on search and subject filters
-  const filteredQuestions = useMemo(() => {
-    return questionBookmarks.filter((b) => {
-      const qText = (
-        extractText(b.item?.question_text) ||
-        extractText(b.item?.questionText) ||
-        extractText(b.item?.question) ||
-        extractText(b.item?.title) ||
-        extractText(b.title) ||
-        `Question #${b.itemId || b.id || ""}`
-      ).toLowerCase();
-      const sub = (
-        extractText(b.item?.subject) ||
-        extractText(b.subject) ||
-        extractText(b.item?.category) ||
-        "General"
-      ).toLowerCase();
-      const top = (
-        extractText(b.item?.topic) ||
-        extractText(b.item?.chapter) ||
-        extractText(b.topic) ||
-        ""
-      ).toLowerCase();
-      const diff = (
-        extractText(b.item?.difficulty) ||
-        extractText(b.difficulty) ||
-        "medium"
-      ).toLowerCase();
-      const query = searchQuery.trim().toLowerCase();
-
-      const matchesSearch =
-        !query ||
-        qText.includes(query) ||
-        sub.includes(query) ||
-        top.includes(query);
-      const matchesSubject =
-        selectedSubject === "all" || sub === selectedSubject.toLowerCase();
-      const matchesDiff =
-        selectedDifficulty === "all" ||
-        diff === selectedDifficulty.toLowerCase();
-      const matchesNotes = !hasNotesOnly || Boolean(b.notes && b.notes.trim());
-
-      return matchesSearch && matchesSubject && matchesDiff && matchesNotes;
-    });
-  }, [
-    questionBookmarks,
-    searchQuery,
-    selectedSubject,
-    selectedDifficulty,
-    hasNotesOnly,
-  ]);
-
-  const getBadgeStyle = (type) => {
-    switch (type) {
-      case "test":
-        return "bg-blue-50 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300 border-blue-200 dark:border-blue-800";
-      case "video":
-        return "bg-rose-50 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300 border-rose-200 dark:border-rose-800";
-      case "study":
-      case "study-material":
-      case "chapter":
-        return "bg-emerald-50 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800";
-      default:
-        return "bg-indigo-50 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800";
-    }
-  };
-
-  const getIcon = (type) => {
-    switch (type) {
-      case "test":
-        return <FileText className="w-3.5 h-3.5" />;
-      case "video":
-        return <Video className="w-3.5 h-3.5" />;
-      case "study":
-      case "study-material":
-      case "chapter":
-        return <BookOpen className="w-3.5 h-3.5" />;
-      default:
-        return <Bookmark className="w-3.5 h-3.5" />;
-    }
-  };
-
-  const getLink = (bookmark) => {
-    switch (bookmark.itemType) {
-      case "test":
-        return `/test/${bookmark.item?.seriesSlug || bookmark.item?.seriesId || "series"}/${bookmark.item?.slug || bookmark.itemId}`;
-      case "study-material":
-      case "chapter":
-        return `/study/${bookmark.item?.subjectSlug || bookmark.item?.subjectId || "subject"}/${bookmark.item?.slug || bookmark.itemId}`;
-      case "video":
-        return bookmark.item?.publicId || bookmark.item?.subjectSlug
-          ? getVideoUrl(bookmark.item)
-          : `/videos/${bookmark.itemId}`;
-      default: {
-        // Unknown bookmark type: stay put and surface feedback instead of
-        // navigating to a bogus route. Toast is fired once per bookmark id —
-        // getLink runs during render, so unguarded toasts would spam.
-        const key = `${bookmark.itemType || "unknown"}:${bookmark.itemId || bookmark.id || "?"}`;
-        if (!unknownTypeWarned.has(key)) {
-          unknownTypeWarned.add(key);
-          logger.warn(
-            `[Bookmarks] Unknown bookmark itemType: ${bookmark.itemType}`,
-          );
-          toast.error(
-            `Unsupported saved item type (${bookmark.itemType || "unknown"}).`,
-          );
-        }
-        return "#";
-      }
-    }
-  };
+  const subjects = Array.isArray(facets?.subjects) ? facets.subjects : [];
+  const selectedSubject = subjects.find(
+    (entry) => String(entry.id) === subject,
+  );
+  const atWindowLimit = page - windowStart + 1 >= PAGES_PER_WINDOW;
+  const pageError = view === "reported" ? reportError : error;
 
   return (
-    <div className="min-h-screen bg-slate-50/60 dark:bg-gray-900 py-3 sm:py-4 pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))] md:pb-8">
+    <main className="min-h-screen bg-slate-50 dark:bg-gray-900 pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))] md:pb-8">
       <Helmet>
-        <title>Saved Questions & Revision Hub | Trstprep</title>
-        <meta
-          name="description"
-          content="Access your saved questions, launch instant active recall revision tests, and track dispute statuses."
-        />
+        <title>Saved Items | Trstprep</title>
       </Helmet>
-
-      <div className="max-w-5xl mx-auto px-2.5 sm:px-4 space-y-3 sm:space-y-4">
-        {/* Compact Hero Header */}
-        <div className="bg-white dark:bg-gray-800 rounded-xl sm:rounded-2xl shadow-2xs border border-slate-200/80 dark:border-gray-700/80 p-3 sm:p-4 transition-all">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 sm:gap-3">
-              <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl bg-gradient-to-br from-indigo-600 via-indigo-500 to-emerald-500 text-white flex items-center justify-center shadow-xs shrink-0">
-                <Bookmark className="w-4 h-4 sm:w-5 sm:h-5 fill-current" />
-              </div>
-              <div>
-                <h1 className="text-base sm:text-xl font-black text-gray-900 dark:text-white tracking-tight flex items-center gap-2">
-                  <span>Saved Questions & Revision Hub</span>
-                  {totalCount > 0 && (
-                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-extrabold border border-indigo-200/70 dark:border-indigo-800/60">
-                      {totalCount} total
-                    </span>
-                  )}
-                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-extrabold border border-emerald-200/70 dark:border-emerald-800/60 hidden sm:inline-block">
-                    Active Recall
-                  </span>
-                </h1>
-                <p className="text-[11px] sm:text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                  Click any question to view options, test active recall, and
-                  see verified solutions.
-                </p>
-              </div>
-            </div>
-
-            {/* Practice Action CTA */}
-            {questionBookmarks.length > 0 && (
-              <Link
-                to="/practice?mode=bookmarks"
-                className="px-3 py-1.5 sm:py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-extrabold text-xs rounded-xl shadow-xs flex items-center gap-1.5 shrink-0 transition transform hover:scale-[1.02] justify-center"
-              >
-                <Play className="w-3.5 h-3.5 fill-current" />
-                <span>Practice Saved Questions</span>
-              </Link>
-            )}
-          </div>
-        </div>
-
-        {/* Error Alert */}
-        {tabError && (
-          <div className="p-3 bg-rose-50 dark:bg-rose-900/20 border border-rose-200 dark:border-rose-800 rounded-xl flex items-center justify-between text-xs text-rose-700 dark:text-rose-300">
-            <div className="flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-              <span>{tabError}</span>
-            </div>
+      <div className="bg-white dark:bg-gray-800 border-b border-slate-200 dark:border-gray-700">
+        <div className="max-w-5xl mx-auto px-4 py-4 flex items-center gap-3">
+          {view !== "all" && (
             <button
-              onClick={retryActiveTab}
-              className="font-bold underline hover:opacity-80"
+              type="button"
+              onClick={() => selectView("all")}
+              className={`p-2 rounded-lg text-gray-700 dark:text-gray-200 hover:bg-slate-100 dark:hover:bg-gray-700 ${focus}`}
+              aria-label="Back to saved items"
             >
-              Retry
+              <ArrowLeft className="w-5 h-5" />
             </button>
-          </div>
-        )}
-
-        {/* Segmented Top Bar Nav: Questions (Primary) vs Other Resources vs Reported Disputes */}
-        <div className="bg-gray-100 dark:bg-gray-800/90 p-1 rounded-xl flex items-center gap-1">
-          <button
-            onClick={() => setActiveTab("questions")}
-            className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-lg font-bold text-xs sm:text-sm transition-all duration-200 ${
-              activeTab === "questions"
-                ? "bg-white dark:bg-gray-700 text-indigo-600 dark:text-indigo-300 shadow-sm"
-                : "text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white"
-            }`}
-          >
-            <HelpCircle
-              className={`w-4 h-4 ${activeTab === "questions" ? "text-indigo-600 dark:text-indigo-400" : ""}`}
-            />
-            <span>Saved Questions</span>
-            {questionBookmarks.length > 0 && (
-              <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-indigo-100 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 font-extrabold">
-                {questionBookmarks.length}
-              </span>
-            )}
-          </button>
-
-          <button
-            onClick={() => setActiveTab("other")}
-            className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-lg font-bold text-xs sm:text-sm transition-all duration-200 ${
-              activeTab === "other"
-                ? "bg-white dark:bg-gray-700 text-emerald-600 dark:text-emerald-300 shadow-sm"
-                : "text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white"
-            }`}
-          >
-            <Bookmark
-              className={`w-4 h-4 ${activeTab === "other" ? "text-emerald-600 dark:text-emerald-400" : ""}`}
-            />
-            <span>Other Resources</span>
-            {otherBookmarks.length > 0 && (
-              <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 font-extrabold">
-                {otherBookmarks.length}
-              </span>
-            )}
-          </button>
-
-          <button
-            onClick={() => setActiveTab("reported")}
-            className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-lg font-bold text-xs sm:text-sm transition-all duration-200 ${
-              activeTab === "reported"
-                ? "bg-white dark:bg-gray-700 text-amber-600 dark:text-amber-400 shadow-sm"
-                : "text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white"
-            }`}
-          >
-            <Flag
-              className={`w-4 h-4 ${activeTab === "reported" ? "fill-amber-500 text-amber-500" : ""}`}
-            />
-            <span>My Reported Doubts</span>
-            {myReports.length > 0 && (
-              <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300 font-extrabold">
-                {myReports.length}
-              </span>
-            )}
-          </button>
-        </div>
-
-        {/* TAB 1: QUESTIONS ONLY FOCUS VIEW (CLICK FOR POPUP) */}
-        {activeTab === "questions" && (
-          <div className="space-y-4">
-            {/* Search & Filter Bar (Single Row on Mobile & Desktop) */}
-            <div className="bg-white dark:bg-gray-800 p-2.5 sm:p-3.5 rounded-2xl border border-gray-100 dark:border-gray-700 shadow-xs space-y-2 sm:space-y-3">
-              <div className="flex items-center gap-1.5 sm:gap-2.5 w-full">
-                {/* Search Input */}
-                <div className="relative flex-1 min-w-0">
-                  <Search className="w-3.5 h-3.5 sm:w-4 sm:h-4 absolute left-2.5 sm:left-3 top-1/2 -translate-y-1/2 text-gray-400 shrink-0" />
-                  <input
-                    aria-label="Search saved questions"
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search saved questions..."
-                    className="w-full bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl pl-7 sm:pl-9 pr-2 sm:pr-4 py-1.5 sm:py-2 text-[11px] sm:text-xs text-gray-900 dark:text-gray-100 placeholder-gray-400 focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/40 transition"
-                  />
-                  {searchQuery && (
-                    <button
-                      onClick={() => setSearchQuery("")}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-gray-400 hover:text-gray-600"
-                    >
-                      ✕
-                    </button>
-                  )}
-                </div>
-
-                {/* Subject Selector */}
-                {availableSubjects.length > 0 && (
-                  <select
-                    aria-label="Subject"
-                    value={selectedSubject}
-                    onChange={(e) => setSelectedSubject(e.target.value)}
-                    className="shrink-0 w-auto max-w-[85px] sm:max-w-[170px] truncate bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl px-1.5 sm:px-3 py-1.5 sm:py-2 text-[11px] sm:text-xs text-gray-800 dark:text-gray-200 font-semibold focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/40 cursor-pointer"
-                    title="Filter by Subject"
-                  >
-                    <option value="all">
-                      All Subjects ({questionBookmarks.length})
-                    </option>
-                    {availableSubjects.map((sub) => (
-                      <option key={sub} value={sub}>
-                        {sub}
-                      </option>
-                    ))}
-                  </select>
-                )}
-
-                {/* Difficulty Selector */}
-                <select
-                  aria-label="Difficulty"
-                  value={selectedDifficulty}
-                  onChange={(e) => setSelectedDifficulty(e.target.value)}
-                  className="shrink-0 w-auto max-w-[75px] sm:max-w-[130px] truncate bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl px-1.5 sm:px-3 py-1.5 sm:py-2 text-[11px] sm:text-xs text-gray-800 dark:text-gray-200 font-semibold focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/40 cursor-pointer"
-                  title="Filter by Difficulty"
-                >
-                  <option value="all">All Diff</option>
-                  <option value="hard">Hard</option>
-                  <option value="medium">Medium</option>
-                  <option value="easy">Easy</option>
-                </select>
-
-                {/* Layout Mode Switcher */}
-                <div className="flex items-center gap-0.5 bg-gray-50 dark:bg-gray-900 p-0.5 sm:p-1 rounded-xl border border-gray-200 dark:border-gray-700 shrink-0">
-                  <button
-                    onClick={() => setLayoutMode("list")}
-                    className={`p-1 sm:p-1.5 rounded-lg transition ${layoutMode === "list" ? "bg-indigo-600 text-white shadow-xs" : "text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"}`}
-                    title="Compact List Rows"
-                    aria-label="Compact List Rows"
-                  >
-                    <List className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    onClick={() => setLayoutMode("grid")}
-                    className={`p-1 sm:p-1.5 rounded-lg transition ${layoutMode === "grid" ? "bg-indigo-600 text-white shadow-xs" : "text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"}`}
-                    title="Card Grid"
-                    aria-label="Card Grid"
-                  >
-                    <Grid className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-
-              {/* Quick Filter Tag Pills (Horizontal Scroll on Mobile) */}
-              <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar py-0.5 text-xs border-t border-gray-100 dark:border-gray-700/60 flex-nowrap sm:flex-wrap">
-                <span className="text-[11px] font-bold text-gray-400 shrink-0">
-                  Filter:
-                </span>
-
-                <button
-                  onClick={() => {
-                    setSelectedSubject("all");
-                    setSelectedDifficulty("all");
-                    setHasNotesOnly(false);
-                    setSearchQuery("");
-                  }}
-                  className={`px-2.5 py-0.5 rounded-full font-bold text-[11px] shrink-0 transition ${
-                    selectedSubject === "all" &&
-                    selectedDifficulty === "all" &&
-                    !hasNotesOnly &&
-                    !searchQuery
-                      ? "bg-indigo-600 text-white"
-                      : "bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-200"
-                  }`}
-                >
-                  All ({questionBookmarks.length})
-                </button>
-
-                <button
-                  onClick={() => setHasNotesOnly((prev) => !prev)}
-                  className={`px-2.5 py-0.5 rounded-full font-bold text-[11px] shrink-0 flex items-center gap-1 transition ${
-                    hasNotesOnly
-                      ? "bg-amber-600 text-white"
-                      : "bg-gray-100 dark:bg-gray-700 text-amber-700 dark:text-amber-300 hover:bg-gray-200"
-                  }`}
-                >
-                  <Edit3 className="w-3 h-3" />
-                  <span>Notes</span>
-                </button>
-
-                {availableSubjects.map((sub) => (
-                  <button
-                    key={sub}
-                    onClick={() =>
-                      setSelectedSubject(sub === selectedSubject ? "all" : sub)
-                    }
-                    className={`px-2.5 py-0.5 rounded-full font-semibold text-[11px] shrink-0 flex items-center gap-1 transition ${
-                      selectedSubject === sub
-                        ? "bg-indigo-600 text-white font-bold"
-                        : "bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-200"
-                    }`}
-                  >
-                    <span>{getSubjectEmoji(sub)}</span>
-                    <span>{sub}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Unauthenticated View */}
-            {!user && (
-              <div className="text-center py-8 bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 p-6">
-                <Bookmark className="w-12 h-12 text-gray-300 dark:text-gray-600 mx-auto mb-3" />
-                <h2 className="text-base font-bold text-gray-900 dark:text-white mb-1">
-                  Sign in to Access Saved Questions
-                </h2>
-                <p className="text-xs text-gray-500 dark:text-gray-400 max-w-sm mx-auto mb-4">
-                  Log in to review your bookmarked doubts, test your active
-                  recall, and see verified solutions.
-                </p>
-                <div className="flex justify-center gap-3">
-                  <Link
-                    to="/login"
-                    className="px-4 py-2 bg-indigo-600 text-white text-xs font-bold rounded-lg hover:bg-indigo-700 transition"
-                  >
-                    Sign In
-                  </Link>
-                </div>
-              </div>
-            )}
-
-            {/* Loading Skeleton */}
-            {user && loading ? (
-              <div className="space-y-2.5">
-                {[1, 2, 3, 4].map((i) => (
-                  <div
-                    key={i}
-                    className="bg-white dark:bg-gray-800 p-4 rounded-xl border border-gray-100 dark:border-gray-700 animate-pulse h-20"
-                  />
-                ))}
-              </div>
-            ) : user && filteredQuestions.length === 0 ? (
-              /* Empty State */
-              <div className="text-center py-8 bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 p-6">
-                <Sparkles className="w-10 h-10 text-amber-400 mx-auto mb-2 opacity-80" />
-                <h3 className="text-base font-bold text-gray-800 dark:text-gray-200 mb-1">
-                  {questionBookmarks.length === 0
-                    ? hasMore || windowStart > 1
-                      ? "No Questions in These Saved Items"
-                      : "No Saved Questions Yet"
-                    : "No Matching Questions"}
-                </h3>
-                <p className="text-xs text-gray-500 dark:text-gray-400 max-w-sm mx-auto">
-                  {questionBookmarks.length === 0
-                    ? hasMore || windowStart > 1
-                      ? "Load more saved items or return to an earlier group."
-                      : "Bookmark questions during tests or practice sessions to review them in this active recall hub."
-                    : "Try clearing your search query or subject filters, or load more saved items."}
-                </p>
-              </div>
-            ) : (
-              user && (
-                /* Questions Stream */
-                <div className="space-y-3">
-                  {layoutMode === "list" ? (
-                    /* Compact List View */
-                    <div className="space-y-2">
-                      {filteredQuestions.map((b, idx) => {
-                        const item = b.item || {};
-                        const sub =
-                          extractText(item.subject) ||
-                          extractText(b.subject) ||
-                          extractText(item.category) ||
-                          "General";
-                        const top =
-                          extractText(item.topic) ||
-                          extractText(item.chapter) ||
-                          extractText(b.topic) ||
-                          "";
-                        const qText =
-                          formatQuestionSnippet(item.questionText) ||
-                          formatQuestionSnippet(item.question_text) ||
-                          formatQuestionSnippet(item.question) ||
-                          formatQuestionSnippet(item.title) ||
-                          formatQuestionSnippet(b.title) ||
-                          (b.itemId
-                            ? `Question #${b.itemId}`
-                            : `Saved Question #${idx + 1}`);
-                        const diff = (
-                          extractText(item.difficulty) ||
-                          extractText(b.difficulty) ||
-                          "medium"
-                        ).toLowerCase();
-
-                        return (
-                          <div
-                            key={b._id || b.id}
-                            role="button"
-                            tabIndex={0}
-                            onClick={() => setActiveModalIndex(idx)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" || e.key === " ") {
-                                e.preventDefault();
-                                setActiveModalIndex(idx);
-                              }
-                            }}
-                            aria-label={`Open question #${idx + 1}`}
-                            className="group bg-white dark:bg-gray-800 rounded-xl sm:rounded-2xl p-3 sm:p-3.5 border border-slate-200/90 dark:border-gray-700/80 hover:border-indigo-300 dark:hover:border-indigo-600 hover:shadow-md transition-all duration-150 cursor-pointer flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 sm:gap-3 outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-inset"
-                          >
-                            <div className="flex items-start gap-2.5 sm:gap-3 min-w-0 flex-1 w-full">
-                              <span className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-indigo-50 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300 font-black text-[11px] sm:text-xs flex items-center justify-center shrink-0 border border-indigo-100 dark:border-indigo-800 shadow-2xs mt-0.5">
-                                #{idx + 1}
-                              </span>
-                              <div className="min-w-0 flex-1 space-y-1 w-full">
-                                <div className="flex items-center gap-1.5 flex-wrap text-[10px]">
-                                  <span className="font-bold text-gray-800 dark:text-gray-200 flex items-center gap-1 bg-slate-100 dark:bg-gray-700/60 px-2 py-0.5 rounded-md">
-                                    <span>{getSubjectEmoji(sub)}</span>
-                                    <span>{sub}</span>
-                                  </span>
-                                  {top && (
-                                    <span
-                                      className="text-gray-500 dark:text-gray-400 truncate max-w-[140px] sm:max-w-[200px]"
-                                      title={top}
-                                    >
-                                      • {top}
-                                    </span>
-                                  )}
-                                  <span
-                                    className={`font-extrabold px-1.5 py-0.5 rounded uppercase text-[9px] ${
-                                      diff === "easy"
-                                        ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200/60 dark:border-emerald-800/60"
-                                        : diff === "hard"
-                                          ? "bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-200/60 dark:border-rose-800/60"
-                                          : "bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200/60 dark:border-amber-800/60"
-                                    }`}
-                                  >
-                                    {diff}
-                                  </span>
-                                  {b.notes && (
-                                    <span className="bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200/60 dark:border-amber-900/60 px-1.5 py-0.5 rounded flex items-center gap-1 font-bold">
-                                      <Edit3 className="w-2.5 h-2.5" /> Note
-                                    </span>
-                                  )}
-                                </div>
-
-                                {item.passage && (
-                                  <PassagePanel
-                                    passage={item.passage}
-                                    passageHi={
-                                      item.passageHi ?? item.passage_hi
-                                    }
-                                    title={item.passageTitle}
-                                    defaultOpen={false}
-                                    className="mt-2"
-                                  />
-                                )}
-
-                                <QuestionDirections
-                                  directions={item.directions}
-                                  directionsHi={
-                                    item.directionsHi ?? item.directions_hi
-                                  }
-                                  className="mt-2"
-                                />
-
-                                <div
-                                  className="text-xs sm:text-sm font-semibold text-gray-900 dark:text-gray-100 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors line-clamp-2 leading-relaxed"
-                                  title={qText}
-                                >
-                                  <MathRenderer text={qText} />
-                                </div>
-                              </div>
-                            </div>
-
-                            <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  removeBookmark(b._id || b.id);
-                                }}
-                                aria-label="Remove bookmark"
-                                className="p-1.5 text-gray-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 rounded-lg transition cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                              <span className="text-xs font-bold text-indigo-600 dark:text-indigo-400 group-hover:underline flex items-center gap-1 bg-indigo-50 dark:bg-indigo-950/60 px-2.5 py-1.5 rounded-xl border border-indigo-100 dark:border-indigo-900/40 shadow-2xs">
-                                <span>Solve & Solution</span>
-                                <ChevronRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
-                              </span>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    /* Card Grid View */
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 sm:gap-3">
-                      {filteredQuestions.map((b, idx) => {
-                        const item = b.item || {};
-                        const sub =
-                          extractText(item.subject) ||
-                          extractText(b.subject) ||
-                          extractText(item.category) ||
-                          "General";
-                        const top =
-                          extractText(item.topic) ||
-                          extractText(item.chapter) ||
-                          extractText(b.topic) ||
-                          "";
-                        const qText =
-                          formatQuestionSnippet(item.questionText) ||
-                          formatQuestionSnippet(item.question_text) ||
-                          formatQuestionSnippet(item.question) ||
-                          formatQuestionSnippet(item.title) ||
-                          formatQuestionSnippet(b.title) ||
-                          (b.itemId
-                            ? `Question #${b.itemId}`
-                            : `Saved Question #${idx + 1}`);
-                        const diff = (
-                          extractText(item.difficulty) ||
-                          extractText(b.difficulty) ||
-                          "medium"
-                        ).toLowerCase();
-
-                        return (
-                          <div
-                            key={b._id || b.id}
-                            role="button"
-                            tabIndex={0}
-                            onClick={() => setActiveModalIndex(idx)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" || e.key === " ") {
-                                e.preventDefault();
-                                setActiveModalIndex(idx);
-                              }
-                            }}
-                            aria-label={`Open bookmark: ${qText.slice(0, 80)}`}
-                            className="group bg-white dark:bg-gray-800 rounded-xl sm:rounded-2xl p-3 sm:p-4 border border-slate-200/90 dark:border-gray-700/80 hover:border-indigo-300 dark:hover:border-indigo-600 hover:shadow-md transition-all duration-150 cursor-pointer flex flex-col justify-between space-y-2.5 outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-inset"
-                          >
-                            <div className="space-y-1.5">
-                              <div className="flex items-center justify-between text-[10px]">
-                                <span className="font-bold text-gray-800 dark:text-gray-200 flex items-center gap-1 bg-slate-100 dark:bg-gray-700/60 px-2 py-0.5 rounded-md">
-                                  <span>{getSubjectEmoji(sub)}</span>
-                                  <span>{sub}</span>
-                                </span>
-                                <span
-                                  className={`font-extrabold px-1.5 py-0.5 rounded uppercase text-[9px] ${
-                                    diff === "easy"
-                                      ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200/60 dark:border-emerald-800/60"
-                                      : diff === "hard"
-                                        ? "bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-200/60 dark:border-rose-800/60"
-                                        : "bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200/60 dark:border-amber-800/60"
-                                  }`}
-                                >
-                                  {diff}
-                                </span>
-                              </div>
-
-                              <div
-                                className="text-xs sm:text-sm font-semibold text-gray-900 dark:text-gray-100 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors line-clamp-3 leading-relaxed"
-                                title={qText}
-                              >
-                                <MathRenderer text={qText} />
-                              </div>
-                            </div>
-
-                            <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-gray-700/60 text-xs">
-                              <span
-                                className="text-[11px] text-gray-400 dark:text-gray-500 truncate max-w-[140px]"
-                                title={top || getTimeAgo(b.createdAt)}
-                              >
-                                {top || getTimeAgo(b.createdAt)}
-                              </span>
-                              <div className="flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    removeBookmark(b._id || b.id);
-                                  }}
-                                  aria-label="Remove bookmark"
-                                  className="p-1 text-gray-400 hover:text-rose-600 rounded transition cursor-pointer"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                                <span className="text-xs font-bold text-indigo-600 dark:text-indigo-400 flex items-center gap-1">
-                                  <span>Solve</span>
-                                  <ChevronRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
-                                </span>
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )
-            )}
-          </div>
-        )}
-
-        {/* TAB 2: OTHER SAVED RESOURCES (TESTS, STUDY, VIDEOS) */}
-        {activeTab === "other" && (
-          <div className="space-y-4">
-            {otherBookmarks.length === 0 ? (
-              <div className="text-center py-8 bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 p-6">
-                <Bookmark className="w-10 h-10 text-gray-300 dark:text-gray-600 mx-auto mb-2" />
-                <h3 className="text-base font-bold text-gray-800 dark:text-gray-200 mb-1">
-                  {hasMore || windowStart > 1
-                    ? "No Resources in These Saved Items"
-                    : "No Other Saved Resources"}
-                </h3>
-                <p className="text-xs text-gray-500 dark:text-gray-400 max-w-sm mx-auto">
-                  Saved test series, study materials, and video lessons will
-                  appear here.
-                </p>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {otherBookmarks.map((b) => (
-                  <div
-                    key={b._id || b.id}
-                    className="group bg-white dark:bg-gray-800 rounded-xl p-4 border border-gray-200/80 dark:border-gray-700 hover:border-emerald-300 dark:hover:border-emerald-600 hover:shadow-md transition-all flex flex-col justify-between"
-                  >
-                    <div>
-                      <div className="flex items-center justify-between gap-2 mb-2">
-                        <span
-                          className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full border capitalize ${getBadgeStyle(b.itemType)}`}
-                        >
-                          {getIcon(b.itemType)}
-                          <span>
-                            {b.itemType === "study-material"
-                              ? "Study"
-                              : b.itemType}
-                          </span>
-                        </span>
-
-                        <div className="flex items-center gap-1">
-                          <span className="text-[10px] text-gray-400">
-                            {getTimeAgo(b.createdAt)}
-                          </span>
-                          <button
-                            onClick={() => removeBookmark(b._id || b.id)}
-                            className="p-1 text-gray-400 hover:text-rose-600 rounded"
-                            title="Remove"
-                            aria-label="Remove bookmark"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-
-                      <h3 className="text-xs sm:text-sm font-bold text-gray-900 dark:text-gray-100 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors line-clamp-2">
-                        <MathRenderer
-                          text={formatQuestionSnippet(
-                            extractText(b.title) || `Saved ${b.itemType}`,
-                          )}
-                        />
-                      </h3>
-                    </div>
-
-                    <div className="mt-3 pt-2.5 border-t border-gray-100 dark:border-gray-700 flex items-center justify-between">
-                      <span className="text-[10px] text-gray-500 bg-gray-100 dark:bg-gray-700 px-2 py-0.5 rounded">
-                        {b.item?.subject || b.item?.category || "General"}
-                      </span>
-                      <Link
-                        to={getLink(b)}
-                        className="inline-flex items-center gap-1 text-xs font-bold text-emerald-600 dark:text-emerald-400 hover:underline"
-                      >
-                        <span>Open Resource</span>
-                        <ChevronRight className="w-3 h-3" />
-                      </Link>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Both tabs share the mixed, owner-scoped bookmark pagination. */}
-        {user &&
-          activeTab !== "reported" &&
-          !loading &&
-          (hasMore || windowStart > 1) && (
-            <div className="text-center space-y-2 pt-2">
-              <p
-                className="text-xs text-gray-500 dark:text-gray-400"
-                aria-live="polite"
-              >
-                Showing saved items {(windowStart - 1) * PAGE_SIZE + 1}–
-                {(windowStart - 1) * PAGE_SIZE + bookmarks.length}
-                {validTotal(totalCount) ? ` of ${totalCount}` : ""}. Search and
-                filters apply to these loaded items.
-              </p>
-              <div className="flex justify-center gap-2 flex-wrap">
-                {windowStart > 1 && (
-                  <button
-                    type="button"
-                    disabled={loadingMore}
-                    onClick={goToPreviousWindow}
-                    className="px-4 py-2 text-xs font-bold text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800 rounded-lg disabled:opacity-50"
-                  >
-                    Previous Saved Items
-                  </button>
-                )}
-                {hasMore && (
-                  <button
-                    type="button"
-                    disabled={loadingMore}
-                    onClick={loadMore}
-                    className="px-4 py-2 text-xs font-bold text-indigo-600 dark:text-indigo-400 bg-white dark:bg-gray-800 border border-indigo-200 dark:border-indigo-800 rounded-lg hover:bg-indigo-50 dark:hover:bg-indigo-900/30 transition-colors disabled:opacity-50"
-                  >
-                    {loadingMore
-                      ? "Loading…"
-                      : atWindowLimit
-                        ? "Load Older Saved Items"
-                        : activeTab === "questions"
-                          ? "Load More Questions"
-                          : "Load More Resources"}
-                  </button>
-                )}
-              </div>
-            </div>
           )}
-
-        {/* TAB 3: MY REPORTED QUESTIONS & DISPUTE TRACKER */}
-        {activeTab === "reported" && (
-          <div className="space-y-4">
-            {/* Info Banner */}
-            <div className="p-3.5 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 rounded-xl flex items-center justify-between gap-2 text-xs text-amber-800 dark:text-amber-300">
-              <div className="flex items-center gap-2">
-                <Flag className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                <span>
-                  Track status and resolution feedback for questions you
-                  reported.
-                </span>
-              </div>
-              <span className="px-2 py-0.5 bg-amber-100 dark:bg-amber-900/60 rounded font-bold text-[10px]">
-                {myReports.length} Reports
-              </span>
-            </div>
-
-            {/* Reports List */}
-            {reportsLoading ? (
-              <div className="space-y-3">
-                {[1, 2].map((i) => (
-                  <div
-                    key={i}
-                    className="bg-white dark:bg-gray-800 p-4 rounded-xl border animate-pulse h-28"
+          <div className="min-w-0 flex-1">
+            <h1 className="text-xl sm:text-2xl font-bold text-gray-900 dark:text-white">
+              {selectedSubject?.label ||
+                activeCategory?.label ||
+                "My Saved Items"}
+            </h1>
+            <p className="text-xs sm:text-sm text-gray-500 dark:text-gray-400 mt-0.5">
+              {selectedSubject
+                ? "Saved questions"
+                : view === "all"
+                  ? "Revisit everything you've saved."
+                  : "Review your saved content."}
+            </p>
+          </div>
+          {validTotal(facets?.totalSaved) && view === "all" && (
+            <span className="text-xs font-semibold text-indigo-700 dark:text-indigo-300 shrink-0">
+              {facets.totalSaved} saved
+            </span>
+          )}
+        </div>
+      </div>
+      <div className="max-w-5xl mx-auto px-3 sm:px-4 py-4 space-y-4">
+        {!signedIn ? (
+          <section className={`${card} p-6 text-center`}>
+            <Bookmark className="w-9 h-9 mx-auto text-gray-400 mb-3" />
+            <h2 className="font-bold text-gray-900 dark:text-white">
+              Sign in to access saved items
+            </h2>
+            <Link
+              to="/login"
+              className="inline-block mt-4 bg-indigo-600 text-white px-4 py-2 rounded-lg text-sm font-bold"
+            >
+              Sign In
+            </Link>
+          </section>
+        ) : (
+          <>
+            {view !== "reported" && (
+              <>
+                <div className="relative">
+                  <Search
+                    className="absolute top-1/2 -translate-y-1/2 left-3.5 w-5 h-5 text-slate-400"
+                    aria-hidden="true"
                   />
-                ))}
-              </div>
-            ) : myReports.length === 0 ? (
-              <div className="text-center py-8 bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 p-6">
-                <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto mb-2 opacity-90" />
-                <h3 className="text-base font-bold text-gray-800 dark:text-gray-200 mb-1">
-                  No Reported Questions
-                </h3>
-                <p className="text-xs text-gray-500 dark:text-gray-400 max-w-sm mx-auto">
-                  You have not flagged or reported any question issues yet.
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-4">
-                {myReports.map((report) => {
-                  const isResolved = report.status === "resolved";
-                  const isDismissed = report.status === "dismissed";
-
-                  return (
-                    <div
-                      key={report.id}
-                      className="bg-white dark:bg-gray-800 p-4 sm:p-5 rounded-2xl border border-gray-200/80 dark:border-gray-700 shadow-xs space-y-3"
-                    >
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <span
-                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold ${
-                            isResolved
-                              ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800"
-                              : isDismissed
-                                ? "bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-300"
-                                : "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 dark:border-amber-800"
-                          }`}
+                  <input
+                    aria-label="Search saved items"
+                    type="search"
+                    value={search}
+                    maxLength={200}
+                    onChange={(e) =>
+                      setFields(
+                        { q: e.target.value, question: "" },
+                        { replace: true },
+                      )
+                    }
+                    placeholder={
+                      view === "question"
+                        ? "Search saved questions..."
+                        : "Search anything in saved items"
+                    }
+                    className={`w-full min-h-11 rounded-full pl-11 pr-4 bg-white dark:bg-gray-800 border border-slate-200 dark:border-gray-700 text-sm dark:text-white ${focus}`}
+                  />
+                </div>
+                {view === "all" && (
+                  <nav
+                    aria-label="Saved item categories"
+                    className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5"
+                  >
+                    {categories.map(({ id, label, unit, icon: Icon, tint }) => {
+                      const count = countFor(id);
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => selectView(id)}
+                          className={`${card} ${focus} flex items-center text-left gap-2.5 p-3 sm:p-4 min-h-[78px] hover:border-indigo-400 transition-colors`}
                         >
-                          {isResolved
-                            ? "✓ Resolution Pushed Live"
-                            : isDismissed
-                              ? "Closed / Clarified"
-                              : "⏳ Under Expert Review"}
-                        </span>
-                        <span className="text-[10px] text-gray-400 font-medium">
-                          Reported on{" "}
-                          {new Date(report.createdAt).toLocaleDateString()}
-                        </span>
-                      </div>
-
-                      <div className="text-xs font-semibold text-gray-900 dark:text-gray-100 leading-relaxed bg-gray-50 dark:bg-gray-950/60 p-3 rounded-xl border border-gray-100 dark:border-gray-800">
-                        <MathRenderer
-                          text={formatQuestionSnippet(
-                            report.questionText ||
-                              `Question ID: ${report.questionId}`,
-                          )}
-                        />
-                      </div>
-
-                      {/* 4-Stage Stepper */}
-                      <div className="py-1">
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-center">
-                          <div className="space-y-1">
-                            <div className="w-5 h-5 mx-auto rounded-full bg-emerald-600 text-white font-bold text-[10px] flex items-center justify-center">
-                              ✓
-                            </div>
-                            <span className="text-[10px] font-bold text-gray-700 dark:text-gray-300 block">
-                              Submitted
-                            </span>
-                          </div>
-                          <div className="space-y-1">
-                            <div
-                              className={`w-5 h-5 mx-auto rounded-full font-bold text-[10px] flex items-center justify-center ${
-                                isResolved || isDismissed
-                                  ? "bg-emerald-600 text-white"
-                                  : "bg-amber-500 text-white animate-pulse"
-                              }`}
-                            >
-                              {isResolved || isDismissed ? "✓" : "2"}
-                            </div>
-                            <span className="text-[10px] font-bold text-gray-700 dark:text-gray-300 block">
-                              QA Audit
-                            </span>
-                          </div>
-                          <div className="space-y-1">
-                            <div
-                              className={`w-5 h-5 mx-auto rounded-full font-bold text-[10px] flex items-center justify-center ${
-                                isResolved
-                                  ? "bg-emerald-600 text-white"
-                                  : isDismissed
-                                    ? "bg-gray-500 text-white"
-                                    : "bg-gray-200 dark:bg-gray-700 text-gray-400"
-                              }`}
-                            >
-                              {isResolved || isDismissed ? "✓" : "3"}
-                            </div>
-                            <span className="text-[10px] font-bold text-gray-700 dark:text-gray-300 block">
-                              Decision
-                            </span>
-                          </div>
-                          <div className="space-y-1">
-                            <div
-                              className={`w-5 h-5 mx-auto rounded-full font-bold text-[10px] flex items-center justify-center ${
-                                isResolved
-                                  ? "bg-emerald-600 text-white"
-                                  : "bg-gray-200 dark:bg-gray-700 text-gray-400"
-                              }`}
-                            >
-                              {isResolved ? "✓" : "4"}
-                            </div>
-                            <span className="text-[10px] font-bold text-gray-700 dark:text-gray-300 block">
-                              Live DB
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center justify-between text-[11px] bg-gray-50 dark:bg-gray-700/40 px-3 py-2 rounded-lg border border-gray-100 dark:border-gray-700 text-gray-600 dark:text-gray-300">
-                        <div>
-                          <span className="font-semibold text-gray-500">
-                            Report Reason:
-                          </span>{" "}
-                          <span className="text-rose-600 dark:text-rose-400 font-bold">
-                            {report.reason}
+                          <span className={`rounded-xl shrink-0 p-2 ${tint}`}>
+                            <Icon className="w-5 h-5" aria-hidden="true" />
                           </span>
-                        </div>
-                        <span className="text-gray-400 font-mono text-[10px]">
-                          ID: {report.questionId}
-                        </span>
+                          <span className="min-w-0">
+                            <span className="block text-sm font-semibold leading-tight text-gray-900 dark:text-white break-words">
+                              {label}
+                            </span>
+                            <span className="block text-xs text-gray-500 dark:text-gray-400 mt-1">
+                              {validTotal(count)
+                                ? `${count} ${count === 1 ? unit.slice(0, -1) : unit}`
+                                : id === "reported"
+                                  ? "Track reports"
+                                  : loading
+                                    ? "Loading…"
+                                    : "Browse items"}
+                            </span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </nav>
+                )}
+                {view === "question" && (
+                  <>
+                    <section
+                      aria-label="Saved questions by subject"
+                      className="space-y-3"
+                    >
+                      {subject && (
+                        <button
+                          type="button"
+                          className={`text-sm text-indigo-600 dark:text-indigo-300 font-semibold flex gap-1.5 items-center ${focus}`}
+                          onClick={() =>
+                            setFields({ subject: "", question: "" })
+                          }
+                        >
+                          <ArrowLeft className="w-4 h-4" /> All subjects
+                        </button>
+                      )}
+                      {!subject && subjects.length > 0 && (
+                        <>
+                          <h2 className="font-semibold text-sm text-gray-700 dark:text-gray-200">
+                            Browse by subject
+                          </h2>
+                          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+                            {(expanded ? subjects : subjects.slice(0, 6)).map(
+                              (entry) => (
+                                <button
+                                  key={entry.id}
+                                  type="button"
+                                  onClick={() =>
+                                    setFields({
+                                      subject: entry.id,
+                                      question: "",
+                                    })
+                                  }
+                                  className={`${card} ${focus} text-left p-3.5 min-h-[80px] hover:border-indigo-400`}
+                                >
+                                  <span className="text-sm sm:text-base font-semibold text-gray-900 dark:text-white break-words">
+                                    {entry.label}
+                                  </span>
+                                  <span className="block mt-1 text-xs text-gray-500 dark:text-gray-400">
+                                    {entry.count}{" "}
+                                    {entry.count === 1
+                                      ? "Question"
+                                      : "Questions"}
+                                  </span>
+                                </button>
+                              ),
+                            )}
+                          </div>
+                          {subjects.length > 6 && (
+                            <button
+                              type="button"
+                              aria-expanded={expanded}
+                              onClick={() => setExpanded(!expanded)}
+                              className={`flex mx-auto items-center gap-1.5 text-indigo-600 dark:text-indigo-300 text-sm font-semibold p-2 ${focus}`}
+                            >
+                              {expanded ? (
+                                <>
+                                  Collapse <ChevronUp className="w-4 h-4" />
+                                </>
+                              ) : (
+                                <>
+                                  View all subjects{" "}
+                                  <ChevronDown className="w-4 h-4" />
+                                </>
+                              )}
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </section>
+                    <div className="flex items-center flex-wrap gap-2">
+                      <select
+                        aria-label="Difficulty"
+                        value={difficulty}
+                        onChange={(e) =>
+                          setFields({
+                            difficulty: e.target.value,
+                            question: "",
+                          })
+                        }
+                        className={`${card} px-2.5 py-2 text-xs font-medium dark:text-white ${focus}`}
+                      >
+                        <option value="">All difficulties</option>
+                        <option value="easy">Easy</option>
+                        <option value="medium">Medium</option>
+                        <option value="hard">Hard</option>
+                      </select>
+                      <button
+                        aria-pressed={notesOnly}
+                        onClick={() =>
+                          setFields({
+                            notes: notesOnly ? "" : "1",
+                            question: "",
+                          })
+                        }
+                        className={`flex items-center gap-1 px-3 py-2 rounded-lg text-xs font-medium border ${notesOnly ? "bg-indigo-600 text-white border-indigo-600" : "bg-white dark:bg-gray-800 border-slate-200 dark:border-gray-700 dark:text-white"} ${focus}`}
+                      >
+                        <Edit3 className="w-3.5 h-3.5" /> Notes
+                      </button>
+                      <div className="flex gap-1 ml-auto">
+                        {[
+                          ["list", List, "Compact List Rows"],
+                          ["grid", Grid, "Card Grid"],
+                        ].map(([mode, Icon, label]) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            aria-label={label}
+                            aria-pressed={layout === mode}
+                            onClick={() => setLayout(mode)}
+                            className={`p-2 rounded-lg ${layout === mode ? "bg-indigo-600 text-white" : "bg-white dark:bg-gray-800 text-gray-500"} ${focus}`}
+                          >
+                            <Icon className="w-4 h-4" />
+                          </button>
+                        ))}
                       </div>
+                      {countFor("question") > 0 && (
+                        <Link
+                          to="/practice?mode=bookmark"
+                          className={`flex items-center justify-center gap-2 w-full sm:w-auto px-3 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold ${focus}`}
+                        >
+                          <Play className="w-4 h-4" /> Practice Saved Questions
+                        </Link>
+                      )}
                     </div>
-                  );
-                })}
+                  </>
+                )}
+              </>
+            )}
+            {pageError && (
+              <div
+                role="alert"
+                className="flex justify-between items-center gap-2 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 rounded-xl p-3 text-sm text-rose-800 dark:text-rose-200"
+              >
+                <span>{pageError}</span>
+                <button
+                  type="button"
+                  className="font-bold underline"
+                  onClick={() =>
+                    view === "reported"
+                      ? fetchReports(reportRequest.current?.signal)
+                      : refresh()
+                  }
+                >
+                  Retry
+                </button>
               </div>
             )}
-          </div>
+            {view === "reported" ? (
+              <>
+                <div
+                  className={`${card} p-3.5 text-sm text-gray-600 dark:text-gray-300 flex items-center gap-2`}
+                >
+                  <Flag className="w-4 h-4 text-indigo-600" /> Track status and
+                  resolution feedback for questions you reported.
+                </div>
+                {reportsLoading ? (
+                  <LoadingList />
+                ) : !reportError && reports.length === 0 ? (
+                  <section className={`${card} p-8 text-center`}>
+                    <CheckCircle2 className="w-10 h-10 mx-auto mb-3 text-emerald-500" />
+                    <h2 className="font-bold dark:text-white">
+                      No Reported Questions
+                    </h2>
+                  </section>
+                ) : (
+                  <div className="space-y-3">
+                    {reports.map((report) => (
+                      <article
+                        key={report.id}
+                        className={`${card} p-4 space-y-2`}
+                      >
+                        <div className="flex justify-between gap-2 text-xs text-gray-500 dark:text-gray-400">
+                          <span className="font-bold text-indigo-600 dark:text-indigo-300">
+                            {report.status === "resolved"
+                              ? "Resolved"
+                              : report.status === "dismissed"
+                                ? "Closed / clarified"
+                                : "Under review"}
+                          </span>
+                          <span>{dateLabel(report.createdAt)}</span>
+                        </div>
+                        <MathRenderer
+                          text={
+                            report.questionText ||
+                            `Question ID: ${report.questionId}`
+                          }
+                        />
+                        <p className="text-xs text-gray-500 dark:text-gray-400">
+                          Reported reason: {report.reason}
+                        </p>
+                      </article>
+                    ))}
+                  </div>
+                )}
+                {reportsMore && !reportsLoading && !reportError && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      fetchReports(
+                        reportRequest.current?.signal,
+                        reportsPage + 1,
+                      )
+                    }
+                    className={`${card} px-4 py-2 block mx-auto text-xs font-bold text-indigo-600 dark:text-indigo-300 ${focus}`}
+                  >
+                    Load More Reports
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                <section aria-label="Saved items list" className="space-y-2.5">
+                  <div className="border-l-4 border-indigo-500 pl-2.5 flex justify-between items-center gap-2">
+                    <h2 className="font-semibold text-base text-gray-900 dark:text-white">
+                      {search
+                        ? "Search results"
+                        : view === "all" || (view === "question" && !subject)
+                          ? "Recently Saved"
+                          : "Saved items"}
+                    </h2>
+                    {validTotal(total) && !catalogLoading && (
+                      <span className="text-xs text-gray-500 dark:text-gray-400">
+                        {total} {total === 1 ? "item" : "items"}
+                      </span>
+                    )}
+                  </div>
+                  {catalogLoading || settledSearch !== search ? (
+                    <LoadingList />
+                  ) : !error && rows.length === 0 ? (
+                    <section className={`${card} text-center p-8`}>
+                      <Bookmark className="w-10 h-10 mx-auto text-gray-400 mb-2" />
+                      <h3 className="font-semibold text-gray-900 dark:text-white">
+                        {search || subject || difficulty || notesOnly
+                          ? "No matching saved items"
+                          : view === "question"
+                            ? "No Saved Questions Yet"
+                            : "No saved items yet"}
+                      </h3>
+                      <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                        {search || subject || difficulty || notesOnly
+                          ? "Try a different search or clear your filters."
+                          : "Save questions or study resources to review them here."}
+                      </p>
+                    </section>
+                  ) : (
+                    !error && (
+                      <div
+                        className={
+                          layout === "grid" && view === "question"
+                            ? "grid grid-cols-1 sm:grid-cols-2 gap-2.5"
+                            : "space-y-2.5"
+                        }
+                      >
+                        {rows.map((row, index) => (
+                          <SavedRow
+                            key={bookmarkId(row)}
+                            bookmark={row}
+                            index={index}
+                            onOpen={() => openDetail(bookmarkId(row))}
+                            onRemove={() => remove(row._id ?? row.id)}
+                            removing={removing.includes(bookmarkId(row))}
+                          />
+                        ))}
+                      </div>
+                    )
+                  )}
+                </section>
+                {!catalogLoading &&
+                  settledSearch === search &&
+                  !error &&
+                  (hasMore || windowStart > 1) && (
+                    <div className="text-center pt-2 space-y-2">
+                      <p
+                        aria-live="polite"
+                        className="text-xs text-gray-500 dark:text-gray-400"
+                      >
+                        Showing saved items {(windowStart - 1) * PAGE_SIZE + 1}–
+                        {(windowStart - 1) * PAGE_SIZE + rows.length}
+                        {validTotal(total) ? ` of ${total}` : ""}.
+                      </p>
+                      <div className="flex justify-center flex-wrap gap-2">
+                        {windowStart > 1 && (
+                          <button
+                            type="button"
+                            disabled={loadingMore}
+                            onClick={() =>
+                              loadPage(
+                                Math.max(1, windowStart - PAGES_PER_WINDOW),
+                                true,
+                              )
+                            }
+                            className={`${card} px-4 py-2 text-xs font-bold text-indigo-600 dark:text-indigo-300 disabled:opacity-50 ${focus}`}
+                          >
+                            Previous Saved Items
+                          </button>
+                        )}
+                        {hasMore && (
+                          <button
+                            type="button"
+                            disabled={loadingMore}
+                            onClick={() => loadPage(page + 1, atWindowLimit)}
+                            className={`${card} px-4 py-2 text-xs font-bold text-indigo-600 dark:text-indigo-300 disabled:opacity-50 ${focus}`}
+                          >
+                            {loadingMore
+                              ? "Loading…"
+                              : atWindowLimit
+                                ? "Load Older Saved Items"
+                                : view === "question"
+                                  ? "Load More Questions"
+                                  : view === "other"
+                                    ? "Load More Resources"
+                                    : "Load More Saved Items"}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+              </>
+            )}
+            {detailId && !activeDetail && !catalogLoading && (
+              <div
+                className={`${card} p-4 flex items-center justify-between gap-3`}
+                role="status"
+              >
+                <span className="text-sm dark:text-gray-200">
+                  {detailLoading
+                    ? "Opening saved question…"
+                    : detailError || "Opening saved question…"}
+                </span>
+                <button
+                  type="button"
+                  onClick={closeDetail}
+                  className="text-indigo-600 dark:text-indigo-300 text-sm font-bold"
+                >
+                  Close
+                </button>
+              </div>
+            )}
+          </>
         )}
       </div>
-
-      {/* ACTIVE MODAL POPUP FOR SELECTED QUESTION */}
-      {activeModalIndex !== null && filteredQuestions[activeModalIndex] && (
+      {activeDetail && signedIn && (
         <QuestionDetailModal
-          bookmark={filteredQuestions[activeModalIndex]}
-          currentIndex={activeModalIndex}
-          totalCount={filteredQuestions.length}
-          onClose={() => setActiveModalIndex(null)}
-          onNext={() => {
-            if (activeModalIndex < filteredQuestions.length - 1) {
-              setActiveModalIndex((prev) => prev + 1);
-            }
-          }}
-          onPrev={() => {
-            if (activeModalIndex > 0) {
-              setActiveModalIndex((prev) => prev - 1);
-            }
-          }}
-          hasNext={activeModalIndex < filteredQuestions.length - 1}
-          hasPrev={activeModalIndex > 0}
-          onUpdateNote={handleUpdateNote}
-          onRemove={removeBookmark}
+          bookmark={activeDetail}
+          currentIndex={Math.max(0, activeIndex)}
+          totalCount={activeIndex >= 0 ? questionRows.length : 0}
+          onClose={closeDetail}
+          onPrev={() =>
+            openDetail(bookmarkId(questionRows[activeIndex - 1]), true)
+          }
+          onNext={() =>
+            openDetail(bookmarkId(questionRows[activeIndex + 1]), true)
+          }
+          hasPrev={activeIndex > 0}
+          hasNext={activeIndex >= 0 && activeIndex < questionRows.length - 1}
+          onUpdateNote={updateNote}
+          onRemove={remove}
         />
       )}
+    </main>
+  );
+}
+
+function LoadingList() {
+  return (
+    <div role="status" aria-label="Loading saved items" className="space-y-2">
+      {[1, 2, 3].map((i) => (
+        <div key={i} className={`${card} h-20 animate-pulse`} />
+      ))}
     </div>
+  );
+}
+
+function SavedRow({ bookmark, index, onOpen, onRemove, removing }) {
+  const question = bookmark.itemType === "question";
+  const category =
+    categories.find((c) => c.id === bookmark.itemType) ||
+    categories.find((c) => c.id === "other");
+  const Icon = category.icon;
+  const topic = textValue(bookmark.item?.topic || bookmark.item?.chapter);
+  const title = question ? questionTitle(bookmark) : resourceTitle(bookmark);
+  const href = question ? null : resourceLink(bookmark);
+  const rowBody = (
+    <>
+      <span className={`p-2 rounded-lg shrink-0 ${category.tint}`}>
+        <Icon className="w-5 h-5" aria-hidden="true" />
+      </span>
+      <div className="min-w-0 flex-1 text-left">
+        <div className="text-sm sm:text-base font-medium leading-snug text-gray-900 dark:text-gray-100 line-clamp-3 break-words">
+          <MathRenderer text={title} />
+        </div>
+        <div className="mt-1 text-xs text-gray-500 dark:text-gray-400 truncate">
+          {question
+            ? [subjectLabel(bookmark), topic].filter(Boolean).join(" · ")
+            : category.label}
+          {bookmark.createdAt && ` · ${dateLabel(bookmark.createdAt)}`}
+        </div>
+        {bookmark.notes && (
+          <span className="inline-flex gap-1 items-center mt-1 text-[10px] text-amber-700 dark:text-amber-300">
+            <Edit3 className="w-3 h-3" /> Note
+          </span>
+        )}
+        {!question && !href && (
+          <p className="text-xs text-amber-700 dark:text-amber-300 mt-1">
+            Resource unavailable
+          </p>
+        )}
+      </div>
+    </>
+  );
+  const bodyClass = `min-w-0 flex-1 flex items-start gap-3 p-3.5 rounded-xl ${focus}`;
+  return (
+    <article
+      className={`${card} flex items-start hover:border-indigo-300 transition-colors`}
+    >
+      {question ? (
+        <button
+          type="button"
+          aria-label={`Open question #${index + 1}`}
+          onClick={onOpen}
+          className={bodyClass}
+        >
+          {rowBody}
+        </button>
+      ) : href ? (
+        <Link to={href} className={bodyClass}>
+          {rowBody}
+          <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 mt-2" />
+        </Link>
+      ) : (
+        <div className={bodyClass}>{rowBody}</div>
+      )}
+      <button
+        type="button"
+        onClick={onRemove}
+        disabled={removing}
+        aria-label="Remove bookmark"
+        title="Remove saved item"
+        className={`m-1.5 p-2.5 rounded-lg text-gray-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 disabled:opacity-50 ${focus}`}
+      >
+        <Trash2 className="w-4 h-4" />
+      </button>
+    </article>
   );
 }

@@ -170,6 +170,13 @@ export default function PracticeLab() {
   const navigate = useNavigate();
   const similarRequest = parseSimilarPractice(searchParams);
   const similarKey = similarRequest ? searchParams.toString() : null;
+  const modes = searchParams.getAll("mode");
+  const savedPracticeKey =
+    modes.length === 1 && ["bookmark", "bookmarks"].includes(modes[0])
+      ? location.key
+      : null;
+  const [savedPracticeRetry, setSavedPracticeRetry] = useState(0);
+  const [savedPracticeFailure, setSavedPracticeFailure] = useState(null);
   const [similarRetry, setSimilarRetry] = useState(0);
   const [similarFailure, setSimilarFailure] = useState(null);
   const similarLaunchRef = useRef(null);
@@ -209,6 +216,7 @@ export default function PracticeLab() {
   };
   // Prevents duplicate sessions
   const deepLinkLaunchedRef = useRef(false);
+  const bookmarkLaunchRef = useRef(null);
 
   // Exam Selection State
   const [selectedExam, setSelectedExam] = useState(() => {
@@ -224,7 +232,7 @@ export default function PracticeLab() {
   // Dynamic root categories for target exams with EXAM_OPTIONS as baseline
   const { data: rootCategories } = useQuery({
     queryKey: ["test-categories-roots"],
-    enabled: !similarRequest,
+    enabled: !similarRequest && savedPracticeKey == null,
     queryFn: async () => {
       const res = await apiClient.get("/api/test-categories/roots");
       return res.data?.data || res.data || [];
@@ -247,7 +255,7 @@ export default function PracticeLab() {
   // Authoritative curriculum tree from database
   const { data: treeData } = useQuery({
     queryKey: ["practice-tree"],
-    enabled: !similarRequest,
+    enabled: !similarRequest && savedPracticeKey == null,
     queryFn: practiceAPI.getTree,
     staleTime: 5 * 60 * 1000,
   });
@@ -256,7 +264,7 @@ export default function PracticeLab() {
   // tree or partial backend response). Merged into dbSubjects below.
   const { data: subjectsFallback } = useQuery({
     queryKey: ["practice-subjects"],
-    enabled: !similarRequest,
+    enabled: !similarRequest && savedPracticeKey == null,
     queryFn: practiceAPI.getSubjects,
     staleTime: 5 * 60 * 1000,
     retry: 1,
@@ -555,9 +563,49 @@ export default function PracticeLab() {
     };
   }, [similarKey, similarRetry, location.key]);
 
+  // Explicit Saved Questions entry. Share the pending POST across StrictMode
+  // replay, and replace the link only after an active session is returned.
+  // Clearing URL parameters before completion could overwrite the session URL.
+  useEffect(() => {
+    if (savedPracticeKey == null) return;
+    let active = true;
+    const key = JSON.stringify([savedPracticeKey, savedPracticeRetry]);
+    if (bookmarkLaunchRef.current?.key !== key) {
+      bookmarkLaunchRef.current = {
+        key,
+        promise: practiceAPI.startSession({
+          mode: "bookmark",
+          targetCount: 25,
+          difficulty: "mixed",
+        }),
+      };
+    }
+    bookmarkLaunchRef.current.promise
+      .then((session) => {
+        if (!active) return;
+        setSessionReturnScreen("dashboard");
+        try {
+          sessionStorage.setItem("practice_session_return", "dashboard");
+        } catch {}
+        setActiveSession(session);
+        navigateScreen("session", { replace: true });
+      })
+      .catch((err) => {
+        if (!active) return;
+        setSavedPracticeFailure({
+          key,
+          message:
+            getErrorMessage(err) || "Failed to start saved-question practice",
+        });
+      });
+    return () => {
+      active = false;
+    };
+  }, [savedPracticeKey, savedPracticeRetry]);
+
   // Handle URL query parameters (e.g. ?mode=mistakes&testId=123 or ?mode=subject&subjectId=...&chapterId=...)
   useEffect(() => {
-    if (parseSimilarPractice(searchParams)) return;
+    if (parseSimilarPractice(searchParams) || savedPracticeKey != null) return;
     const modeParam = searchParams.get("mode");
     const testIdParam = searchParams.get("testId");
     const subjectIdParam = searchParams.get("subjectId");
@@ -678,6 +726,45 @@ export default function PracticeLab() {
           className="mt-4 text-indigo-600 font-bold"
         >
           Back to Practice Lab
+        </button>
+      </section>
+    );
+  }
+
+  // Do not mount the ordinary dashboard and its session launch controls until
+  // this explicit session request finishes. A competing POST would deactivate
+  // the first session on the server.
+  if (savedPracticeKey != null) {
+    const key = JSON.stringify([savedPracticeKey, savedPracticeRetry]);
+    const message =
+      savedPracticeFailure?.key === key ? savedPracticeFailure.message : null;
+    return (
+      <section className="min-h-[50vh] flex flex-col items-center justify-center p-6 text-center">
+        <h1 className="text-xl font-bold mb-3">Practice Saved Questions</h1>
+        {message ? (
+          <>
+            <p role="alert" className="text-slate-600 dark:text-slate-300 mb-4">
+              {message}
+            </p>
+            <button
+              type="button"
+              onClick={() => setSavedPracticeRetry((n) => n + 1)}
+              className="px-4 py-2 font-bold bg-indigo-600 text-white rounded-lg mb-3"
+            >
+              Retry
+            </button>
+          </>
+        ) : (
+          <p role="status" aria-live="polite">
+            Preparing your saved questions…
+          </p>
+        )}
+        <button
+          type="button"
+          onClick={() => navigate("/bookmarks?view=question", { replace: true })}
+          className="mt-4 text-indigo-600 font-bold"
+        >
+          Back to Saved Questions
         </button>
       </section>
     );

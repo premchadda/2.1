@@ -340,7 +340,7 @@ describe("learner modal entry points", () => {
       within(dialog).getByText(/question details or solution are unavailable/i),
     ).toBeInTheDocument();
     expect(
-      within(dialog).getByRole("button", { name: "Show Sol" }),
+      within(dialog).getByRole("button", { name: "View Solution" }),
     ).toBeDisabled();
     expect(bookmarksAPI.getAll).not.toHaveBeenCalled();
     expect(
@@ -349,6 +349,87 @@ describe("learner modal entry points", () => {
     assertEscape(dialog, opener);
   });
 
+  it("requires a choice in saved-question reattempt mode and can review an ungraded explanation", async () => {
+    openHarness(
+      (open, close) =>
+        open && (
+          <QuestionDetailModal
+            bookmark={{
+              id: 31,
+              item: {
+                questionText: "Reattempt fixture",
+                options: ["First option", "Second option"],
+                explanation: "Fixture explanation",
+              },
+            }}
+            currentIndex={0}
+            totalCount={1}
+            onClose={close}
+          />
+        ),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "Question details",
+    });
+    const solution = within(dialog).getByRole("button", {
+      name: "View Solution",
+    });
+    expect(solution).toBeDisabled();
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: /first option/i }),
+    );
+    expect(solution).toBeEnabled();
+    expect(
+      within(dialog).queryByText("Fixture explanation"),
+    ).not.toBeInTheDocument();
+    fireEvent.click(solution);
+    expect(within(dialog).getByText("Fixture explanation")).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/not a scored attempt/i),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      within(dialog).getByRole("switch", { name: "Reattempt mode" }),
+    );
+    expect(
+      within(dialog).getByRole("button", { name: "View Solution" }),
+    ).toBeEnabled();
+  });
+
+  it("does not reveal a locked solution even when changing reattempt mode", async () => {
+    openHarness(
+      (open, close) =>
+        open && (
+          <QuestionDetailModal
+            bookmark={{
+              id: 32,
+              item: {
+                questionText: "Locked fixture",
+                options: ["Option one", "Option two"],
+                correctAnswer: 0,
+                explanation: "Do not expose",
+                isSolutionLocked: true,
+              },
+            }}
+            currentIndex={0}
+            totalCount={1}
+            onClose={close}
+          />
+        ),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "Question details",
+    });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: /option one/i }),
+    );
+    fireEvent.click(
+      within(dialog).getByRole("switch", { name: "Reattempt mode" }),
+    );
+    expect(
+      within(dialog).getByRole("button", { name: "View Solution" }),
+    ).toBeDisabled();
+    expect(within(dialog).queryByText("Do not expose")).not.toBeInTheDocument();
+  });
   it("opens and dismisses the real exams category dialog (ID 14)", async () => {
     render(providers(<Exams />, "/exams"));
     const opener = (
