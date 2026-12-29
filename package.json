@@ -68,7 +68,7 @@
     "compression": "1.8.2",
     "multer": "2.5.0",
     "morgan": "1.12.1",
-    "body-parser": "2.3.0",
+    "body-parser": "2.4.0",
     "engine.io": "6.6.13",
     "fast-copy": "4.3.0",
     "source-map-js": "1.2.2",
