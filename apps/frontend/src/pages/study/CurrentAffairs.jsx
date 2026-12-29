@@ -22,6 +22,12 @@ import {
 } from "lucide-react";
 import { api, isCancel } from "../../shared/lib/dataService.js";
 import LazyImage from "../../shared/components/common/LazyImage";
+import MobileCurrentAffairs from "./MobileCurrentAffairs";
+import {
+  localDateKey as getLocalDateKey,
+  parseReaderDate,
+  useMobileReader,
+} from "./currentAffairsReader";
 
 const CA_CATEGORIES = [
   "all",
@@ -54,6 +60,7 @@ const normalizeArticles = (raw) =>
     ...a,
     _id: a.id || a._id,
     content: a.excerpt || a.summary || a.description || a.content || "",
+    readerBody: a.content || a.description || "",
     sourceType: "current-affairs",
   }));
 
@@ -95,13 +102,6 @@ function formatPublishedDate(dateValue) {
     day: "numeric",
     year: "numeric",
   });
-}
-
-function getLocalDateKey(date) {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
 }
 
 function formatLongDate(date) {
@@ -215,8 +215,12 @@ export default function CurrentAffairs({ defaultTab = "current-affairs" }) {
 
   // Current Affairs state
   const [articles, setArticles] = useState([]);
-  const [selectedDate, setSelectedDate] = useState(() => new Date());
+  const isMobile = useMobileReader();
+  const dateParam = searchParams.get("date");
+  const selectedDate = useMemo(() => parseReaderDate(dateParam), [dateParam]);
+  const savedView = searchParams.get("saved") === "1";
   const [caLoading, setCaLoading] = useState(true);
+  const [resolvedDateKey, setResolvedDateKey] = useState(null);
   const [caCategory, setCaCategory] = useState("all");
   const [caError, setCaError] = useState(null);
   const [showingLatest, setShowingLatest] = useState(false);
@@ -243,6 +247,7 @@ export default function CurrentAffairs({ defaultTab = "current-affairs" }) {
     (tabId) => {
       setActiveTab(tabId);
       const next = new URLSearchParams(searchParams);
+      next.delete("saved");
       if (tabId === defaultTab) {
         next.delete("tab");
       } else {
@@ -264,8 +269,8 @@ export default function CurrentAffairs({ defaultTab = "current-affairs" }) {
     const fetchArticles = async () => {
       setCaLoading(true);
       setCaError(null);
+      const dateStr = getLocalDateKey(selectedDate);
       try {
-        const dateStr = getLocalDateKey(selectedDate);
         const response = await api.get(
           `/api/current-affairs?date=${dateStr}&fallback=latest`,
           { signal: controller.signal },
@@ -306,7 +311,10 @@ export default function CurrentAffairs({ defaultTab = "current-affairs" }) {
         setShowingLatest(false);
         setCaError("Failed to load articles");
       } finally {
-        if (!controller.signal.aborted) setCaLoading(false);
+        if (!controller.signal.aborted) {
+          setCaLoading(false);
+          setResolvedDateKey(dateStr);
+        }
       }
     };
 
@@ -367,10 +375,25 @@ export default function CurrentAffairs({ defaultTab = "current-affairs" }) {
     return () => controller.abort();
   }, [needsBlogs, blogCategory, blogRetryCount]);
 
+  const setDate = (date) => {
+    const next = new URLSearchParams(searchParams);
+    const key = getLocalDateKey(date);
+    if (key > getLocalDateKey(new Date())) return;
+    next.set("date", key);
+    setSearchParams(next);
+  };
+
   const changeDate = (days) => {
     const nextDate = new Date(selectedDate);
     nextDate.setDate(nextDate.getDate() + days);
-    setSelectedDate(nextDate);
+    setDate(nextDate);
+  };
+
+  const setSavedView = (show) => {
+    const next = new URLSearchParams(searchParams);
+    if (show) next.set("saved", "1");
+    else next.delete("saved");
+    setSearchParams(next);
   };
 
   const isTodaySelected =
@@ -472,7 +495,7 @@ export default function CurrentAffairs({ defaultTab = "current-affairs" }) {
   const getItemHref = (item) =>
     item.sourceType === "articles"
       ? `/blog/${item._id}`
-      : `/current-affairs/${item.id || item._id}`;
+      : `/current-affairs/${item.id || item._id}?date=${getLocalDateKey(selectedDate)}`;
 
   const pageTitle =
     activeTab === "articles"
@@ -499,6 +522,43 @@ export default function CurrentAffairs({ defaultTab = "current-affairs" }) {
       count: filteredBlogs.length || null,
     },
   ];
+
+  if ((isMobile || savedView) && activeTab === "current-affairs") {
+    return (
+      <>
+        <Helmet>
+          <title>{pageTitle}</title>
+          <meta
+            name="description"
+            content="Daily news briefings and current affairs for competitive exams on Trstprep."
+          />
+        </Helmet>
+        <MobileCurrentAffairs
+          articles={filteredCurrentAffairs}
+          selectedDate={selectedDate}
+          isTodaySelected={isTodaySelected}
+          showingLatest={showingLatest}
+          changeDate={changeDate}
+          goToday={() => setDate(new Date())}
+          loading={
+            caLoading || resolvedDateKey !== getLocalDateKey(selectedDate)
+          }
+          error={caError}
+          retry={handleRetry}
+          savedView={savedView}
+          setSavedView={setSavedView}
+          category={caCategory}
+          categories={CA_CATEGORIES}
+          setCategory={setCaCategory}
+          searchQuery={searchQuery}
+          setSearchQuery={setSearchQuery}
+          handleTabChange={handleTabChange}
+          clearFilters={clearFilters}
+          hasActiveFilters={hasActiveFilters}
+        />
+      </>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950">
@@ -537,16 +597,16 @@ export default function CurrentAffairs({ defaultTab = "current-affairs" }) {
 
             {/* Compact Speed Quiz CTA */}
             <Link
-              to="/quizzes?category=current-affairs"
+              to="/quizzes"
               className="group inline-flex items-center gap-3 px-3.5 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white shadow-sm hover:shadow-md transition-all motion-reduce:transition-none shrink-0 self-start md:self-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-900"
             >
               <div className="w-8 h-8 rounded-lg bg-white/15 flex items-center justify-center shrink-0">
                 <Zap className="w-4 h-4 text-amber-300" aria-hidden="true" />
               </div>
               <div className="leading-tight">
-                <div className="text-xs font-bold">Daily Speed Quiz</div>
+                <div className="text-xs font-bold">Browse Quizzes</div>
                 <div className="text-[11px] text-indigo-100">
-                  10 Qs &middot; Test retention
+                  Test retention
                 </div>
               </div>
               <ChevronRight

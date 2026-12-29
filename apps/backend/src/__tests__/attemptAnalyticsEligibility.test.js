@@ -170,6 +170,10 @@ describe("Daily attempt activity", () => {
       date: "2026-12-12",
       attempts: 52,
       questions: 312,
+      correct: 208,
+      wrong: 104,
+      answeredAttempts: 52,
+      accuracy: 66.7,
       timeSeconds: 4590,
       timedAttempts: 51,
       scoredAttempts: 52,
@@ -219,6 +223,83 @@ describe("Daily attempt activity", () => {
       attempts: 0,
       scorePercent: null,
       timeSeconds: 0,
+    });
+  });
+});
+
+describe("All-time preparation overview", () => {
+  it("aggregates uncapped historical submissions, respects IST shift boundaries and recorded metric coverage", async () => {
+    const { buildAttemptOverview } =
+      await import("../shared/utils/attempt-utils.js");
+    const row = {
+      status: "completed",
+      correct: 1,
+      wrong: 2,
+      score: 12,
+      totalMarks: 20,
+      timeSpent: 5,
+    };
+    const morning = { ...row, submittedAt: "2026-12-11T22:30:00Z" }; // 04:00 IST
+    const rows = Array.from({ length: 1001 }, () => ({ ...morning }));
+    rows.push(
+      { ...row, submittedAt: "2026-12-12T04:30:00Z" }, // 10:00 IST
+      { ...row, submittedAt: "2026-12-12T10:30:00Z" }, // 16:00 IST
+      { ...row, submittedAt: "2026-12-12T16:30:00Z" }, // 22:00 IST
+      { ...row, submittedAt: "2026-12-12T22:29:59Z" }, // 03:59:59 IST
+      { status: "submitted", submittedAt: null, score: null, totalMarks: null },
+      { ...row, status: "revoked", isCompleted: true },
+      { ...row, is_deleted: true },
+      { ...row, status: "in_progress", isCompleted: true },
+    );
+    const result = buildAttemptOverview(rows);
+    expect(result).toMatchObject({
+      totalAttempts: 1006,
+      scoredAttempts: 1005,
+      averageScorePercent: 60,
+      totalTimeSeconds: 5025,
+      timedAttempts: 1005,
+      undatedAttempts: 1,
+      focusBuckets: [
+        { id: "morning", attempts: 1001, accuracy: 33.3 },
+        { id: "afternoon", attempts: 1, accuracy: 33.3 },
+        { id: "evening", attempts: 1, accuracy: 33.3 },
+        { id: "night", attempts: 2, accuracy: 33.3 },
+      ],
+    });
+  });
+
+  it("does not invent time, normalized marks or answer accuracy for unmeasured attempts", async () => {
+    const { buildAttemptOverview, buildDailyAttemptActivity } =
+      await import("../shared/utils/attempt-utils.js");
+    const rows = [
+      {
+        status: "submitted",
+        submittedAt: "2026-12-12T01:00:00Z",
+        score: null,
+        totalMarks: 20,
+        timeSpent: 0,
+      },
+    ];
+    expect(buildAttemptOverview(rows)).toMatchObject({
+      totalAttempts: 1,
+      averageScorePercent: null,
+      totalTimeSeconds: null,
+      scoredAttempts: 0,
+      timedAttempts: 0,
+      focusBuckets: [
+        { id: "morning", attempts: 1, accuracy: null },
+        { attempts: 0 },
+        { attempts: 0 },
+        { attempts: 0 },
+      ],
+    });
+    expect(
+      buildDailyAttemptActivity(rows, new Date("2026-12-12T05:00:00Z")).at(-1),
+    ).toMatchObject({
+      attempts: 1,
+      questions: null,
+      accuracy: null,
+      timeSeconds: null,
     });
   });
 });

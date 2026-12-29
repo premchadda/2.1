@@ -46,8 +46,8 @@ import {
   isPiiEncryptionEnabled,
 } from "../../shared/utils/piiCrypto.js";
 import {
+  buildAttemptOverview,
   buildDailyAttemptActivity,
-  getUserAttempts,
   isCompletedAttempt,
   getAttemptedTestsPayload,
 } from "../../shared/utils/attempt-utils.js";
@@ -1111,9 +1111,20 @@ router.get(
       // Summarize the stored grading once instead of re-evaluating each
       // answer twice against the current question-bank answer key.
       const [attemptsOutcome, gradedOutcome] = await Promise.allSettled([
-        getUserAttempts(req.user.id, dbHelpers, {
-          columns: [...ANALYTICS_ATTEMPT_COLUMNS, "is_deleted"],
-        }),
+        // This is an all-time summary: dbHelpers.find() silently defaults to
+        // 1,000 rows, so it cannot be the source of lifetime totals or daily trends.
+        // Preserve dbHelpers.find()'s default active-only scope for both totals
+        // and subject breakdown. Fetch eligible headers, not answers or content.
+        dbHelpers.pool
+          .query(
+            `SELECT ${ANALYTICS_ATTEMPT_COLUMNS.join(", ")}, is_deleted
+             FROM attempts
+            WHERE user_id = $1 AND is_deleted IS NOT TRUE AND is_active IS TRUE
+              AND (is_completed IS TRUE OR lower(status) IN ('completed', 'submitted'))
+              AND COALESCE(lower(status), '') NOT IN ('abandoned', 'expired', 'revoked', 'in_progress')`,
+            [req.user.id],
+          )
+          .then(({ rows }) => rows.map((row) => dbHelpers.toCamel(row))),
         dbHelpers.pool.query(
           `WITH graded AS (
              SELECT q.subject_id, q.topic_id, lower(q.difficulty::text) AS difficulty,
@@ -1122,7 +1133,7 @@ router.get(
                FROM attempts a
                JOIN attempt_answers answer ON answer.attempt_id = a.id
                JOIN questions q ON q.id = answer.question_id
-              WHERE a.user_id = $1 AND a.is_deleted IS NOT TRUE
+              WHERE a.user_id = $1 AND a.is_deleted IS NOT TRUE AND a.is_active IS TRUE
                 AND (a.is_completed OR lower(a.status) IN ('completed', 'submitted'))
                 AND COALESCE(lower(a.status), '') NOT IN ('abandoned', 'expired', 'revoked', 'in_progress')
                 AND (answer.is_unattempted IS TRUE OR answer.is_correct IS NOT NULL)
@@ -1170,7 +1181,10 @@ router.get(
           !["abandoned", "expired", "revoked", "in_progress"].includes(
             status,
           ) &&
-          isCompletedAttempt(attempt)
+          isCompletedAttempt({
+            ...attempt,
+            isCompleted: attempt.isCompleted ?? attempt.is_completed,
+          })
         );
       });
 
@@ -1253,8 +1267,12 @@ router.get(
           Number(result.totalQuestions ?? result.total_questions) || c + w + s;
         const sc = parseFloat(result.score) || 0;
         const t =
-          Number(result.time_spent ?? result.timeSpent ?? result.timeTaken) ||
-          0;
+          [
+            result.time_spent ?? result.timeSpent,
+            result.total_time_spent ?? result.totalTimeSpent,
+          ]
+            .map(Number)
+            .find((value) => Number.isFinite(value) && value > 0) ?? 0;
 
         totalQuestions += q;
         totalCorrect += c;
@@ -1325,7 +1343,11 @@ router.get(
 
       const analytics = {
         ...(includeDaily
-          ? { dailyActivity: buildDailyAttemptActivity(userAttempts) }
+          ? {
+              dailyActivity: buildDailyAttemptActivity(userAttempts),
+              overview: buildAttemptOverview(userAttempts),
+              subjectDataAvailable: gradedOutcome.status === "fulfilled",
+            }
           : {}),
         totalTests,
         totalQuestions,

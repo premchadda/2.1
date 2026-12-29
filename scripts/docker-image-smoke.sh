@@ -86,7 +86,7 @@ wait_for "$redis" docker exec -e "REDISCLI_AUTH=$redispass" "$redis" redis-cli p
 # Reuse the integrity-checked schema-only bootstrap + actual migration entry
 # scripts, against loopback in this private PG container namespace. The image
 # supplies its own shipped application migration files and pg dependency;
-# only the three versioned CLI wrappers are mounted read-only. No source tree
+# only the versioned CLI wrappers and their shared TLS helper are mounted read-only. No source tree
 # is used in the runtime app/worker containers below.
 docker run --rm --label "$label" --network "container:$db" \
   "${hardening[@]}" \
@@ -95,9 +95,11 @@ docker run --rm --label "$label" --network "container:$db" \
   --mount "type=bind,src=$root/scripts/install-bootstrap-baseline.mjs,dst=/fixture/install-bootstrap-baseline.mjs,readonly" \
   --mount "type=bind,src=$root/scripts/run-migrations.mjs,dst=/fixture/run-migrations.mjs,readonly" \
   --mount "type=bind,src=$root/scripts/disposable-database.mjs,dst=/fixture/disposable-database.mjs,readonly" \
+  --mount "type=bind,src=$root/scripts/lib/pg-ssl.mjs,dst=/fixture/pg-ssl.mjs,readonly" \
   --entrypoint sh "$image" -ec '
-    mkdir -p /tmp/rehearsal/scripts /tmp/rehearsal/apps/backend
-    cp /fixture/*.mjs /tmp/rehearsal/scripts/
+    mkdir -p /tmp/rehearsal/scripts/lib /tmp/rehearsal/apps/backend
+    cp /fixture/install-bootstrap-baseline.mjs /fixture/run-migrations.mjs /fixture/disposable-database.mjs /tmp/rehearsal/scripts/
+    cp /fixture/pg-ssl.mjs /tmp/rehearsal/scripts/lib/
     ln -s /app/src /tmp/rehearsal/apps/backend/src
     ln -s /app/config /tmp/rehearsal/apps/backend/config
     ln -s /app/node_modules /tmp/rehearsal/node_modules

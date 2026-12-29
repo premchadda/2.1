@@ -20,7 +20,7 @@ overrides:
   compression: 1.8.2
   multer: 2.5.0
   morgan: 1.12.1
-  body-parser: 2.3.0
+  body-parser: 2.4.0
   engine.io: 6.6.13
   fast-copy: 4.3.0
   source-map-js: 1.2.2
@@ -272,8 +272,8 @@ importers:
         specifier: ^6.0.0
         version: 6.0.0
       body-parser:
-        specifier: 2.3.0
-        version: 2.3.0(supports-color@8.1.1)
+        specifier: 2.4.0
+        version: 2.4.0(supports-color@8.1.1)
       bullmq:
         specifier: 5.81.3
         version: 5.81.3(patch_hash=3f51467aed287042cb3a94f13c0833fe77518617b085789bafec4066a6703d9f)(supports-color@8.1.1)
@@ -3596,8 +3596,8 @@ packages:
     resolution: {integrity: sha512-Ceh+7ox5qe7LJuLHoY0feh3pHuUDHAcRUeyL2VYghZwfpkNIy/+8Ocg0a3UuSoYzavmylwuLWQOf3hl0jjMMIw==}
     engines: {node: '>=8'}
 
-  body-parser@2.3.0:
-    resolution: {integrity: sha512-2cGmJupaNgg+QUwVLAucDuWuoMZ6EX9iHDRswZ5lsNYEmwPaRknMPCLZz07yTzVq/83p4o/wzbDZbBrTvGGTIw==}
+  body-parser@2.4.0:
+    resolution: {integrity: sha512-Ifk1KcLrxaGt1occQagQNFNNOqRt1LFuehEnHHzB8Z6cRgIxRU1TBaiIsUiCdA+gy5PL7Y1IX31DNKkRmxtXjQ==}
     engines: {node: '>=18'}
 
   bowser@2.15.1:
@@ -10140,7 +10140,7 @@ snapshots:
 
   binary-extensions@2.3.0: {}
 
-  body-parser@2.3.0(supports-color@8.1.1):
+  body-parser@2.4.0(supports-color@8.1.1):
     dependencies:
       bytes: 3.1.2
       content-type: 2.1.0
@@ -10997,7 +10997,7 @@ snapshots:
   express@5.3.0(supports-color@8.1.1):
     dependencies:
       accepts: 2.0.0
-      body-parser: 2.3.0(supports-color@8.1.1)
+      body-parser: 2.4.0(supports-color@8.1.1)
       content-disposition: 2.0.1
       content-type: 2.1.0
       cookie: 0.7.2
