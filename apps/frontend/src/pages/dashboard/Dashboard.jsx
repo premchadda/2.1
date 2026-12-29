@@ -25,7 +25,6 @@ import { handleAvatarError } from "../../shared/utils/avatarFallback.js";
 import RecentActivity from "./RecentActivity";
 import { historyAttemptId } from "../../shared/utils/resultNavigation.js";
 import TopPerformers from "./TopPerformers";
-import DashboardDiscovery from "./components/DashboardDiscovery";
 import {
   checkIsLiveExpired,
   checkIsQuiz,
@@ -435,8 +434,41 @@ function DashboardContent({ user, currentUserId }) {
     };
   }, [currentUserId]);
 
-  // Personal shortcuts complement the resource discovery grid below.
+  // Define quick access items with soft, cohesive pastel tints
   const quickAccessItems = [
+    {
+      icon: Radio,
+      isLive: true,
+      color: "text-rose-600 dark:text-rose-400",
+      bg: "bg-rose-50/80 dark:bg-rose-950/40 border-rose-200/60 dark:border-rose-800/50",
+      title: "Live Tests",
+      desc: "Real-time",
+      route: "/live-tests",
+    },
+    {
+      icon: HelpCircle,
+      color: "text-sky-600 dark:text-sky-400",
+      bg: "bg-sky-50/80 dark:bg-sky-950/40 border-sky-200/60 dark:border-sky-800/50",
+      title: "Quizzes",
+      desc: "Practice",
+      route: "/quizzes",
+    },
+    {
+      icon: BookOpen,
+      color: "text-emerald-600 dark:text-emerald-400",
+      bg: "bg-emerald-50/80 dark:bg-emerald-950/40 border-emerald-200/60 dark:border-emerald-800/50",
+      title: "PYQ",
+      desc: "Past Papers",
+      route: "/pyps",
+    },
+    {
+      icon: Target,
+      color: "text-indigo-600 dark:text-indigo-400",
+      bg: "bg-indigo-50/80 dark:bg-indigo-950/40 border-indigo-200/60 dark:border-indigo-800/50",
+      title: "Practice",
+      desc: "Skills",
+      route: "/practice",
+    },
     {
       icon: Brain,
       color: "text-teal-600 dark:text-teal-400",
@@ -465,7 +497,7 @@ function DashboardContent({ user, currentUserId }) {
       icon: Bookmark,
       color: "text-amber-600 dark:text-amber-400",
       bg: "bg-amber-50/80 dark:bg-amber-950/40 border-amber-200/60 dark:border-amber-800/50",
-      title: "Saved Questions",
+      title: "Saved Qs",
       desc: "Bookmarks",
       route: "/bookmarks",
     },
@@ -1128,20 +1160,22 @@ function DashboardContent({ user, currentUserId }) {
       </header>
 
       {/* Quick Access - Soft Floating Strip */}
-      <section
-        aria-labelledby="dashboard-personal-shortcuts-heading"
-        className="max-w-7xl mb-5 sm:mb-6 mx-auto px-3 sm:px-4 -mt-5 sm:-mt-6 relative z-20"
-      >
+      <section className="max-w-7xl mb-5 sm:mb-6 mx-auto px-3 sm:px-4 -mt-5 sm:-mt-6 relative z-20">
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm p-3 sm:p-4 md:p-5">
           <div className="flex items-center justify-between gap-2 mb-3">
-            <h2
-              id="dashboard-personal-shortcuts-heading"
-              className="text-[11px] sm:text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider"
-            >
+            <h2 className="text-[11px] sm:text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
               Quick Access
             </h2>
+            <Link
+              to="/bookmarks"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-indigo-50/80 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 rounded-lg text-[11px] sm:text-xs font-semibold hover:bg-indigo-100/80 dark:hover:bg-indigo-900/50 transition-colors border border-indigo-200/60 dark:border-indigo-800/50 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            >
+              <Bookmark className="w-3.5 h-3.5 shrink-0" />
+              <span>Saved Questions</span>
+              <ArrowRight className="w-3 h-3 shrink-0" />
+            </Link>
           </div>
-          <div className="grid grid-cols-4 gap-1.5 sm:gap-2.5">
+          <div className="grid grid-cols-4 md:grid-cols-8 gap-1.5 sm:gap-2.5">
             {quickAccessItems.map((item, idx) => (
               <Link
                 key={item.title}
@@ -1155,8 +1189,14 @@ function DashboardContent({ user, currentUserId }) {
                   <item.icon
                     className={`w-4 h-4 sm:w-[18px] sm:h-[18px] ${item.color}`}
                   />
+                  {item.isLive && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-rose-500 ring-2 ring-white dark:ring-slate-900"
+                    />
+                  )}
                 </div>
-                <h3 className="font-semibold text-slate-800 dark:text-slate-100 text-[10px] sm:text-xs leading-tight break-words w-full px-0.5">
+                <h3 className="font-semibold text-slate-800 dark:text-slate-100 text-[10px] sm:text-xs leading-tight truncate w-full px-0.5">
                   {item.title}
                 </h3>
                 <p className="text-slate-500 dark:text-slate-400 text-[9px] sm:text-[10px] leading-tight hidden sm:block mt-0.5 truncate w-full">
@@ -1167,8 +1207,6 @@ function DashboardContent({ user, currentUserId }) {
           </div>
         </div>
       </section>
-
-      <DashboardDiscovery />
 
       <div className="relative z-10 max-w-7xl mx-auto px-3 sm:px-4 pb-6">
         {/* MAIN CONTENT GRID */}

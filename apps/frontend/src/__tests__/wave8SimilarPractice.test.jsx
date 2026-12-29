@@ -1,6 +1,6 @@
 import { StrictMode } from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent } from "@testing-library/react";
 import { MemoryRouter, Routes, Route, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HelmetProvider } from "react-helmet-async";
@@ -12,12 +12,10 @@ import {
 } from "../shared/utils/similarPractice";
 import { ROUTER_FUTURE_FLAGS } from "../test/routerFutureFlags";
 
-const { start, tree, roots, subjects, activeSession } = vi.hoisted(() => ({
+const { start, tree, roots } = vi.hoisted(() => ({
   start: vi.fn(),
   tree: vi.fn(async () => ({ subjects: [] })),
   roots: vi.fn(async () => ({ data: { data: [] } })),
-  subjects: vi.fn(async () => []),
-  activeSession: vi.fn(async () => null),
 }));
 vi.mock("../shared/providers/AuthContext", () => ({
   useAuth: () => ({ user: { id: 42 } }),
@@ -36,8 +34,8 @@ vi.mock("../shared/lib/practiceAPI", () => ({
   practiceAPI: {
     startSession: start,
     getTree: tree,
-    getSubjects: subjects,
-    getActiveSession: activeSession,
+    getSubjects: vi.fn(async () => []),
+    getActiveSession: vi.fn(async () => null),
   },
 }));
 vi.mock("../pages/tests/components/PracticeWorkspace", () => ({
@@ -73,7 +71,6 @@ const mount = (path) =>
         <HelmetProvider>
           <MemoryRouter initialEntries={[path]} future={ROUTER_FUTURE_FLAGS}>
             <Routes>
-              <Route path="/bookmarks" element={<CurrentPath />} />
               <Route
                 path="/practice/:subpage?"
                 element={
@@ -156,100 +153,6 @@ describe("verified similar practice links", () => {
       targetCount: 20,
       difficulty: "mixed",
     });
-  });
-  it.each(["bookmark", "bookmarks"])(
-    "launches one saved-question session for explicit %s links",
-    async (mode) => {
-      start.mockResolvedValueOnce({
-        id: "saved-1",
-        totalQuestions: 1,
-        questions: [101],
-        currentIndex: 0,
-      });
-      mount(`/practice?mode=${mode}`);
-      expect(await screen.findByTestId("related-session")).toHaveTextContent(
-        "saved-1",
-      );
-      expect(start).toHaveBeenCalledTimes(1);
-      expect(start).toHaveBeenCalledWith(
-        expect.objectContaining({
-          mode: "bookmark",
-          targetCount: 25,
-          difficulty: "mixed",
-        }),
-      );
-      await waitFor(() =>
-        expect(screen.getByTestId("path")).toHaveTextContent(
-          "/practice/session",
-        ),
-      );
-    },
-  );
-  it("isolates pending saved practice from competing dashboard launches", async () => {
-    let finish;
-    start.mockImplementationOnce(
-      () => new Promise((resolve) => { finish = resolve; }),
-    );
-    mount("/practice?mode=bookmark");
-
-    expect(await screen.findByRole("status")).toHaveTextContent(
-      "Preparing your saved questions",
-    );
-    expect(screen.getAllByRole("button")).toHaveLength(1);
-    expect(screen.getByRole("button", { name: "Back to Saved Questions" }))
-      .toBeVisible();
-    expect(start).toHaveBeenCalledTimes(1);
-    expect(tree).not.toHaveBeenCalled();
-    expect(roots).not.toHaveBeenCalled();
-    expect(subjects).not.toHaveBeenCalled();
-    expect(activeSession).not.toHaveBeenCalled();
-
-    await act(async () => finish({ id: "saved-delayed", totalQuestions: 1 }));
-    expect(await screen.findByTestId("related-session")).toHaveTextContent(
-      "saved-delayed",
-    );
-    expect(screen.getByTestId("path")).toHaveTextContent("/practice/session");
-    expect(start).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps a failed saved launch retryable without another automatic POST", async () => {
-    start
-      .mockRejectedValueOnce(new Error("Saved questions temporarily unavailable"))
-      .mockResolvedValueOnce({ id: "saved-retry", totalQuestions: 1 });
-    mount("/practice?mode=bookmarks");
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Saved questions temporarily unavailable",
-    );
-    expect(screen.getByTestId("path")).toHaveTextContent(
-      "/practice?mode=bookmarks",
-    );
-    expect(start).toHaveBeenCalledTimes(1);
-    expect(roots).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByTestId("related-session")).toHaveTextContent(
-      "saved-retry",
-    );
-    expect(start).toHaveBeenCalledTimes(2);
-  });
-
-  it("does not navigate to a late saved session after returning to Saved Questions", async () => {
-    let finish;
-    start.mockImplementationOnce(
-      () => new Promise((resolve) => { finish = resolve; }),
-    );
-    mount("/practice?mode=bookmark");
-
-    expect(await screen.findByRole("status")).toHaveTextContent(
-      "Preparing your saved questions",
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Back to Saved Questions" }));
-    await waitFor(() =>
-      expect(screen.getByTestId("path")).toHaveTextContent("/bookmarks?view=question"),
-    );
-    await act(async () => finish({ id: "saved-late", totalQuestions: 1 }));
-    expect(screen.getByTestId("path")).toHaveTextContent("/bookmarks?view=question");
-    expect(screen.queryByTestId("related-session")).not.toBeInTheDocument();
-    expect(start).toHaveBeenCalledTimes(1);
   });
   it("shows no eligible related questions and retries only on an explicit action", async () => {
     start

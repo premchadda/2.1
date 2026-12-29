@@ -5,7 +5,6 @@ let savedUser;
 const storeUploadedAssetFile = jest.fn();
 const find = jest.fn();
 const query = jest.fn();
-const withTransaction = jest.fn(async (callback) => callback({ query }));
 const deleteStoredAssetFile = jest.fn(async () => true);
 const updateById = jest.fn(async (_collection, _id, change) => {
   savedUser = { ...savedUser, ...change };
@@ -18,7 +17,6 @@ jest.unstable_mockModule(
       findById: async () => savedUser,
       find,
       pool: { query },
-      withTransaction,
       toCamel: (row) => Object.fromEntries(Object.entries(row).map(([key, value]) => [key.replace(/(?!^)_([a-z])/g, (_, c) => c.toUpperCase()), value])),
       toApi: (record) => ({ ...record, id: record.publicId ?? record.id }),
       updateById,
@@ -63,7 +61,6 @@ jest.unstable_mockModule("../shared/utils/user-utils.js", () => ({
   mapEnrolledSeriesIdsForResponse: async () => [],
 }));
 jest.unstable_mockModule("../shared/utils/attempt-utils.js", () => ({
-  buildAttemptOverview: jest.fn(),
   buildDailyAttemptActivity: jest.fn(),
   getUserAttempts: jest.fn(),
   isCompletedAttempt: jest.fn(),
@@ -331,8 +328,6 @@ it("paginates merged attempt and created-quiz history with exact total and stabl
     expect(query.mock.calls[0][0]).toContain("user_id = $1 AND is_active = true");
     expect(query.mock.calls[0][0]).toContain("created_by = $1 AND is_active = true");
     expect(find.mock.calls.every(([collection]) => ["tests","testSeries"].includes(collection))).toBe(true);
-    expect(withTransaction).toHaveBeenLastCalledWith(expect.any(Function), { lockTimeout: "none" });
-    expect(find.mock.calls.every((args) => args[5]?.query === query)).toBe(true);
     const empty = await (await fetch(url+"?page=999&limit=2")).json();
     expect(empty).toMatchObject({success:true,total:1208,data:[],pagination:{page:999,limit:2,total:1208,totalPages:604}});
     query.mockResolvedValueOnce({ rows: [{ _source: null, id: null, _history_total: 1209 }] });

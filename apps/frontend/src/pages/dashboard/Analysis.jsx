@@ -27,14 +27,7 @@ import {
 } from "lucide-react";
 import { checkFeatureAccess } from "../../shared/utils/pass-helpers";
 import InsightsTab from "./components/InsightsTab";
-import DailyActivityChart, {
-  formatTestDuration,
-} from "./components/ScoreSparkline";
-import {
-  DailyFocusClock,
-  SubjectLevelAnalysis,
-  WeeklyProgress,
-} from "./components/AnalysisOverviewDetails";
+import DailyActivityChart from "./components/ScoreSparkline";
 
 const getSubjectIcon = (name = "") => {
   const n = String(name).toLowerCase();
@@ -76,7 +69,6 @@ function AnalysisContent({ user, userId }) {
   const [serverAnalytics, setAnalytics] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
   const [historyPending, setHistoryPending] = useState(true);
-  const [historyError, setHistoryError] = useState(false);
   const profileAnalytics = user?.analytics;
   const [loadError, setLoadError] = useState(false);
 
@@ -93,9 +85,8 @@ function AnalysisContent({ user, userId }) {
       const current = () => active && request === latestRequest;
       setRefreshing(true);
       setHistoryPending(true);
-      setHistoryError(false);
       setLoadError(false);
-      const settle = async (promise, update, warning, done, onError) => {
+      const settle = async (promise, update, warning, done) => {
         try {
           const value = await promise;
           if (current()) {
@@ -104,7 +95,6 @@ function AnalysisContent({ user, userId }) {
         } catch {
           if (current()) {
             setLoadError(true);
-            onError?.();
             logger.warn(warning);
           }
         } finally {
@@ -113,16 +103,9 @@ function AnalysisContent({ user, userId }) {
       };
       await Promise.all([
         settle(
-          getUserAnalytics({
-            userId,
-            includeDaily: true,
-            ...(forceFresh ? { forceRefresh: true } : {}),
-          }),
+          getUserAnalytics({ userId, includeDaily: true }),
           (value) => {
             setAnalytics(value);
-            if (!value || typeof value !== "object" || Array.isArray(value)) {
-              setLoadError(true);
-            }
             // The canonical summary covers the KPIs, subjects and day-level
             // chart. History is only a supplement and may contain only one page.
             if (value && typeof value === "object" && !Array.isArray(value))
@@ -135,15 +118,10 @@ function AnalysisContent({ user, userId }) {
           (response) => {
             const payload = response?.data;
             const attempts = payload?.data ?? payload;
-            if (Array.isArray(attempts)) setAttemptRows(attempts);
-            else {
-              setHistoryError(true);
-              setLoadError(true);
-            }
+            setAttemptRows(Array.isArray(attempts) ? attempts : []);
           },
           "Could not load attempt history",
           () => setHistoryPending(false),
-          () => setHistoryError(true),
         ),
       ]);
       if (current()) {
@@ -312,21 +290,16 @@ function AnalysisContent({ user, userId }) {
     const count = activeAttempts.length;
     const totalAnswered = totalCorrect + totalWrong;
     const avgAccuracy =
-      metric(serverAnalytics?.avgAccuracy) ??
-      (totalAnswered > 0
+      totalAnswered > 0
         ? Math.round((totalCorrect / totalAnswered) * 100)
-        : (metric(analytics?.avgAccuracy) ?? 0));
+        : Number(analytics?.avgAccuracy) || 0;
     const avgScore =
-      metric(serverAnalytics?.avgScore) ??
-      (count > 0
+      count > 0
         ? parseFloat((totalScore / count).toFixed(1))
-        : (metric(analytics?.avgScore) ?? 0));
+        : Number(analytics?.avgScore) || 0;
     const totalHours = Math.round(totalTimeSpent / 3600);
-    const rank = serverAnalytics
-      ? metric(serverAnalytics.rank)
-      : Number(analytics?.rank) > 0
-        ? Number(analytics.rank)
-        : bestRank;
+    const rank =
+      Number(analytics?.rank) > 0 ? Number(analytics.rank) : bestRank;
     const percentile =
       Number(analytics?.percentile) > 0
         ? Number(analytics.percentile)
@@ -348,7 +321,7 @@ function AnalysisContent({ user, userId }) {
 
     // Calculate streak from dates
     let currentStreak = Number(analytics?.streak) || 0;
-    if (!serverAnalytics && currentStreak === 0 && attemptDates.size > 0) {
+    if (currentStreak === 0 && attemptDates.size > 0) {
       const today = new Date();
       const checkDate = new Date(today);
       const todayStr = checkDate.toISOString().split("T")[0];
@@ -394,31 +367,21 @@ function AnalysisContent({ user, userId }) {
     const weak = sorted.filter((s) => Number(s.accuracy) < 60);
 
     return {
-      totalTests:
-        metric(serverAnalytics?.totalTests) ??
-        Math.max(count, Number(analytics?.totalTests) || 0),
-      totalQuestions:
-        metric(serverAnalytics?.totalQuestions) ??
-        Math.max(totalQuestions, Number(analytics?.totalQuestions) || 0),
-      totalHours:
-        metric(serverAnalytics?.totalHours) ??
-        Math.max(totalHours, Number(analytics?.totalHours) || 0),
-      correct:
-        metric(serverAnalytics?.correct) ??
-        (totalCorrect || Number(analytics?.correct) || 0),
-      wrong:
-        metric(serverAnalytics?.wrong) ??
-        (totalWrong || Number(analytics?.wrong) || 0),
-      skipped:
-        metric(serverAnalytics?.skipped) ??
-        (totalSkipped || Number(analytics?.skipped) || 0),
+      totalTests: Math.max(count, Number(analytics?.totalTests) || 0),
+      totalQuestions: Math.max(
+        totalQuestions,
+        Number(analytics?.totalQuestions) || 0,
+      ),
+      totalHours: Math.max(totalHours, Number(analytics?.totalHours) || 0),
+      correct: totalCorrect || Number(analytics?.correct) || 0,
+      wrong: totalWrong || Number(analytics?.wrong) || 0,
+      skipped: totalSkipped || Number(analytics?.skipped) || 0,
       avgAccuracy,
       avgScore,
       rank: rank,
       percentile: percentile,
-      timePerQuestion: serverAnalytics
-        ? metric(serverAnalytics.timePerQuestion)
-        : totalQuestions > 0
+      timePerQuestion:
+        totalQuestions > 0
           ? Math.round(totalTimeSpent / totalQuestions)
           : metric(analytics?.timePerQuestion),
       streak: currentStreak,
@@ -448,14 +411,10 @@ function AnalysisContent({ user, userId }) {
       testsTaken: effectiveAnalytics.totalTests,
       accuracy: effectiveAnalytics.avgAccuracy,
       rank: rankDisplay,
-      timeSpent: serverAnalytics?.overview
-        ? formatTestDuration(serverAnalytics.overview.totalTimeSeconds)
-        : metric(serverAnalytics?.totalHours) !== null
-          ? `${serverAnalytics.totalHours}h`
-          : "—",
+      timeSpent: String(effectiveAnalytics.totalHours),
       streak: effectiveAnalytics.streak,
     };
-  }, [effectiveAnalytics, serverAnalytics]);
+  }, [effectiveAnalytics]);
 
   // Subject performance data
   const subjectPerformance = useMemo(() => {
@@ -659,27 +618,6 @@ function AnalysisContent({ user, userId }) {
             </div>
           </div>
 
-          <div className="rounded-2xl border border-gray-200/90 bg-white p-4 space-y-3 dark:border-gray-700/80 dark:bg-gray-800 sm:p-5">
-            <div className="h-4 w-36 rounded skeleton-enhanced" />
-            <div className="h-24 rounded-xl skeleton-enhanced" />
-          </div>
-          <div className="grid grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-2">
-            {[1, 2].map((card) => (
-              <div
-                key={card}
-                className="rounded-2xl border border-gray-200/90 bg-white p-4 space-y-3 dark:border-gray-700/80 dark:bg-gray-800 sm:p-5"
-              >
-                <div className="h-4 w-36 rounded skeleton-enhanced" />
-                {[1, 2, 3, 4].map((row) => (
-                  <div
-                    key={row}
-                    className="h-12 rounded-xl skeleton-enhanced"
-                  />
-                ))}
-              </div>
-            ))}
-          </div>
-
           <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-200/90 dark:border-gray-700/80 p-4 sm:p-5 space-y-4">
             <div className="flex items-center gap-2 pb-2.5 border-b border-gray-100 dark:border-gray-700/60">
               <div className="w-8 h-8 rounded-lg skeleton-enhanced" />
@@ -846,7 +784,7 @@ function AnalysisContent({ user, userId }) {
             <div className="grid grid-cols-4 gap-1.5 sm:gap-2">
               <div className="text-center p-2 rounded-xl bg-white/10 backdrop-blur-sm border border-white/15 min-h-[58px] flex flex-col justify-center items-center">
                 <p className="text-base sm:text-lg font-black text-white leading-tight truncate w-full">
-                  {metric(serverAnalytics?.totalTests) ?? "—"}
+                  {userStats.testsTaken}
                 </p>
                 <p className="text-purple-100 text-[9px] sm:text-[10px] font-semibold tracking-wide uppercase truncate w-full mt-0.5">
                   Tests
@@ -854,9 +792,7 @@ function AnalysisContent({ user, userId }) {
               </div>
               <div className="text-center p-2 rounded-xl bg-white/10 backdrop-blur-sm border border-white/15 min-h-[58px] flex flex-col justify-center items-center">
                 <p className="text-base sm:text-lg font-black text-white leading-tight truncate w-full">
-                  {metric(serverAnalytics?.avgAccuracy) === null
-                    ? "—"
-                    : `${serverAnalytics.avgAccuracy}%`}
+                  {userStats.accuracy}%
                 </p>
                 <p className="text-purple-100 text-[9px] sm:text-[10px] font-semibold tracking-wide uppercase truncate w-full mt-0.5">
                   Accuracy
@@ -864,7 +800,7 @@ function AnalysisContent({ user, userId }) {
               </div>
               <div className="text-center p-2 rounded-xl bg-white/10 backdrop-blur-sm border border-white/15 min-h-[58px] flex flex-col justify-center items-center">
                 <p className="text-base sm:text-lg font-black text-white leading-tight truncate w-full">
-                  {userStats.rank && userStats.rank !== "—"
+                  {userStats.rank && userStats.rank !== "-"
                     ? String(userStats.rank).startsWith("#")
                       ? userStats.rank
                       : `#${userStats.rank}`
@@ -902,16 +838,14 @@ function AnalysisContent({ user, userId }) {
                 <button
                   key={tab.id}
                   onClick={() => setActiveTab(tab.id)}
-                  aria-pressed={active}
-                  className={`w-full min-w-0 flex items-center justify-center gap-1 sm:gap-2 px-1 sm:px-4 py-2 sm:py-2.5 rounded-xl text-[11px] sm:text-sm font-bold transition-all duration-200 text-center ${
+                  className={`w-full flex items-center justify-center gap-1 sm:gap-2 px-1.5 sm:px-4 py-2 sm:py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all duration-200 text-center ${
                     active
                       ? "bg-white dark:bg-gray-700 text-indigo-600 dark:text-indigo-300 shadow-sm border border-gray-200/90 dark:border-gray-600"
                       : "text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200 hover:bg-white/50 dark:hover:bg-gray-700/50"
                   }`}
                 >
                   <tab.icon
-                    aria-hidden="true"
-                    className={`hidden md:block w-4 h-4 shrink-0 ${active ? "text-indigo-600 dark:text-indigo-400" : "text-gray-400 dark:text-gray-500"}`}
+                    className={`w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 ${active ? "text-indigo-600 dark:text-indigo-400" : "text-gray-400 dark:text-gray-500"}`}
                   />
                   <span className="truncate">
                     <span className="hidden sm:inline">{tab.label}</span>
@@ -928,11 +862,7 @@ function AnalysisContent({ user, userId }) {
           <div className="space-y-4 sm:space-y-6 animate-fade-in">
             {/* Score Trend & Consistency Row */}
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-6">
-              <DailyActivityChart
-                days={serverAnalytics?.dailyActivity}
-                overview={serverAnalytics?.overview}
-                totalTests={serverAnalytics?.totalTests}
-              />
+              <DailyActivityChart days={serverAnalytics?.dailyActivity} />
 
               {/* Consistency Tracker (7-day heatmap) */}
               <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-xs border border-gray-200/90 dark:border-gray-700/80 p-4 sm:p-5 flex flex-col justify-between">
@@ -993,17 +923,6 @@ function AnalysisContent({ user, userId }) {
               </div>
             </div>
 
-            <WeeklyProgress days={serverAnalytics?.dailyActivity} />
-
-            <div className="grid grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-2">
-              <SubjectLevelAnalysis
-                subjects={serverAnalytics?.subjectWise}
-                unavailable={serverAnalytics?.subjectDataAvailable === false}
-                getIcon={getSubjectIcon}
-              />
-              <DailyFocusClock overview={serverAnalytics?.overview} />
-            </div>
-
             {/* Answer Distribution Card */}
             <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-xs border border-gray-200/90 dark:border-gray-700/80 p-4 sm:p-5">
               <div className="flex items-center justify-between mb-3.5 pb-2.5 border-b border-gray-100 dark:border-gray-700/60">
@@ -1016,9 +935,7 @@ function AnalysisContent({ user, userId }) {
                       Answer Distribution
                     </h2>
                     <p className="text-[10px] text-gray-500 dark:text-gray-400">
-                      {serverAnalytics
-                        ? "All completed tests"
-                        : "All-time summary unavailable"}
+                      Accuracy breakdown across all attempted questions
                     </p>
                   </div>
                 </div>
@@ -1027,7 +944,7 @@ function AnalysisContent({ user, userId }) {
                 <div className="text-center p-3 sm:p-4 bg-emerald-50/80 dark:bg-emerald-950/30 rounded-xl sm:rounded-2xl border border-emerald-200/70 dark:border-emerald-800/40">
                   <CheckCircle className="w-6 h-6 sm:w-7 sm:h-7 text-emerald-600 dark:text-emerald-400 mx-auto mb-1" />
                   <p className="text-xl sm:text-2xl font-black text-emerald-700 dark:text-emerald-300">
-                    {metric(serverAnalytics?.correct) ?? "—"}
+                    {effectiveAnalytics.correct}
                   </p>
                   <p className="text-[10px] sm:text-xs font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-wide">
                     Correct
@@ -1036,7 +953,7 @@ function AnalysisContent({ user, userId }) {
                 <div className="text-center p-3 sm:p-4 bg-rose-50/80 dark:bg-rose-950/30 rounded-xl sm:rounded-2xl border border-rose-200/70 dark:border-rose-800/40">
                   <XCircle className="w-6 h-6 sm:w-7 sm:h-7 text-rose-600 dark:text-rose-400 mx-auto mb-1" />
                   <p className="text-xl sm:text-2xl font-black text-rose-700 dark:text-rose-300">
-                    {metric(serverAnalytics?.wrong) ?? "—"}
+                    {effectiveAnalytics.wrong}
                   </p>
                   <p className="text-[10px] sm:text-xs font-bold text-rose-600 dark:text-rose-400 uppercase tracking-wide">
                     Wrong
@@ -1045,7 +962,7 @@ function AnalysisContent({ user, userId }) {
                 <div className="text-center p-3 sm:p-4 bg-gray-50 dark:bg-gray-800/60 rounded-xl sm:rounded-2xl border border-gray-200 dark:border-gray-700">
                   <AlertCircle className="w-6 h-6 sm:w-7 sm:h-7 text-gray-500 dark:text-gray-400 mx-auto mb-1" />
                   <p className="text-xl sm:text-2xl font-black text-gray-700 dark:text-gray-300">
-                    {metric(serverAnalytics?.skipped) ?? "—"}
+                    {effectiveAnalytics.skipped}
                   </p>
                   <p className="text-[10px] sm:text-xs font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wide">
                     Skipped
@@ -1115,12 +1032,12 @@ function AnalysisContent({ user, userId }) {
                         <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
                           <div className="text-right">
                             <p className="font-black text-sm sm:text-base text-indigo-600 dark:text-indigo-400">
-                              {test.score} marks
+                              {test.score}%
                             </p>
                             <p className="text-[10px] text-gray-500 dark:text-gray-400 font-semibold">
-                              {metric(test.accuracy) === null
-                                ? "—"
-                                : `${test.accuracy}% acc`}
+                              {test.accuracy ||
+                                Math.round((test.score / 100) * 100)}
+                              % acc
                             </p>
                           </div>
                           <div className="w-7 h-7 rounded-lg bg-gray-100 dark:bg-gray-800 group-hover:bg-indigo-50 dark:group-hover:bg-indigo-950/50 flex items-center justify-center transition-colors">
@@ -1136,13 +1053,6 @@ function AnalysisContent({ user, userId }) {
                     className="text-sm text-gray-500 dark:text-gray-400"
                   >
                     Loading recent tests…
-                  </p>
-                ) : historyError ? (
-                  <p
-                    role="status"
-                    className="text-sm text-gray-500 dark:text-gray-400"
-                  >
-                    Recent tests are unavailable. Try refreshing the page.
                   </p>
                 ) : (
                   <div className="text-center py-8 text-gray-500 dark:text-gray-400 bg-gray-50 dark:bg-gray-900/40 rounded-xl border border-dashed border-gray-200 dark:border-gray-700">

@@ -1,6 +1,6 @@
-import { act, render, screen, within, fireEvent } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { HelmetProvider } from "react-helmet-async";
-import { MemoryRouter, Routes, Route, useLocation } from "react-router-dom";
+import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import Dashboard from "../pages/dashboard/Dashboard";
 import {
@@ -228,81 +228,4 @@ describe("Dashboard catalog isolation", () => {
     ).not.toBeInTheDocument();
     expect(getDashboardCache(1)?.allTests[0].id).toBe(15);
   });
-});
-
-const resourceLinks = [
-  ["Study Notes", "/study"],
-  ["Previous Year Papers", "/pyps"],
-  ["Practice Section", "/practice"],
-  ["Live Tests & Quizzes", "/live-tests"],
-  ["Video Lessons", "/videos"],
-  ["Quiz Section", "/quizzes"],
-  ["Mock Test Series", "/test-series"],
-  ["Current Affairs", "/current-affairs"],
-];
-
-function CurrentPath() {
-  return <output aria-label="Current path">{useLocation().pathname}</output>;
-}
-
-describe("Dashboard resource discovery", () => {
-  it("exposes all eight genuine destinations even while catalog data is pending", async () => {
-    const response = deferred();
-    getTests.mockReturnValue(response.promise);
-    render(page());
-    const discovery = within(
-      screen.getByRole("region", { name: "What are you looking for?" }),
-    );
-    expect(discovery.getAllByRole("link")).toHaveLength(resourceLinks.length);
-    for (const [label, href] of resourceLinks) {
-      expect(
-        discovery.getByRole("link", { name: new RegExp(`^${label}`) }),
-      ).toHaveAttribute("href", href);
-    }
-    expect(
-      discovery.queryByText(/10,000\+|Daily Live Classes|Exam Books/),
-    ).not.toBeInTheDocument();
-    // Personal history/review remain separate and reachable.
-    const shortcuts = within(
-      screen.getByRole("region", { name: "Quick Access" }),
-    );
-    for (const [label, href] of [
-      ["Review", "/spaced-repetition"],
-      ["Analysis", "/analysis"],
-      ["Attempted", "/attempted-tests"],
-      ["Saved Questions", "/bookmarks"],
-    ]) {
-      expect(
-        shortcuts.getByRole("link", { name: new RegExp(`^${label}`) }),
-      ).toHaveAttribute("href", href);
-    }
-    expect(getTests).toHaveBeenCalledTimes(1);
-    await act(async () => response.resolve([]));
-    expect(getTests).toHaveBeenCalledTimes(1);
-  });
-
-  it.each(resourceLinks)(
-    "navigates %s to the catalog route",
-    async (label, expected) => {
-      render(
-        <HelmetProvider>
-          <MemoryRouter initialEntries={["/dashboard"]}>
-            <Routes>
-              <Route path="/dashboard" element={<Dashboard />} />
-              <Route path="*" element={<CurrentPath />} />
-            </Routes>
-          </MemoryRouter>
-        </HelmetProvider>,
-      );
-      const discovery = within(
-        screen.getByRole("region", { name: "What are you looking for?" }),
-      );
-      fireEvent.click(
-        discovery.getByRole("link", { name: new RegExp(`^${label}`) }),
-      );
-      expect(await screen.findByLabelText("Current path")).toHaveTextContent(
-        expected,
-      );
-    },
-  );
 });

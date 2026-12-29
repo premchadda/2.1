@@ -189,15 +189,13 @@ const resolveBookmarkEntity = async (itemType, itemId) => {
       return null;
     }
     case "study-material":
-      return findEntityByIdentifier(dbHelpers, "studyMaterials", itemId);
     case "chapter":
-      return findEntityByIdentifier(dbHelpers, "chapters", itemId, {
-        slugFields: ["slug"],
-      });
+      return findEntityByIdentifier(dbHelpers, "studyMaterials", itemId);
     case "video":
-      return findEntityByIdentifier(dbHelpers, "subject_videos", itemId, {
-        slugFields: ["slug"],
-      });
+      return (
+        (await findEntityByIdentifier(dbHelpers, "videos", itemId)) ||
+        (await findEntityByIdentifier(dbHelpers, "studyMaterials", itemId))
+      );
     default:
       return null;
   }
@@ -227,70 +225,39 @@ const batchResolveBookmarkEntities = async (
         if (itemType === "question") {
           const numericIds = ids
             .map(Number)
-            .filter((n) => Number.isInteger(n) && n > 0 && n <= 2147483647);
+            .filter((n) => Number.isInteger(n) && n > 0);
           const stringIds = ids;
           const cleanUuids = ids
             .map((id) => id.replace(/^qst_/, ""))
             .filter(Boolean);
-          const allStringLookups = [
-            ...new Set([
-              ...stringIds,
-              ...cleanUuids,
-              ...cleanUuids
-                .filter((id) => /^[0-9a-f-]{36}$/i.test(id))
-                .map((id) => `qst_${id}`),
-            ]),
-          ];
+          const allStringLookups = [...new Set([...stringIds, ...cleanUuids])];
 
           const qRes = await dbHelpers.pool.query(
             `SELECT q.id, q.public_id, q.question_text, q.question_text_hi, q.options, q.options_hi, q.correct_answer, q.explanation, q.explanation_hi,
-                    q.subject, q.subject_id, s.name AS subject_name, q.topic, q.chapter, q.difficulty, q.marks, q.negative_marks, q.tags,
-                    q.image AS image_url, q.image_asset_id, q.passage_id, q.directions, q.directions_hi, p.content AS passage, p.content_hi AS passage_hi, p.title AS passage_title,
+                    q.subject, q.topic, q.chapter, q.difficulty, q.marks, q.negative_marks, q.tags,
+                    q.passage_id, q.directions, q.directions_hi, p.content AS passage, p.content_hi AS passage_hi, p.title AS passage_title,
                     ${QUESTION_PRO_SQL} AS is_pro_question,
                     ${QUESTION_LIVE_LOCK_SQL} AS is_live_locked
              FROM questions q
              LEFT JOIN passages p
                ON p.id = q.passage_id AND COALESCE(p.is_active, true)
-             LEFT JOIN subjects s ON s.id = COALESCE(q.subject_id, q.subject)
              WHERE (q.id = ANY($1::int[]) OR q.public_id = ANY($2::text[]))
                AND COALESCE(q.is_active, true) = true
                AND (q.is_deleted = false OR q.is_deleted IS NULL)`,
             [numericIds.length ? numericIds : [-1], allStringLookups],
           );
 
-          let questionImages = new Map();
-          const visibleImageIds = qRes.rows
-            .filter((row) => canAccessPro || !row.is_pro_question)
-            .map((row) => Number(row.image_asset_id))
-            .filter((id) => Number.isSafeInteger(id) && id > 0);
-          if (visibleImageIds.length) {
-            try {
-              const { buildAssetMap } =
-                await import("../../modules/tests/test.helpers.js");
-              questionImages = await buildAssetMap(visibleImageIds);
-            } catch (error) {
-              logger.warn("Saved question images unavailable:", error.message);
-            }
-          }
           for (const row of qRes.rows) {
             let camel = stripAnswerKeys(dbHelpers.toCamel(row));
             const lockedByPro = Boolean(row.is_pro_question) && !canAccessPro;
             const lockedByLive = Boolean(row.is_live_locked) && !isAdmin;
             delete camel.isProQuestion;
             delete camel.isLiveLocked;
-            if (!lockedByPro && row.image_asset_id) {
-              camel.imageUrl =
-                questionImages.get(Number(row.image_asset_id)) ||
-                camel.imageUrl ||
-                null;
-            }
             if (lockedByPro) {
               camel = {
                 id: camel.id,
                 publicId: camel.publicId,
                 subject: camel.subject,
-                subjectId: camel.subjectId,
-                subjectName: camel.subjectName,
                 topic: camel.topic,
                 difficulty: camel.difficulty,
                 isLocked: true,
@@ -327,12 +294,11 @@ const batchResolveBookmarkEntities = async (
         } else if (itemType === "test") {
           const numericIds = ids
             .map(Number)
-            .filter((n) => Number.isInteger(n) && n > 0 && n <= 2147483647);
+            .filter((n) => Number.isInteger(n) && n > 0);
           const tRes = await dbHelpers.pool.query(
-            `SELECT t.id, t.public_id, t.slug, t.title, t.status, t.is_active, t.series_id, ts.slug AS series_slug, t.created_at
-              FROM tests t LEFT JOIN test_series ts ON ts.id = t.series_id
-              WHERE (t.id = ANY($1::int[]) OR t.slug = ANY($2::text[]) OR t.public_id = ANY($2::text[]))
-                AND (t.is_deleted = false OR t.is_deleted IS NULL)`,
+            `SELECT id, public_id, slug, title, description, status, is_active, created_at FROM tests
+              WHERE (id = ANY($1::int[]) OR slug = ANY($2::text[]) OR id::text = ANY($2::text[]))
+                AND (is_deleted = false OR is_deleted IS NULL)`,
             [numericIds.length ? numericIds : [-1], ids],
           );
           for (const row of tRes.rows) {
@@ -340,22 +306,15 @@ const batchResolveBookmarkEntities = async (
             resultMap.set(`test:${row.id}`, camel);
             resultMap.set(`test:${String(row.id)}`, camel);
             if (row.slug) resultMap.set(`test:${row.slug}`, camel);
-            if (row.public_id) resultMap.set(`test:${row.public_id}`, camel);
           }
         } else if (itemType === "study-material" || itemType === "chapter") {
           const numericIds = ids
             .map(Number)
-            .filter((n) => Number.isInteger(n) && n > 0 && n <= 2147483647);
+            .filter((n) => Number.isInteger(n) && n > 0);
           const smRes = await dbHelpers.pool.query(
-            itemType === "chapter"
-              ? `SELECT c.id, c.public_id, c.slug, c.title, c.description, c.study_material_id, sm.slug AS study_material_slug,
-                        c.subject_id, c.is_active, c.created_at
-                 FROM subject_chapters c LEFT JOIN study_materials sm ON sm.id = c.study_material_id
-                 WHERE (c.id = ANY($1::int[]) OR c.slug = ANY($2::text[]) OR c.public_id = ANY($2::text[]))
-                   AND NOT COALESCE(c.is_deleted, false)`
-              : `SELECT id, public_id, slug, title, description, subject_id, chapter_id, is_active, created_at FROM study_materials
-                 WHERE (id = ANY($1::int[]) OR slug = ANY($2::text[]) OR public_id = ANY($2::text[]))
-                   AND NOT COALESCE(is_deleted, false)`,
+            `SELECT id, slug, title, description, subject_id, chapter_id, status, created_at FROM study_materials
+             WHERE (id = ANY($1::int[]) OR slug = ANY($2::text[]) OR id::text = ANY($2::text[]))
+               AND (is_deleted = false OR is_deleted IS NULL)`,
             [numericIds.length ? numericIds : [-1], ids],
           );
           for (const row of smRes.rows) {
@@ -363,20 +322,16 @@ const batchResolveBookmarkEntities = async (
             resultMap.set(`${itemType}:${row.id}`, camel);
             resultMap.set(`${itemType}:${String(row.id)}`, camel);
             if (row.slug) resultMap.set(`${itemType}:${row.slug}`, camel);
-            if (row.public_id)
-              resultMap.set(`${itemType}:${row.public_id}`, camel);
           }
         } else if (itemType === "video") {
           const numericIds = ids
             .map(Number)
-            .filter((n) => Number.isInteger(n) && n > 0 && n <= 2147483647);
+            .filter((n) => Number.isInteger(n) && n > 0);
           const vRes = await dbHelpers.pool.query(
-            `SELECT v.id, v.public_id, v.slug, v.title, v.description, sm.subject_id, v.chapter_id,
-                    v.video_url, v.duration AS duration_sec, v.is_pro, v.created_at
-             FROM subject_videos v LEFT JOIN study_materials sm ON sm.id = v.study_material_id
-             WHERE (v.id = ANY($1::int[]) OR v.slug = ANY($2::text[]) OR v.public_id = ANY($2::text[]))
-               AND COALESCE(v.is_active, true) = true
-               AND NOT COALESCE(v.is_deleted, false)`,
+            `SELECT id, slug, title, description, subject_id, chapter_id, video_url, duration_sec, is_pro, created_at FROM subject_videos
+             WHERE (id = ANY($1::int[]) OR slug = ANY($2::text[]) OR id::text = ANY($2::text[]))
+               AND COALESCE(is_active, true) = true
+               AND (is_deleted = false OR is_deleted IS NULL)`,
             [numericIds.length ? numericIds : [-1], ids],
           );
           for (const row of vRes.rows) {
@@ -390,7 +345,6 @@ const batchResolveBookmarkEntities = async (
             resultMap.set(`video:${row.id}`, camel);
             resultMap.set(`video:${String(row.id)}`, camel);
             if (row.slug) resultMap.set(`video:${row.slug}`, camel);
-            if (row.public_id) resultMap.set(`video:${row.public_id}`, camel);
           }
         }
       } catch (err) {
@@ -470,143 +424,6 @@ router.get("/count", bookmarkListLimiter, async (req, res) => {
   }
 });
 
-// Private saved-items catalog: filter before pagination, and calculate the
-// global category/subject facets from the same owner-scoped snapshot. Never
-// search answer/explanation fields. Re-evaluate the current entitlement and
-// live-test restrictions on every response rather than caching solutions.
-router.get("/catalog", bookmarkListLimiter, async (req, res) => {
-  try {
-    const str = (value, max) =>
-      typeof value === "string" ? value.trim().slice(0, max) : "";
-    const page = Math.min(
-      Math.max(Number.parseInt(str(req.query.page, 10), 10) || 1, 1),
-      100000,
-    );
-    const limit = Math.min(
-      Math.max(Number.parseInt(str(req.query.limit, 3), 10) || 20, 1),
-      20,
-    );
-    const itemType = str(req.query.itemType, 50);
-    const subject = str(req.query.subject, 100);
-    const search = str(req.query.q, 200);
-    const difficulty = str(req.query.difficulty, 20).toLowerCase();
-    const bookmark = str(req.query.bookmarkId, 80);
-    const notesOnly = req.query.hasNotes === "true";
-    if (
-      (itemType &&
-        itemType !== "other" &&
-        !ALLOWED_ITEM_TYPES.includes(itemType)) ||
-      (subject && subject !== "unclassified" && !/^\d+$/.test(subject)) ||
-      (difficulty && !["easy", "medium", "hard"].includes(difficulty)) ||
-      (bookmark && !/^\d+$/.test(bookmark))
-    ) {
-      return res
-        .status(400)
-        .json({ success: false, message: "Invalid catalog filter" });
-    }
-
-    const canAccessPro = EntitlementService.isPro(req.user);
-    const isAdmin = req.user?.role === "admin" || req.user?.isAdmin === true;
-    const { rows } = await dbHelpers.pool.query(
-      `WITH owned AS MATERIALIZED (
-          SELECT b.id, b.user_id, b.item_id, b.item_type, b.title, b.notes,
-                 b.is_active, b.created_at, b.updated_at,
-                 COALESCE(s.id::text, 'unclassified') AS subject_key,
-                 COALESCE(NULLIF(trim(s.name), ''), 'Unclassified') AS subject_name,
-                 lower(q.difficulty) AS difficulty,
-                 CASE
-                   WHEN $4::text = '' THEN ''
-                   WHEN q.id IS NOT NULL AND (
-                     (NOT $9::boolean AND ${QUESTION_PRO_SQL})
-                     OR (NOT $11::boolean AND ${QUESTION_LIVE_LOCK_SQL})
-                   ) THEN ''
-                   ELSE concat_ws(' ', b.title, b.notes, q.question_text, q.question_text_hi, q.topic, q.chapter, s.name)
-                 END AS search_document
-          FROM bookmarks b
-          LEFT JOIN LATERAL (
-            SELECT q.id, q.subject, q.subject_id, q.difficulty, q.question_text, q.question_text_hi,
-                   q.topic, q.chapter, q.tags, q.source_config, q.study_material_id
-            FROM questions q
-            WHERE b.item_type = 'question'
-              AND (q.id = CASE WHEN b.item_id ~ '^[0-9]{1,10}$' THEN CASE WHEN b.item_id::bigint <= 2147483647 THEN b.item_id::integer END END
-                OR q.public_id = b.item_id OR q.public_id = 'qst_' || b.item_id)
-              AND COALESCE(q.is_active, true) AND NOT COALESCE(q.is_deleted, false)
-            ORDER BY q.id LIMIT 1
-          ) q ON true
-          LEFT JOIN subjects s ON s.id = COALESCE(q.subject_id, q.subject)
-          WHERE b.user_id = $1 AND b.is_active = true
-        ), filtered AS MATERIALIZED (
-          SELECT * FROM owned
-          WHERE ($2::text = '' OR item_type = $2 OR ($2 = 'other' AND item_type <> 'question'))
-            AND ($3::text = '' OR (item_type = 'question' AND subject_key = $3))
-            AND ($4::text = '' OR strpos(lower(search_document), lower($4)) > 0)
-            AND ($5::text = '' OR difficulty = $5)
-            AND (NOT $6::boolean OR NULLIF(trim(notes), '') IS NOT NULL)
-            AND ($7::text = '' OR id::text = $7)
-        )
-        SELECT (SELECT COUNT(*) FROM owned) AS total_saved,
-               (SELECT COUNT(*) FROM filtered) AS bookmark_total,
-               COALESCE((SELECT jsonb_object_agg(item_type, n)
-                         FROM (SELECT item_type, COUNT(*) AS n FROM owned GROUP BY item_type) counts), '{}'::jsonb) AS type_counts,
-               COALESCE((SELECT jsonb_agg(jsonb_build_object('id', subject_key, 'label', subject_name, 'count', n)
-                              ORDER BY n DESC, subject_name, subject_key)
-                         FROM (SELECT subject_key, subject_name, COUNT(*) AS n FROM owned WHERE item_type = 'question'
-                               GROUP BY subject_key, subject_name) subjects), '[]'::jsonb) AS subjects,
-               COALESCE((SELECT jsonb_agg(to_jsonb(p) ORDER BY p.created_at DESC, p.id DESC)
-                         FROM (SELECT id, user_id, item_id, item_type, title, notes, is_active, created_at, updated_at,
-                                      subject_key, subject_name
-                               FROM filtered ORDER BY created_at DESC, id DESC LIMIT $8 OFFSET $10) p), '[]'::jsonb) AS items`,
-      [
-        req.user.id,
-        itemType,
-        subject,
-        search,
-        difficulty,
-        notesOnly,
-        bookmark,
-        limit,
-        canAccessPro,
-        (page - 1) * limit,
-        isAdmin,
-      ],
-    );
-    const result = rows[0] || {};
-    const bookmarks = (result.items || []).map((row) => {
-      const b = dbHelpers.toCamel(row);
-      b.title = decodeOnce(b.title);
-      b.notes = decodeOnce(b.notes);
-      return b;
-    });
-    const entities = await batchResolveBookmarkEntities(bookmarks, {
-      canAccessPro,
-      isAdmin,
-    });
-    const data = bookmarks.map((b) => ({
-      ...b,
-      item: entities.get(`${b.itemType}:${b.itemId}`) || null,
-    }));
-    res.set("Cache-Control", "private, no-store");
-    return res.json({
-      success: true,
-      data,
-      count: data.length,
-      total: Number(result.bookmark_total || 0),
-      page,
-      limit,
-      facets: {
-        totalSaved: Number(result.total_saved || 0),
-        types: result.type_counts || {},
-        subjects: result.subjects || [],
-      },
-    });
-  } catch (error) {
-    logger.error("Get saved-items catalog error:", error);
-    return res
-      .status(500)
-      .json({ success: false, message: sanitizeErrorMessage(error) });
-  }
-});
-
 // @route   GET /api/bookmarks
 // @desc    Get paginated bookmarks for logged in user
 // @access  Private
@@ -617,10 +434,8 @@ router.get(
   async (req, res) => {
     try {
       const parsedPage = parseInt(req.query.page, 10);
-      const page =
-        Number.isSafeInteger(parsedPage) && parsedPage > 0
-          ? Math.min(100000, parsedPage)
-          : 1;
+      const page = Number.isSafeInteger(parsedPage) && parsedPage > 0
+        ? Math.min(100000, parsedPage) : 1;
       const limit = Math.min(
         Math.max(parseInt(req.query.limit, 10) || 20, 1),
         100,

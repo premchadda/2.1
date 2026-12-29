@@ -1,22 +1,7 @@
 import { useState, useEffect } from "react";
 import { logger } from "@trstprep/shared-config";
 import { Helmet } from "react-helmet-async";
-import {
-  Link,
-  useParams,
-  useNavigate,
-  useSearchParams,
-} from "react-router-dom";
-import { ArrowLeft, Bookmark, Share2, Square, Volume2 } from "lucide-react";
-import useAudioExplainer from "../../shared/hooks/useAudioExplainer";
-import {
-  articlePlainText,
-  localDateKey,
-  parseReaderDate,
-  shareNews,
-  useMobileReader,
-  useSavedNews,
-} from "../study/currentAffairsReader";
+import { useParams, useNavigate } from "react-router-dom";
 import { api, isCancel } from "../../shared/lib/dataService";
 import sanitizeHtml from "../../shared/lib/sanitizeHtml";
 import MathRenderer from "../../shared/components/MathRenderer";
@@ -31,88 +16,9 @@ const CurrentAffairsDetail = () => {
   return <Article key={caId} caId={caId} />;
 };
 
-function MobileArticleActions({ article, articleId }) {
-  const saved = useSavedNews();
-  const audio = useAudioExplainer();
-  const isSaved = saved.isSaved(articleId);
-  const language = String(article.language || "").toLowerCase();
-  const speechLanguage = ["hi", "hin", "hindi"].includes(language)
-    ? "hi"
-    : ["en", "eng", "english"].includes(language)
-      ? "en"
-      : null;
-  const share = async () => {
-    try {
-      const url = new URL(
-        `/current-affairs/${encodeURIComponent(articleId)}`,
-        window.location.origin,
-      ).href;
-      if ((await shareNews(url, article.title)) === "copied")
-        toast.success("Link copied");
-    } catch {
-      toast.error("Could not share this article");
-    }
-  };
-  return (
-    <div className="ca-reader-actions" aria-label="Article actions">
-      <button
-        type="button"
-        disabled={!saved.available}
-        aria-pressed={isSaved}
-        onClick={() => {
-          if (!saved.toggle({ id: articleId, title: article.title }))
-            toast.error("Could not update saved news on this device");
-        }}
-      >
-        <Bookmark
-          className={`w-5 h-5 ${isSaved ? "fill-current" : ""}`}
-          aria-hidden="true"
-        />
-        {isSaved ? "Saved on this device" : "Save on this device"}
-      </button>
-      <button type="button" onClick={share}>
-        <Share2 className="w-5 h-5" aria-hidden="true" /> Share
-      </button>
-      {audio.isSupported && speechLanguage && (
-        <button
-          type="button"
-          onClick={() => {
-            if (audio.isPlaying) audio.stop();
-            else
-              audio.play(
-                [
-                  article.title,
-                  articlePlainText(article.content || article.description),
-                ]
-                  .filter(Boolean)
-                  .join(". "),
-                speechLanguage,
-              );
-          }}
-        >
-          {audio.isPlaying ? (
-            <Square className="w-5 h-5" aria-hidden="true" />
-          ) : (
-            <Volume2 className="w-5 h-5" aria-hidden="true" />
-          )}
-          {audio.isPlaying ? "Stop listening" : "Listen"}
-        </button>
-      )}
-    </div>
-  );
-}
-
 const Article = ({ caId }) => {
   const navigate = useNavigate();
   const { isAuthenticated } = useAuth();
-  const isMobile = useMobileReader();
-  const [searchParams] = useSearchParams();
-  const dateParam = searchParams.get("date");
-  const backParams = new URLSearchParams();
-  if (dateParam && localDateKey(parseReaderDate(dateParam)) === dateParam)
-    backParams.set("date", dateParam);
-  if (searchParams.get("saved") === "1") backParams.set("saved", "1");
-  const backHref = `/current-affairs${backParams.size ? `?${backParams}` : ""}`;
 
   const [article, setArticle] = useState(null);
   const [quiz, setQuiz] = useState(null);
@@ -141,8 +47,6 @@ const Article = ({ caId }) => {
           signal: controller.signal,
         });
         if (controller.signal.aborted) return;
-        if (response.data?.success === false)
-          throw new Error("Failed to load article");
         const raw = response.data?.data || null;
         if (!raw) {
           setArticle(null);
@@ -160,13 +64,7 @@ const Article = ({ caId }) => {
           excerpt: a.summary || a.description || a.excerpt || "",
           summary: a.summary || a.description || a.excerpt || "",
           description: a.description || a.content || "",
-          date:
-            a.date ||
-            a.published_at ||
-            a.publishedAt ||
-            a.created_at ||
-            a.createdAt,
-          imageUrl: a.imageUrl || a.image_url || null,
+          date: a.date || a.published_at || a.created_at,
         });
       } catch (err) {
         if (controller.signal.aborted || isCancel(err)) return;
@@ -381,9 +279,7 @@ const Article = ({ caId }) => {
     const normalized =
       dateString || article?.published_at || article?.created_at;
     if (!normalized) return "";
-    const parsed = new Date(normalized);
-    if (Number.isNaN(parsed.getTime())) return "";
-    return parsed.toLocaleDateString("en-US", {
+    return new Date(normalized).toLocaleDateString("en-US", {
       year: "numeric",
       month: "long",
       day: "numeric",
@@ -414,62 +310,20 @@ const Article = ({ caId }) => {
         <meta property="og:image" content="/og-image.png" />
       </Helmet>
       {/* Header */}
-      {isMobile ? (
-        <header className="ca-reader-header">
-          <Link
-            to={backHref}
-            className="ca-reader-back"
-            aria-label="Back to Current Affairs"
-          >
-            <ArrowLeft className="w-5 h-5" aria-hidden="true" />
-          </Link>
-          <div className="ca-reader-heading">
-            <h2>Current Affairs</h2>
-            <p>Trstprep</p>
-          </div>
-          <Link
-            className="ca-reader-header-action"
-            to="/current-affairs?saved=1"
-          >
-            Saved news
-          </Link>
-          {!showQuiz && !quizUnavailable && (
-            <button
-              type="button"
-              className="ca-reader-header-action"
-              disabled={quizLoading}
-              onClick={fetchQuiz}
-            >
-              {quizLoading ? "Loading…" : "Attempt quiz"}
-            </button>
-          )}
-        </header>
-      ) : (
-        <div className="ca-detail-header">
-          <button className="ca-detail-back" onClick={() => navigate(backHref)}>
-            ← Back to Current Affairs
-          </button>
-        </div>
-      )}
+      <div className="ca-detail-header">
+        <button
+          className="ca-detail-back"
+          onClick={() => navigate("/current-affairs")}
+        >
+          ← Back to Current Affairs
+        </button>
+      </div>
 
       <div className="ca-detail-main">
         {!showQuiz ? (
           <>
             {/* Article Section */}
             <article className="ca-detail-article">
-              {isMobile && article.imageUrl && (
-                <img
-                  className="ca-reader-cover"
-                  alt=""
-                  src={article.imageUrl}
-                  width="800"
-                  height="450"
-                  decoding="async"
-                  onError={(event) => {
-                    event.currentTarget.hidden = true;
-                  }}
-                />
-              )}
               <div className="ca-detail-meta">
                 <span className="ca-detail-category">{article.category}</span>
                 <span className="ca-detail-date">
@@ -484,19 +338,14 @@ const Article = ({ caId }) => {
 
               <h1 className="ca-detail-title">{article.title}</h1>
 
-              {(!isMobile ||
-                (article.summary && article.summary !== article.content)) && (
-                <div className="ca-detail-excerpt">
-                  <p>
-                    {isMobile
-                      ? articlePlainText(article.summary)
-                      : article.summary ||
-                        article.description ||
-                        article.excerpt ||
-                        ""}
-                  </p>
-                </div>
-              )}
+              <div className="ca-detail-excerpt">
+                <p>
+                  {article.summary ||
+                    article.description ||
+                    article.excerpt ||
+                    ""}
+                </p>
+              </div>
 
               <div className="ca-detail-body">
                 <div
@@ -527,10 +376,6 @@ const Article = ({ caId }) => {
                     ))}
                   </div>
                 </div>
-              )}
-
-              {isMobile && (
-                <MobileArticleActions article={article} articleId={articleId} />
               )}
 
               {/* Quiz Button */}
@@ -671,7 +516,7 @@ const Article = ({ caId }) => {
                     </button>
                     <button
                       className="ca-quiz-btn primary"
-                      onClick={() => navigate(backHref)}
+                      onClick={() => navigate("/current-affairs")}
                     >
                       Back to Current Affairs →
                     </button>
