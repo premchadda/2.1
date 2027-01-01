@@ -41,6 +41,7 @@ import {
 import { getTestAccessType } from "../../shared/utils/entitlement";
 import {
   checkIsLiveExpired,
+  checkIsUpcoming,
   checkIsQuiz,
   isPublishedCatalogTest,
 } from "../../shared/utils/testClassification";
@@ -168,6 +169,7 @@ function TestSeries() {
           t.isPublic !== false &&
           t.is_public !== false &&
           !checkIsQuiz(t) &&
+          !checkIsUpcoming(t) &&
           !checkIsLiveExpired(t),
       );
     },
@@ -184,6 +186,8 @@ function TestSeries() {
           isPublishedCatalogTest(t, { allowScheduled: true }) &&
           t.isPublic !== false &&
           t.is_public !== false &&
+          checkIsQuiz(t) &&
+          !checkIsUpcoming(t) &&
           !checkIsLiveExpired(t),
       );
     },
@@ -1435,10 +1439,6 @@ function TestSeries() {
                       >
                         Hindi only
                       </button>
-                      <span className="ml-auto text-[11px] font-medium text-slate-400 dark:text-slate-500 tabular-nums">
-                        {liveDirectory.length} live • {quizDirectory.length}{" "}
-                        quizzes in directory
-                      </span>
                     </div>
                     <div className="relative z-10 flex items-stretch gap-3 sm:gap-4 overflow-x-auto pb-2 scrollbar-hide">
                       {filteredSeries.map((series, idx) => (

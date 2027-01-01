@@ -15,6 +15,11 @@ export const LIVE_CATEGORY_IDS = new Set([20, "20"]);
 /**
  * Checks whether a test belongs to a live test category by ID or slug.
  */
+// Series catalogs contain permanent papers only. Recognize legacy labels
+// as a fallback for cached category aggregates and empty taxonomy branches.
+export const isTransientCatalogLabel = (label) =>
+  /(^|[^a-z])(live|quiz(?:zes)?)([^a-z]|$)/i.test(String(label ?? ""));
+
 export const isLiveCategory = (test) => {
   if (!test) return false;
   const catId =

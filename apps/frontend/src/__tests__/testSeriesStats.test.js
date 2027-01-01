@@ -50,12 +50,12 @@ describe("public series inventory", () => {
       total_tests: 295,
       freeTests: 0,
       free_tests: 0,
-      testCounts: t1.testCounts,
+      testCounts: { PYPs: 213, "Full Mock Tests": 42, Sectional: 40 },
     });
     expect(getSeriesTestStats(t1, rows.slice(0, 4))).toMatchObject({
       totalTests: 295,
       freeTests: 0,
-      testCounts: t1.testCounts,
+      testCounts: { PYPs: 213, "Full Mock Tests": 42, Sectional: 40 },
     });
     expect(
       getSeriesTestStats({ ...tier2, totalTests: 63 }, rows).totalTests,
@@ -105,8 +105,6 @@ describe("public series inventory", () => {
       testCounts: {
         "Previous Year Papers (2024)": 1,
         "Full Mock Tests": 2,
-        "Live Tests": 1,
-        "Speed & Topic Quizzes": 1,
       },
     });
   });
@@ -122,6 +120,14 @@ describe("public series inventory", () => {
       },
     });
     expect(stats.totalTests).toBe(5);
+    expect(stats.testCounts).toEqual({
+      "Full Mock Tests": 3,
+      "Previous Year Papers": 2,
+    });
+    expect(stats.testTypes).toEqual([
+      "Full Mock Tests",
+      "Previous Year Papers",
+    ]);
   });
 });
 

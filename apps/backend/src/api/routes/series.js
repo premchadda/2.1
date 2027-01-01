@@ -74,12 +74,10 @@ function summarizeTests(groups) {
 
     if (group.catalog_kind === "quiz") {
       quizzes += count;
-      add("Speed & Topic Quizzes", count);
       continue;
     }
     if (group.catalog_kind === "live") {
       liveTests += count;
-      add("Live Tests", count);
       continue;
     }
 

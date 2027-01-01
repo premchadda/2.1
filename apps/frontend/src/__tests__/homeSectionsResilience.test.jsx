@@ -68,6 +68,115 @@ beforeEach(() => {
 });
 
 describe("Home section resilience", () => {
+  it("hides temporary counts on permanent cards, showing only current events in their own section", async () => {
+    getTestSeries.mockResolvedValue([
+      {
+        id: "ssc-series",
+        title: "SSC Series With Events",
+        totalTests: 3,
+        permanentTests: 3,
+        freeTests: 0,
+        testTypes: ["Full Mock Tests", "Live Tests", "Speed & Topic Quizzes"],
+        testCounts: {
+          "Full Mock Tests": 3,
+          "Live Tests": 1,
+          "Speed & Topic Quizzes": 5,
+        },
+      },
+    ]);
+    const now = Date.now();
+    const timed = (id, title, catalogKind, start, end, extra = {}) => ({
+      id,
+      title,
+      catalogKind,
+      status: "published",
+      isActive: true,
+      scheduledAt: new Date(now + start).toISOString(),
+      endTime: new Date(now + end).toISOString(),
+      ...extra,
+    });
+    testsAPI.getByTag.mockImplementation(async (tag) => ({
+      data: {
+        data:
+          tag === "live-tests"
+            ? [
+                timed(
+                  "active-live",
+                  "Current live event",
+                  "live",
+                  -60_000,
+                  60_000,
+                ),
+                timed(
+                  "past-live",
+                  "Expired live event",
+                  "live",
+                  -100_000,
+                  -60_000,
+                ),
+                timed(
+                  "future-live",
+                  "Future live event",
+                  "live",
+                  60_000,
+                  180_000,
+                ),
+                timed(
+                  "wrong-kind",
+                  "Quiz in wrong feed",
+                  "quiz",
+                  -60_000,
+                  60_000,
+                ),
+              ]
+            : [
+                timed(
+                  "active-quiz",
+                  "Current quiz event",
+                  "quiz",
+                  -60_000,
+                  60_000,
+                ),
+                timed(
+                  "past-quiz",
+                  "Expired quiz event",
+                  "quiz",
+                  -100_000,
+                  -60_000,
+                ),
+                timed(
+                  "future-quiz",
+                  "Future quiz event",
+                  "quiz",
+                  60_000,
+                  180_000,
+                ),
+                timed(
+                  "draft-quiz",
+                  "Draft quiz event",
+                  "quiz",
+                  -60_000,
+                  60_000,
+                  { status: "draft" },
+                ),
+              ],
+      },
+    }));
+    renderHome();
+    const card = await screen.findByRole("link", {
+      name: /SSC Series With Events.*3 Tests/,
+    });
+    expect(card).toHaveTextContent("Full Mock Tests");
+    expect(card).not.toHaveTextContent(/Live Tests|Speed & Topic Quizzes/);
+    expect(await screen.findByText("Current live event")).toBeInTheDocument();
+    expect(await screen.findByText("Current quiz event")).toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        /Expired (live|quiz) event|Future (live|quiz) event|Draft quiz event|Quiz in wrong feed/,
+      ),
+    ).not.toBeInTheDocument();
+  });
+
   it("shares one pending exam categories request between Home and Footer", async () => {
     getTestSeries.mockResolvedValue([]);
     let resolveCategories;

@@ -8,7 +8,6 @@ import {
   Star,
   ChevronRight,
   Medal,
-  Radio,
 } from "lucide-react";
 import { handleAvatarError } from "../../../shared/utils/avatarFallback.js";
 
@@ -21,8 +20,6 @@ export default function TestDetailsSidebar({
   rankings = [],
   suggestedSeries = [],
   totalPermanentTests = 0,
-  liveTestsCount = 0,
-  quizzesCount = 0,
   permanentFreeTestsCount = 0,
   _permanentTests = [],
 }) {
@@ -258,23 +255,6 @@ export default function TestDetailsSidebar({
               <span className="text-indigo-100">Total Tests</span>
               <span className="font-bold">{totalPermanentTests}</span>
             </div>
-            {liveTestsCount > 0 && (
-              <div className="flex justify-between items-center">
-                <span className="text-indigo-100 flex items-center gap-1.5">
-                  <Radio className="w-3.5 h-3.5 text-rose-300 animate-pulse" />
-                  Live Tests
-                </span>
-                <span className="font-bold text-rose-200">
-                  {liveTestsCount}
-                </span>
-              </div>
-            )}
-            {quizzesCount > 0 && (
-              <div className="flex justify-between items-center">
-                <span className="text-indigo-100">Quizzes</span>
-                <span className="font-bold">{quizzesCount}</span>
-              </div>
-            )}
             <div className="flex justify-between items-center">
               <span className="text-indigo-100">Free Tests</span>
               <span className="font-bold text-green-300">
@@ -295,8 +275,6 @@ TestDetailsSidebar.propTypes = {
   rankings: PropTypes.array,
   suggestedSeries: PropTypes.array,
   totalPermanentTests: PropTypes.number,
-  liveTestsCount: PropTypes.number,
-  quizzesCount: PropTypes.number,
   permanentFreeTestsCount: PropTypes.number,
   permanentTests: PropTypes.array,
 };

@@ -21,7 +21,6 @@ import {
   BarChartBig,
   MoreVertical,
   Trash2,
-  Radio,
 } from "lucide-react";
 import { useConfirm } from "../../shared/components/common/ConfirmModal";
 import { TestCard } from "../../shared/components";
@@ -48,7 +47,6 @@ import {
   invalidateDashboardCache,
 } from "../../shared/lib/enrollment.js";
 import {
-  checkIsArchivedLive,
   checkIsLive,
   checkIsLiveExpired,
   checkIsQuiz,
@@ -57,6 +55,7 @@ import {
 } from "../../shared/utils/testClassification";
 import {
   buildCategoryTree,
+  permanentCatalogCategories,
   canFilterPypYear,
   getPypRecruitmentYear,
   getPypYears,
@@ -450,7 +449,7 @@ function TestDetailsContent() {
   // Only show published/active tests to users (never draft/archived)
   const visibleTests = useMemo(() => {
     return tests.filter(
-      (test) => isPublishedCatalogTest(test) && !checkIsArchivedLive(test),
+      (test) => isPublishedCatalogTest(test) && checkIsPermanentTest(test),
     );
   }, [tests]);
 
@@ -567,17 +566,8 @@ function TestDetailsContent() {
     });
   }, [visibleTests, activeStage, allStages]);
 
-  // Permanent tests count excludes transient Live Tests / Live Quizzes
-  const permanentTests = useMemo(() => {
-    return visibleTests.filter(checkIsPermanentTest);
-  }, [visibleTests]);
-
-  const liveTestsCount = useMemo(() => {
-    return visibleTests.filter((t) => !checkIsQuiz(t) && checkIsLive(t)).length;
-  }, [visibleTests]);
-  const quizzesCount = useMemo(() => {
-    return visibleTests.filter(checkIsQuiz).length;
-  }, [visibleTests]);
+  // All permanent catalog rows use the same visibility boundary.
+  const permanentTests = visibleTests;
 
   // The full series list is loaded before rendering; server aggregate is
   // authoritative for the permanent count (including zero or > list cap).
@@ -627,9 +617,8 @@ function TestDetailsContent() {
   const categoryTreeState = useMemo(() => {
     if (!allTestCategories.length) return { roots: [], index: null };
     return buildCategoryTree({
-      categories: allTestCategories,
+      categories: permanentCatalogCategories(allTestCategories),
       tests: stageFilteredTests,
-      isLiveItem: (t) => !checkIsPermanentTest(t),
       isFreeTest: (t) => getTestAccessType(t) === "FREE",
     });
   }, [stageFilteredTests, allTestCategories]);
@@ -949,8 +938,6 @@ function TestDetailsContent() {
   // Keep the selected path valid as the tree is rebuilt (tests list changes,
   // a category is deactivated, etc.) and publish the header counts.
   useEffect(() => {
-    if (Object.keys(computedCategories).length === 0) return;
-
     // Header "Types" chips are read straight off the same tree the tabs and the
     // filtered list use. The previous implementation re-derived exclusive
     // per-root counts with its own name/slug fallback, so the chips could
@@ -1487,15 +1474,12 @@ function TestDetailsContent() {
     );
   }
 
-  // A series with only published quizzes/live tests is not empty.
-  const storedTotalTests = Number(
-    series?.allPublishedItems ??
-      totalPermanentTests + liveTestsCount + quizzesCount,
-  );
+  // Temporary event inventory must not prevent an empty permanent series
+  // from displaying its existing preparation/empty state.
   const showComingSoonBanner =
     series &&
     (series.isComingSoon ||
-      (visibleTests.length === 0 && storedTotalTests === 0));
+      (visibleTests.length === 0 && totalPermanentTests === 0));
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
@@ -1533,12 +1517,14 @@ function TestDetailsContent() {
               </div>
               <div className="flex-1">
                 <h2 className="text-sm font-semibold text-amber-800 dark:text-amber-200 mb-1">
-                  Coming Soon - Tests Under Preparation
+                  {series.isComingSoon
+                    ? "Coming Soon - Tests Under Preparation"
+                    : "No permanent tests published yet"}
                 </h2>
                 <p className="text-sm text-amber-700 dark:text-amber-300">
-                  This test series is being prepared and tests will be available
-                  shortly. We're creating comprehensive mock tests, previous
-                  year papers, and practice tests for this series.
+                  {series.isComingSoon
+                    ? "This test series is being prepared."
+                    : "This series currently has no published permanent tests."}
                 </p>
               </div>
               <div className="flex gap-2">
@@ -1639,24 +1625,6 @@ function TestDetailsContent() {
                   </span>{" "}
                   <span>Tests</span>
                 </div>
-                {liveTestsCount > 0 && (
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <Radio className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-rose-500 animate-pulse" />
-                    <span className="font-bold text-slate-900 dark:text-white">
-                      {liveTestsCount}
-                    </span>{" "}
-                    <span>Live Tests</span>
-                  </div>
-                )}
-                {quizzesCount > 0 && (
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <Flame className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-500" />
-                    <span className="font-bold text-slate-900 dark:text-white">
-                      {quizzesCount}
-                    </span>
-                    <span>Quizzes</span>
-                  </div>
-                )}
                 <div className="flex items-center gap-1.5 shrink-0">
                   <Users className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-indigo-500 dark:text-indigo-400" />
                   <span className="font-bold text-slate-900 dark:text-white">
@@ -2332,8 +2300,6 @@ function TestDetailsContent() {
             rankings={rankings}
             suggestedSeries={suggestedSeries}
             totalPermanentTests={totalPermanentTests}
-            liveTestsCount={liveTestsCount}
-            quizzesCount={quizzesCount}
             permanentFreeTestsCount={permanentFreeTestsCount}
             series={series}
             permanentTests={permanentTests}

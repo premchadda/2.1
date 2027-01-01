@@ -16,7 +16,13 @@ import StatsSection from "./home/StatsSection";
 import FeaturedExams from "./home/FeaturedExams";
 const HomeSections = lazy(() => import("./home/HomeSections"));
 import { useDraggableScroll } from "../../shared/hooks/useDraggableScroll";
-import { checkIsLiveExpired } from "../../shared/utils/testClassification";
+import {
+  checkIsLive,
+  checkIsLiveExpired,
+  checkIsQuiz,
+  checkIsUpcoming,
+  isPublishedCatalogTest,
+} from "../../shared/utils/testClassification";
 import { dedupeById } from "../../shared/utils/dedupeById";
 import { getPublicTestimonials } from "../../shared/utils/publicCatalog";
 import { publicExamCategoriesQuery } from "../../shared/lib/publicExamCategoriesQuery";
@@ -255,11 +261,28 @@ function Home() {
   const platformStats = statsQuery.data;
   const liveTests = useMemo(() => {
     const raw = liveQuery.data || [];
-    return dedupeById(raw.filter((t) => !checkIsLiveExpired(t))).slice(0, 3);
+    return dedupeById(
+      raw.filter(
+        (t) =>
+          isPublishedCatalogTest(t, { allowScheduled: true }) &&
+          checkIsLive(t) &&
+          !checkIsQuiz(t) &&
+          !checkIsUpcoming(t) &&
+          !checkIsLiveExpired(t),
+      ),
+    ).slice(0, 3);
   }, [liveQuery.data]);
   const freeQuizzes = useMemo(() => {
     const raw = quizzesQuery.data || [];
-    return dedupeById(raw.filter((q) => !checkIsLiveExpired(q))).slice(0, 3);
+    return dedupeById(
+      raw.filter(
+        (q) =>
+          isPublishedCatalogTest(q, { allowScheduled: true }) &&
+          checkIsQuiz(q) &&
+          !checkIsUpcoming(q) &&
+          !checkIsLiveExpired(q),
+      ),
+    ).slice(0, 3);
   }, [quizzesQuery.data]);
   const testimonials = useMemo(() => {
     const raw = testimonialsQuery.data || [];
