@@ -318,25 +318,25 @@ export default function TopperComparisonSection({
                     <p className="text-[11px] font-black text-emerald-600 dark:text-emerald-400">
                       {r.accuracy !== null ? `${Math.round(r.accuracy)}%` : "—"}
                     </p>
-                    <p className="text-[9px] text-slate-400">Acc</p>
+                    <p className="text-[9px] font-medium text-slate-600 dark:text-slate-400">Acc</p>
                   </div>
                   <div className="rounded-lg bg-white dark:bg-slate-900 py-1 border border-slate-300 dark:border-slate-700">
                     <p className="text-[11px] font-black text-emerald-600 dark:text-emerald-400">
                       {r.correct !== null ? r.correct : "—"}
                     </p>
-                    <p className="text-[9px] text-slate-400">Right</p>
+                    <p className="text-[9px] font-medium text-slate-600 dark:text-slate-400">Right</p>
                   </div>
                   <div className="rounded-lg bg-white dark:bg-slate-900 py-1 border border-slate-300 dark:border-slate-700">
                     <p className="text-[11px] font-black text-rose-600 dark:text-rose-400">
                       {r.wrong !== null ? r.wrong : "—"}
                     </p>
-                    <p className="text-[9px] text-slate-400">Wrong</p>
+                    <p className="text-[9px] font-medium text-slate-600 dark:text-slate-400">Wrong</p>
                   </div>
                   <div className="rounded-lg bg-white dark:bg-slate-900 py-1 border border-slate-300 dark:border-slate-700">
                     <p className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
                       {r.timeSpent !== null ? fmtSec(r.timeSpent) : "—"}
                     </p>
-                    <p className="text-[9px] text-slate-400">
+                    <p className="text-[9px] font-medium text-slate-600 dark:text-slate-400">
                       {selectedScope === "overall"
                         ? "Elapsed Time"
                         : "Section Time"}

@@ -106,12 +106,12 @@ export default function RankPredictorCard({ sectionRef, result, maxScore }) {
           {/* Summary Pills */}
           <div className="grid grid-cols-3 gap-2 sm:gap-3 tabular-nums">
             <div className="rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 p-2.5 sm:p-3 text-center">
-              <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                 {isSimulating ? "Target Score" : "Your Score"}
               </p>
               <p className="text-base sm:text-lg font-black text-slate-900 dark:text-white font-mono mt-0.5">
                 {Number(displayScore).toFixed(1)}
-                <span className="text-xs text-slate-400 font-semibold">
+                <span className="text-xs text-slate-600 dark:text-slate-400 font-semibold">
                   /{safeMaxScore}
                 </span>
               </p>
@@ -228,7 +228,7 @@ export default function RankPredictorCard({ sectionRef, result, maxScore }) {
               />
 
               {/* Ruler Tick Marks */}
-              <div className="relative flex justify-between mt-1 px-0.5 text-[10px] font-mono font-semibold text-slate-400 dark:text-slate-500 tabular-nums select-none">
+              <div className="relative flex justify-between mt-1 px-0.5 text-[10px] font-mono font-semibold text-slate-600 dark:text-slate-400 tabular-nums select-none">
                 {ticks.map((tick, i) => (
                   <div
                     key={tick.pct}
