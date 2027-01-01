@@ -706,15 +706,31 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
     const response = await fetch(`${base}/api/admin/tests/55`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title: "CGL live draft", examId: 1 }),
+      body: JSON.stringify({
+        title: "CGL live draft",
+        examId: 1,
+        type: "live-tests",
+        isLive: true,
+        scheduledAt: "2099-01-02T05:57:00.000Z",
+      }),
     });
     expect(response.status).toBe(200);
     expect(mockUpdateById).toHaveBeenCalledWith(
       "tests",
       55,
-      expect.objectContaining({ exam_id: 1, status: "draft" }),
+      expect.objectContaining({
+        exam_id: 1,
+        status: "draft",
+        is_live: true,
+        type: "live-tests",
+      }),
       expect.any(Object),
     );
+    expect(
+      mockPoolQuery.mock.calls.some(([sql]) =>
+        String(sql).includes("INSERT INTO live_tests"),
+      ),
+    ).toBe(false);
   });
 
   it("admin-tests: preserves draft status on PUT, keeps is_active=true on bulk draft, clones foreign sections, and invalidates caches", async () => {
@@ -774,7 +790,7 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
         "UPDATE tests SET status = $1::varchar, is_active = $2",
       ),
     );
-    expect(bulkSqlCall[0]).toContain("CASE WHEN $1::varchar = 'draft'");
+    expect(bulkSqlCall[0]).not.toContain("is_live =");
     expect(bulkSqlCall[1]).toEqual(["draft", true, [1, 2]]);
   });
 

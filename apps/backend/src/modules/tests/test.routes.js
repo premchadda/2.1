@@ -354,7 +354,7 @@ const EXACT_SERIES_LOOKUP_SQL = `
        OR ($3::text IS NOT NULL AND slug = $3))
     ORDER BY id ASC LIMIT 1
 `;
-const PUBLIC_SERIES_TESTS = publicCatalogVisibility();
+const PUBLIC_SERIES_TESTS = publicCatalogVisibility("", { allowLiveStatus: true, allowScheduledStatus: true });
 
 // Count and bounded page share the statement snapshot. The outer preserved
 // row carries the count even when the requested page is out of range.
@@ -496,7 +496,7 @@ router.get(
     try {
       const { tag } = req.params;
       const conditions = [
-        publicCatalogVisibility("", { allowLiveStatus: true }),
+        publicCatalogVisibility("", { allowLiveStatus: true, allowScheduledStatus: true }),
       ];
       const params = [];
       const addParam = (value) => {

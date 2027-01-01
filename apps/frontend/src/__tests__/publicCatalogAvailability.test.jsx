@@ -287,9 +287,7 @@ describe("published catalog presentation", () => {
       screen.queryByText("No tests found in this category"),
     ).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Mock Tests/ }));
-    expect(
-      screen.getByText("No tests found in this category"),
-    ).toBeInTheDocument();
+    expect(screen.getByText("Mock tests coming soon")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /PYPs 1/ }));
     expect(screen.getByText("Real 2022 PYP")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Full Paper PYPs/ }));
@@ -429,6 +427,84 @@ describe("published catalog presentation", () => {
     expect(
       screen.queryByText(/Coming Soon - Tests Under Preparation/i),
     ).not.toBeInTheDocument();
+  });
+
+  it("keeps empty mocks visible and shows only scheduled public events in a separate tab", async () => {
+    api.get.mockResolvedValue({ data: { data: [] } });
+    catalog.getTestSeries.mockResolvedValue([]);
+    catalog.getTopPerformers.mockResolvedValue([]);
+    catalog.getUserAnalytics.mockResolvedValue(null);
+    catalog.getTestSeriesById.mockResolvedValue({
+      _id: 17,
+      title: "Scheduled series",
+      permanentTests: 0,
+      freeTests: 0,
+    });
+    catalog.getTestCategories.mockResolvedValue([
+      { id: 12, name: "Mock Tests", slug: "mock-tests", isActive: true },
+      { id: 20, name: "Live Tests", slug: "live-tests", isActive: true },
+      { id: 21, parentId: 12, name: "Full Mock Tests", slug: "full-mocks" },
+      { id: 22, parentId: 12, name: "Sectional Tests", slug: "sectional" },
+      { id: 23, parentId: 12, name: "Mini Tests", slug: "mini" },
+    ]);
+    const start = new Date(Date.now() + 86400000).toISOString();
+    const scheduled = {
+      id: 1,
+      title: "Tomorrow's live mock",
+      testCategoryId: 21,
+      type: "live-tests",
+      status: "scheduled",
+      scheduledAt: start,
+      duration: 60,
+    };
+    catalog.getTestsBySeriesId.mockResolvedValue([
+      scheduled,
+      {
+        ...scheduled,
+        id: 7,
+        title: "Scheduled live sectional",
+        testCategoryId: 22,
+      },
+      { ...scheduled, id: 8, title: "Scheduled live mini", testCategoryId: 23 },
+      { ...scheduled, id: 2, title: "Hidden draft event", status: "draft" },
+      {
+        ...scheduled,
+        id: 3,
+        title: "Hidden expired event",
+        status: "published",
+        scheduledAt: new Date(Date.now() - 86400000).toISOString(),
+      },
+      {
+        ...scheduled,
+        id: 4,
+        title: "Hidden unscheduled event",
+        scheduledAt: null,
+      },
+      { ...scheduled, id: 5, title: "Hidden inactive event", isActive: false },
+    ]);
+    renderSeries();
+    await screen.findByRole("heading", { name: "Scheduled series" });
+    expect(
+      screen.getByRole("button", { name: /^Mock Tests 0$/ }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Mock tests coming soon")).toBeInTheDocument();
+    expect(screen.queryByText("Tomorrow's live mock")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Live Tests/ }));
+    expect(
+      screen.getByRole("region", { name: "Scheduled live events" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Tomorrow's live mock")).toBeInTheDocument();
+    expect(screen.getByText("Scheduled live sectional")).toBeInTheDocument();
+    expect(screen.getByText("Scheduled live mini")).toBeInTheDocument();
+    expect(screen.queryByText(/Hidden .* event/)).not.toBeInTheDocument();
+    const counts = within(
+      screen.getByRole("group", { name: "Published series counts" }),
+    );
+    expect(
+      counts.getByText("Tests", { exact: true }).parentElement,
+    ).toHaveTextContent(/^0\s*Tests$/);
+    fireEvent.click(screen.getByRole("button", { name: /^Mock Tests 0$/ }));
+    expect(screen.getByText("Mock tests coming soon")).toBeInTheDocument();
   });
 
   it("does not replace absent assessment metrics or real zeroes with defaults", () => {

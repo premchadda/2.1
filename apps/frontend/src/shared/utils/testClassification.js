@@ -221,6 +221,30 @@ const getExplicitScheduleStartDate = (test) => {
   );
 };
 
+// Series details advertise only explicitly scheduled, public events until
+// their scheduled end. A creation/publication date is not a schedule.
+export const getPublicScheduledEventEnd = (test, now = Date.now()) => {
+  if (
+    !isPublishedCatalogTest(test, { allowScheduled: true }) ||
+    !(checkIsLive(test) || checkIsQuiz(test))
+  )
+    return null;
+  const rawStart = getExplicitScheduleStartDate(test);
+  if (!rawStart) return null;
+  const start = new Date(rawStart).getTime();
+  if (!Number.isFinite(start)) return null;
+  const rawEnd = getTestEndDate(test);
+  const duration = Number(
+    test.duration ?? test.durationMinutes ?? test.duration_minutes,
+  );
+  const end = rawEnd
+    ? new Date(rawEnd).getTime()
+    : Number.isFinite(duration) && duration > 0
+      ? start + duration * 60_000
+      : NaN;
+  return Number.isFinite(end) && end > start && end > now ? end : null;
+};
+
 export const getEffectiveTestEndDate = (test) => {
   const endDate = getTestEndDate(test);
   if (endDate) {

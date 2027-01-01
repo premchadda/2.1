@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HelmetProvider } from "react-helmet-async";
 import { MemoryRouter } from "react-router-dom";
 import LiveTests from "../pages/tests/LiveTests";
+import ActualTestCard from "../shared/components/test/TestCard.jsx";
 
 vi.mock("../shared/providers/AuthContext", () => ({
   useAuth: () => ({ user: null }),
@@ -41,11 +42,11 @@ vi.mock("../shared/lib/dataService.js", () => ({
   },
 }));
 
-const mountRoster = (client) =>
+const mountRoster = (client, url = "/live-tests") =>
   render(
     <QueryClientProvider client={client}>
       <HelmetProvider>
-        <MemoryRouter>
+        <MemoryRouter initialEntries={[url]}>
           <LiveTests />
         </MemoryRouter>
       </HelmetProvider>
@@ -53,6 +54,63 @@ const mountRoster = (client) =>
   );
 
 describe("Live Tests directory", () => {
+  it("labels a registered future live paper Scheduled, never Attempt Now", () => {
+    render(
+      <MemoryRouter>
+        <ActualTestCard
+          test={{
+            id: 12,
+            title: "Future registered test",
+            type: "live-tests",
+            isLive: true,
+            isPro: false,
+            totalQuestions: 100,
+            totalMarks: 200,
+            duration: 60,
+            scheduledAt: new Date(Date.now() + 3600000).toISOString(),
+          }}
+          user={{ id: 7 }}
+          isRegistered
+          onRegister={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText("SCHEDULED", { exact: true })).toBeInTheDocument();
+    expect(screen.getByText(/Registered/)).toBeInTheDocument();
+    expect(screen.queryByText(/Attempt Now|LIVE TEST/)).not.toBeInTheDocument();
+  });
+
+  it("opens the upcoming schedule directly from a series event link", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    client.setQueryData(
+      ["live-tests"],
+      [
+        {
+          id: "scheduled",
+          title: "Scheduled CGL mains mock",
+          status: "scheduled",
+          isLive: true,
+          scheduledAt: new Date(Date.now() + 86400000).toISOString(),
+          duration: 60,
+        },
+      ],
+    );
+    const view = mountRoster(client, "/live-tests?tab=tests&when=upcoming");
+    try {
+      expect(
+        await screen.findByText("Scheduled CGL mains mock"),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: /Upcoming 1/i }),
+      ).toHaveAttribute("aria-pressed", "true");
+    } finally {
+      view.unmount();
+      client.clear();
+    }
+  });
+
   it("uses exam array results, dedupes roster labels, and filters by the displayed exam", async () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },

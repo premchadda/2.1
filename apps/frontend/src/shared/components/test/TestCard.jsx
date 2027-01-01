@@ -190,8 +190,9 @@ const getTestBadges = (
 ) => {
   const badges = [];
   const isExpired = checkIsLiveExpired(test);
-  const isLive = (isLiveParam ?? checkIsLive(test)) && !isExpired;
   const isUpcoming = isUpcomingParam ?? checkIsUpcoming(test);
+  const isLive =
+    (isLiveParam ?? checkIsLive(test)) && !isExpired && !isUpcoming;
   const isFree = isFreeParam;
 
   if (isQuizItem) {
@@ -227,8 +228,8 @@ const getTestCtaType = (test, hasAccess, isLive, isUpcoming, isQuizItem) => {
   // Check if live test has expired
   if (checkIsLiveExpired(test)) return "expired";
 
-  if (isLive) return isQuizItem ? "join_quiz" : "join";
   if (isUpcoming) return "register";
+  if (isLive) return isQuizItem ? "join_quiz" : "join";
   return "start";
 };
 
@@ -312,8 +313,8 @@ function TestCard({
     test.type === "quiz";
 
   // Test status
-  const isLive = checkIsLive(test);
   const isUpcoming = checkIsUpcoming(test);
+  const isLive = checkIsLive(test) && !isUpcoming && !checkIsLiveExpired(test);
 
   // Canonical entitlement resolution (Series & Test access)
   const entitlement = useMemo(() => {
@@ -549,7 +550,7 @@ function TestCard({
     }
 
     // 6. Live Now (Active Contest Window)
-    if (isLive || (isLiveTest && !isUpcoming && !isExpired)) {
+    if (!isUpcoming && (isLive || (isLiveTest && !isExpired))) {
       if (isUserRegistered) {
         return {
           type: isQuizItem ? "attempt_quiz" : "attempt_now",

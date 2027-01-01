@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Helmet } from "react-helmet-async";
@@ -46,6 +46,7 @@ const normalizeExamFilter = (value) =>
     .trim();
 
 const VALID_FORMATS = new Set(["tests", "quizzes"]);
+const VALID_WINDOWS = new Set(["active", "upcoming", "past"]);
 
 // The raw live roster carries both numeric and UUID fields; the quiz DTO may
 // carry only the numeric ID or a prefixed public ID. Use the stable internal
@@ -72,7 +73,15 @@ export default function LiveTests({ defaultFormat = "tests" }) {
     : defaultFormat;
 
   // State
-  const [activeTab, setActiveTab] = useState("active"); // 'active' | 'upcoming' | 'past'
+  const urlWindow = searchParams.get("when");
+  const [activeTab, setActiveTab] = useState(
+    VALID_WINDOWS.has(urlWindow) ? urlWindow : "active",
+  );
+  const windowChosen = useRef(VALID_WINDOWS.has(urlWindow));
+  const chooseWindow = (next) => {
+    windowChosen.current = true;
+    setActiveTab(next);
+  };
   const [formatFilter, setFormatFilter] = useState(initialFormat); // 'tests' | 'quizzes'
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedExam, setSelectedExam] = useState("all");
@@ -80,6 +89,13 @@ export default function LiveTests({ defaultFormat = "tests" }) {
   const [registeringId, setRegisteringId] = useState(null);
   const [registeredTests, setRegisteredTests] = useState(() => new Set());
   const [scheduleRevision, setScheduleRevision] = useState(0);
+
+  useEffect(() => {
+    if (VALID_WINDOWS.has(urlWindow)) {
+      windowChosen.current = true;
+      setActiveTab(urlWindow);
+    }
+  }, [urlWindow]);
 
   // Sync format filter when navigating between /live-tests and /quizzes
   useEffect(() => {
@@ -390,6 +406,16 @@ export default function LiveTests({ defaultFormat = "tests" }) {
       pastTests: past,
     };
   }, [directoryItems, scheduleRevision]);
+
+  // A scheduled test should be discoverable from the directory's default
+  // view when there is no running event. Never override an explicit tab choice.
+  useEffect(() => {
+    if (windowChosen.current) return;
+    const matchesFormat = (test) =>
+      isQuiz(test) === (formatFilter === "quizzes");
+    if (liveTests.some(matchesFormat)) setActiveTab("active");
+    else if (upcomingTests.some(matchesFormat)) setActiveTab("upcoming");
+  }, [liveTests, upcomingTests, formatFilter, isQuiz]);
 
   // Count tests vs quizzes for the currently selected active tab
   const formatCounts = useMemo(() => {
@@ -776,7 +802,7 @@ export default function LiveTests({ defaultFormat = "tests" }) {
                     key={tab.id}
                     type="button"
                     aria-pressed={isActive}
-                    onClick={() => setActiveTab(tab.id)}
+                    onClick={() => chooseWindow(tab.id)}
                     className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap transition-all motion-reduce:transition-none shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
                       isActive
                         ? "bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 shadow-sm"
@@ -995,7 +1021,7 @@ export default function LiveTests({ defaultFormat = "tests" }) {
             }
             onReset={hasActiveFilters ? handleResetFilters : null}
             onNavigate={() =>
-              setActiveTab(activeTab === "active" ? "upcoming" : "active")
+              chooseWindow(activeTab === "active" ? "upcoming" : "active")
             }
             ctaText={activeTab === "active" ? "View Upcoming" : "View Live Now"}
           />

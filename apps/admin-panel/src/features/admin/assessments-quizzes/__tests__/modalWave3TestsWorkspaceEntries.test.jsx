@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import TestsManager from "../TestsManager";
+import { ValidationError } from "@trstprep/shared-config";
 const mocks = vi.hoisted(() => {
   const categories = [
     { id: 1, categoryId: "cat-1", label: "SSC", slug: "ssc" },
@@ -22,6 +23,7 @@ const mocks = vi.hoisted(() => {
     bulkUploadTests: vi.fn(),
     bulkStatusTests: vi.fn(),
     unpublishTest: vi.fn(),
+    publishTest: vi.fn(),
     shufflePreviewTest: vi.fn(),
     categories,
     exams,
@@ -35,6 +37,7 @@ vi.mock("../../../../shared/lib/dataService", () => ({
     bulkUploadTests: mocks.bulkUploadTests,
     bulkStatusTests: mocks.bulkStatusTests,
     unpublishTest: mocks.unpublishTest,
+    publishTest: mocks.publishTest,
     shufflePreviewTest: mocks.shufflePreviewTest,
   },
 }));
@@ -165,6 +168,38 @@ describe("test workspace public modal entries", () => {
     expect(dialog).not.toBeInTheDocument();
     expect(shuffle).toHaveFocus();
   });
+  it("shows actual wrapped publication blockers and keeps the paper draft", async () => {
+    mocks.publishTest.mockRejectedValue(
+      new ValidationError("Cannot publish: validation failed", {
+        code: "VALIDATION_FAILED",
+        errors: [
+          {
+            field: "totalQuestions",
+            message: "Test must have totalQuestions > 0 before publishing",
+          },
+          {
+            field: "totalMarks",
+            message: "Test must have totalMarks > 0 before publishing",
+          },
+        ],
+      }),
+    );
+    const { workspace } = await openWorkspace();
+    fireEvent.click(
+      within(workspace).getByRole("button", { name: "Publish", exact: true }),
+    );
+    expect(
+      await screen.findByText(/totalQuestions: Test must have totalQuestions/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/totalMarks: Test must have totalMarks/),
+    ).toBeInTheDocument();
+    expect(
+      within(workspace).getByRole("button", { name: "Publish", exact: true }),
+    ).toBeInTheDocument();
+    expect(mocks.publishTest).toHaveBeenCalledTimes(1);
+  });
+
   it("uses the server's current version after bulk publish, then unpublishes safely", async () => {
     let current = test;
     const baseGet = mocks.get.getMockImplementation();

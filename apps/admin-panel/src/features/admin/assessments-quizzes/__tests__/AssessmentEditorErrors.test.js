@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { ValidationError } from "@trstprep/shared-config";
 import { editorErrorMessages } from "../components/assessmentEditorState.js";
 
 describe("assessment save errors", () => {
@@ -15,6 +16,27 @@ describe("assessment save errors", () => {
     };
     expect(editorErrorMessages({ response }, "fallback")).toEqual([
       "examId: examId must be a string",
+    ]);
+  });
+
+  it("extracts actual interceptor-wrapped publication errors", () => {
+    const error = new ValidationError("Cannot publish: validation failed", {
+      success: false,
+      code: "VALIDATION_FAILED",
+      errors: [
+        {
+          field: "totalQuestions",
+          message: "Test must have totalQuestions > 0 before publishing",
+        },
+        {
+          field: "totalMarks",
+          message: "Test must have totalMarks > 0 before publishing",
+        },
+      ],
+    });
+    expect(editorErrorMessages(error, "fallback")).toEqual([
+      "totalQuestions: Test must have totalQuestions > 0 before publishing",
+      "totalMarks: Test must have totalMarks > 0 before publishing",
     ]);
   });
 

@@ -904,6 +904,13 @@ export default function TestFormModal({
                         );
                       })}
                     </div>
+                    {formData.isLive && (
+                      <p className="text-[11px] text-gray-600 dark:text-gray-400 mt-1">
+                        Live is a scheduled delivery mode. Choose the Full Mock,
+                        Sectional or Mini Test format in the subcategory below.
+                        Drafts remain private until scheduled or published.
+                      </p>
+                    )}
                     {editingId && !selectedTabId && (
                       <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-1">
                         No category group resolved from this test — pick one to
