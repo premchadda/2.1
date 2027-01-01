@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from "react";
 import { logger } from "@trstprep/shared-config";
 import { useParams, useNavigate, Link } from "react-router-dom";
 import { Users } from "lucide-react";
-import { apiClient } from "../../shared/lib/dataService";
+import { getPypCatalogResponse } from "../../shared/lib/pypAPI.js";
 import Breadcrumb from "../../shared/components/common/Breadcrumb";
 import { AnimatedHero } from "../../shared/components";
 import WhyAttemptRow from "./components/WhyAttemptRow";
@@ -27,6 +27,12 @@ function PypsLanding() {
   const [exams, setExams] = useState([]);
   const [loadingCats, setLoadingCats] = useState(true);
   const [loadingExams, setLoadingExams] = useState(false);
+  const [categoryError, setCategoryError] = useState(false);
+  const [examError, setExamError] = useState(false);
+  const [categoriesRun, setCategoriesRun] = useState(0);
+  const [examsRun, setExamsRun] = useState(0);
+  // Scope visible exam counts to the category that produced them.
+  const [examsCategory, setExamsCategory] = useState(null);
   const [stats, setStats] = useState({
     totalPapers: 0,
     totalAttemptsFormatted: "0",
@@ -37,17 +43,29 @@ function PypsLanding() {
   // Fetch categories (L1 data)
   const fetchCategories = useCallback(async (signal) => {
     setLoadingCats(true);
+    setCategoryError(false);
     try {
-      const res = await apiClient.get(`/api/pyps/categories`, { signal });
+      const res = await getPypCatalogResponse("/api/pyps/categories", {
+        signal,
+      });
       if (signal?.aborted) return;
-      setCategories(res.data?.data || []);
+      if (
+        res.data?.success === false ||
+        !Array.isArray(res.data?.data) ||
+        !Number.isSafeInteger(res.data?.totalPapers) ||
+        res.data.totalPapers < 0
+      ) {
+        throw new Error("Invalid PYP categories response");
+      }
+      setCategories(res.data.data);
       setStats({
-        totalPapers: res.data?.totalPapers || 0,
-        totalAttemptsFormatted: res.data?.totalAttemptsFormatted || "0",
+        totalPapers: res.data.totalPapers,
+        totalAttemptsFormatted: res.data.totalAttemptsFormatted ?? "—",
       });
     } catch (error) {
       if (error.name === "AbortError" || signal?.aborted) return;
       logger.error("PYP categories fetch error:", error);
+      setCategoryError(true);
     } finally {
       if (!signal?.aborted) setLoadingCats(false);
     }
@@ -60,16 +78,24 @@ function PypsLanding() {
       return;
     }
     setLoadingExams(true);
+    setExamError(false);
     try {
-      const res = await apiClient.get(`/api/pyps/categories/${catSlug}/exams`, {
-        signal,
-      });
+      const res = await getPypCatalogResponse(
+        `/api/pyps/categories/${encodeURIComponent(catSlug)}/exams`,
+        { signal },
+      );
       if (signal?.aborted) return;
-      setExams(res.data?.data || []);
+      if (res.data?.success === false || !Array.isArray(res.data?.data)) {
+        throw new Error("Invalid PYP exams response");
+      }
+      setExams(res.data.data);
+      setExamsCategory(catSlug);
       setFadeKey((k) => k + 1);
     } catch (error) {
       if (error.name === "AbortError" || signal?.aborted) return;
       logger.error("PYP category exams fetch error:", error);
+      setExamError(true);
+      setExamsCategory(catSlug);
       setExams([]);
     } finally {
       if (!signal?.aborted) setLoadingExams(false);
@@ -80,14 +106,14 @@ function PypsLanding() {
     const controller = new AbortController();
     fetchCategories(controller.signal);
     return () => controller.abort();
-  }, [fetchCategories]);
+  }, [fetchCategories, categoriesRun]);
 
   // If URL has /pyps/:slug, treat known category slugs as category filters.
   // Unknown slugs are handled below as canonical exam detail URLs.
   useEffect(() => {
     const controller = new AbortController();
 
-    if (loadingCats) {
+    if (loadingCats || categoryError) {
       return () => controller.abort();
     }
 
@@ -108,6 +134,8 @@ function PypsLanding() {
   }, [
     categorySlug,
     categories,
+    categoryError,
+    examsRun,
     fetchExams,
     loadingCats,
     navigate,
@@ -240,8 +268,32 @@ function PypsLanding() {
     );
   }
 
+  if (categoryError) {
+    // A failed category lookup does not establish that the catalog is empty
+    // or that a category slug is an exam slug.
+    return (
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 p-6">
+        <div
+          role="alert"
+          className="max-w-md mx-auto p-6 text-center bg-white dark:bg-gray-800 rounded-xl"
+        >
+          <h1 className="font-bold">
+            Previous year papers could not be loaded
+          </h1>
+          <button
+            type="button"
+            onClick={() => setCategoriesRun((run) => run + 1)}
+            className="mt-4 px-4 py-2 rounded-lg bg-indigo-600 text-white"
+          >
+            Retry
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (categorySlug && !selectedCat) {
-    return <PypsExam examSlug={categorySlug} />;
+    return <PypsExam key={categorySlug} examSlug={categorySlug} />;
   }
 
   return (
@@ -268,7 +320,7 @@ function PypsLanding() {
       >
         <div className="flex flex-wrap gap-2 mt-2">
           <div className="bg-white/20 backdrop-blur-md px-3 py-1.5 rounded-lg text-white text-xs font-bold">
-            {stats.totalPapers}+ {stats.totalPapers === 1 ? "Paper" : "Papers"}
+            {stats.totalPapers} {stats.totalPapers === 1 ? "Paper" : "Papers"}
           </div>
           <div className="bg-white/20 backdrop-blur-md px-3 py-1.5 rounded-lg text-white text-xs font-bold">
             {categories.length} Exam{" "}
@@ -385,7 +437,7 @@ function PypsLanding() {
                   Choose a category from the left to browse its exams
                 </p>
               </div>
-            ) : exams.length === 0 && loadingExams ? (
+            ) : loadingExams || examsCategory !== categorySlug ? (
               <div
                 className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden"
                 role="status"
@@ -419,6 +471,20 @@ function PypsLanding() {
                     </div>
                   ))}
                 </div>
+              </div>
+            ) : examError ? (
+              <div
+                role="alert"
+                className="bg-white rounded-xl border border-gray-200 p-6 text-center"
+              >
+                <h3 className="text-sm font-bold">Exams could not be loaded</h3>
+                <button
+                  type="button"
+                  onClick={() => setExamsRun((run) => run + 1)}
+                  className="mt-3 px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold"
+                >
+                  Retry
+                </button>
               </div>
             ) : exams.length === 0 ? (
               <div className="bg-white rounded-xl border border-dashed border-gray-200 p-4 sm:p-6 text-center">

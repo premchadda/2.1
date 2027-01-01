@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HelmetProvider } from "react-helmet-async";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -326,6 +326,94 @@ describe("published catalog presentation", () => {
       await screen.findByRole("heading", { name: "Published series" }),
     ).toBeInTheDocument();
     expect(catalog.getTestsBySeriesId).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps permanent, live and quiz counts separate and hides non-public rows", async () => {
+    api.get.mockResolvedValue({ data: { data: [] } });
+    catalog.getTestSeries.mockResolvedValue([]);
+    catalog.getTopPerformers.mockResolvedValue([]);
+    catalog.getUserAnalytics.mockResolvedValue(null);
+    catalog.getTestSeriesById.mockResolvedValue({
+      _id: 17,
+      id: "test-series",
+      title: "Mixed published series",
+      totalTests: 99,
+      permanentTests: 0,
+      freeTests: 0,
+      allPublishedItems: 2,
+    });
+    catalog.getTestCategories.mockResolvedValue([
+      { id: 12, name: "Mock Tests", slug: "mock-tests", isActive: true },
+      { id: 13, name: "Quizzes", slug: "quizzes", isActive: true },
+      { id: 20, name: "Live Tests", slug: "live-tests", isActive: true },
+    ]);
+    catalog.getTestsBySeriesId.mockResolvedValue([
+      {
+        id: 1,
+        title: "Published timed quiz",
+        testType: "quiz",
+        isLive: true,
+        testCategoryId: 13,
+        status: "published",
+      },
+      {
+        id: 2,
+        title: "Scheduled public live test",
+        isLive: true,
+        testCategoryId: 20,
+        status: "active",
+      },
+      {
+        id: 3,
+        title: "Hidden draft",
+        testCategoryId: 12,
+        status: "draft",
+        isActive: true,
+      },
+      {
+        id: 4,
+        title: "Hidden inactive",
+        testCategoryId: 12,
+        status: "published",
+        isActive: false,
+      },
+      {
+        id: 5,
+        title: "Hidden deleted",
+        testCategoryId: 12,
+        status: "published",
+        is_deleted: true,
+      },
+      {
+        id: 6,
+        title: "Hidden unknown status",
+        testCategoryId: 12,
+        status: "pending",
+        isActive: true,
+      },
+    ]);
+    renderSeries();
+    await screen.findByRole("heading", { name: "Mixed published series" });
+    const counts = within(
+      screen.getByRole("group", { name: "Published series counts" }),
+    );
+    expect(
+      counts.getByText("Tests", { exact: true }).parentElement,
+    ).toHaveTextContent(/^0\s*Tests$/);
+    expect(
+      counts.getByText("Live Tests", { exact: true, selector: "span" })
+        .parentElement,
+    ).toHaveTextContent(/^1\s*Live Tests$/);
+    expect(
+      counts.getByText("Quizzes", { exact: true, selector: "span" })
+        .parentElement,
+    ).toHaveTextContent(/^1\s*Quizzes$/);
+    expect(
+      screen.queryByText(/Hidden (draft|inactive|deleted|unknown)/),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/Coming Soon - Tests Under Preparation/i),
+    ).not.toBeInTheDocument();
   });
 
   it("does not replace absent assessment metrics or real zeroes with defaults", () => {

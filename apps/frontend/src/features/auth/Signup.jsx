@@ -547,8 +547,8 @@ function Signup() {
                 {[
                   `${
                     platformStats.mockTests > 0
-                      ? `${platformStats.mockTests.toLocaleString()} Free Mock Tests`
-                      : "Free Mock Tests"
+                      ? `${platformStats.mockTests.toLocaleString()} Mock Tests`
+                      : "Mock Tests"
                   }`,
                   "Detailed Performance Analysis",
                   "All India Ranking",

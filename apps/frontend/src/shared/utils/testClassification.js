@@ -35,9 +35,49 @@ export const isLiveCategory = (test) => {
   );
 };
 
+// Read-only public catalog eligibility. Legacy rows with no status are
+// supported, but explicitly hidden/deleted rows never contribute to counts.
+export const isPublishedCatalogTest = (
+  test,
+  { allowScheduled = false } = {},
+) => {
+  if (
+    !test ||
+    test.isActive === false ||
+    test.is_active === false ||
+    test.isDeleted === true ||
+    test.is_deleted === true ||
+    test.isPublic === false ||
+    test.is_public === false
+  )
+    return false;
+  const status = String(test.status ?? "")
+    .trim()
+    .toLowerCase();
+  return (
+    !status ||
+    status === "published" ||
+    status === "active" ||
+    (allowScheduled && (status === "scheduled" || status === "live"))
+  );
+};
+
+const catalogKindOf = (test) =>
+  String(test?.catalogKind ?? test?.catalog_kind ?? "").toLowerCase();
+const CATALOG_KINDS = new Set(["quiz", "live", "pyp", "mock", "other"]);
+
 export const checkIsLive = (test) => {
   if (!test) return false;
+  const kind = catalogKindOf(test);
+  if (kind === "live") return true;
+  if (CATALOG_KINDS.has(kind) && kind !== "quiz") return false;
+  const types = [test.type, test.test_type, test.testType].map((value) =>
+    String(value ?? "")
+      .trim()
+      .toLowerCase(),
+  );
   return (
+    types.some((type) => ["live", "live-test", "live-tests"].includes(type)) ||
     test.isLive === true ||
     test.is_live === true ||
     test.type === "live" ||
@@ -76,6 +116,8 @@ export const checkIsLive = (test) => {
 
 export const checkIsQuiz = (test) => {
   if (!test) return false;
+  const kind = catalogKindOf(test);
+  if (CATALOG_KINDS.has(kind)) return kind === "quiz";
   if (
     test.itemType === "quiz" ||
     test.item_type === "quiz" ||
@@ -83,9 +125,11 @@ export const checkIsQuiz = (test) => {
     test.is_quiz === true
   )
     return true;
-  const type = String(
-    test.type || test.test_type || test.testType || "",
-  ).toLowerCase();
+  const types = [test.type, test.test_type, test.testType].map((value) =>
+    String(value ?? "")
+      .trim()
+      .toLowerCase(),
+  );
   const category = String(test.category || "").toLowerCase();
   const subCategory = String(
     test.subCategory || test.sub_category || "",
@@ -94,7 +138,9 @@ export const checkIsQuiz = (test) => {
     ? test.tags.map((t) => String(t).toLowerCase())
     : [];
   return (
-    ["quiz", "quizzes", "live-quiz", "live-quizzes"].includes(type) ||
+    types.some((type) =>
+      ["quiz", "quizzes", "live-quiz", "live-quizzes"].includes(type),
+    ) ||
     category.includes("quiz") ||
     subCategory.includes("quiz") ||
     [

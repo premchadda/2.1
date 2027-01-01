@@ -14,6 +14,8 @@ import { toPublicTestDTO } from "../../modules/tests/test.routes.js";
 import { isPypSlug } from "../../utils/slug-helpers.js";
 import logger from "../../infrastructure/logger/logger.js";
 
+import { catalogKind, catalogFree, publicCatalogVisibility, isPublicSeries } from "../../modules/tests/publicCatalogCounts.js";
+
 const router = express.Router();
 
 // Helper to parse user count strings like "125.6k" to numbers for sorting
@@ -33,18 +35,13 @@ function parseUserCount(countStr) {
 // matching papers should transfer one count, not 300 JSON objects.
 const SERIES_TEST_COUNTS_SQL = `
   SELECT series_id, category, sub_category, type, test_type, is_live, is_pyq, pyq_year,
+         ${catalogKind("tests")} AS catalog_kind,
          COUNT(*)::int AS test_count,
-         COUNT(*) FILTER (
-           WHERE LOWER(COALESCE(NULLIF(type, ''), test_type, '')) = 'free'
-              OR (COALESCE(is_pro, false) = false
-                  AND LOWER(COALESCE(NULLIF(type, ''), test_type, '')) <> 'pro')
-         )::int AS free_count
+         COUNT(*) FILTER (WHERE ${catalogFree("tests")})::int AS free_count
   FROM tests
-  WHERE is_active = true
-    AND COALESCE(is_deleted, false) = false
-    AND (status IN ('published', 'active') OR status IS NULL)
+  WHERE ${publicCatalogVisibility("tests")}
     AND series_id = ANY($1::int[])
-  GROUP BY series_id, category, sub_category, type, test_type, is_live, is_pyq, pyq_year`;
+  GROUP BY series_id, category, sub_category, type, test_type, is_live, is_pyq, pyq_year, catalog_kind`;
 
 const SERIES_ENROLLMENT_COUNTS_SQL = `
   SELECT series_id, COUNT(DISTINCT user_id)::int AS count
@@ -52,14 +49,15 @@ const SERIES_ENROLLMENT_COUNTS_SQL = `
   WHERE is_active = true AND series_id = ANY($1::int[])
   GROUP BY series_id`;
 
-const QUIZ_TYPES = new Set(["quiz", "quizzes", "live-quiz", "live-quizzes"]);
-const LIVE_TEST_TYPES = new Set(["live-test", "live-tests", "live"]);
-
 function summarizeTests(groups) {
   const labels = new Map();
   let totalTests = 0;
   let freeTests = 0;
   let pypCount = 0;
+  let liveTests = 0;
+  let quizzes = 0;
+  let mockTests = 0;
+  let freeMockTests = 0;
   let minYear = null;
   let maxYear = null;
 
@@ -71,36 +69,27 @@ function summarizeTests(groups) {
     const category = String(group.category ?? "").trim();
     const sub = String(group.sub_category ?? "").trim();
     const type = String(group.type ?? "").trim();
-    const catKey = category.toLowerCase();
     const subKey = sub.toLowerCase();
     const typeKey = type.toLowerCase();
-    const testType = String(group.test_type ?? "")
-      .trim()
-      .toLowerCase();
-    const quiz =
-      QUIZ_TYPES.has(typeKey) ||
-      QUIZ_TYPES.has(testType) ||
-      catKey.includes("quiz") ||
-      subKey.includes("quiz");
-    const live =
-      group.is_live === true ||
-      LIVE_TEST_TYPES.has(typeKey) ||
-      LIVE_TEST_TYPES.has(testType) ||
-      catKey.includes("live") ||
-      subKey.includes("live");
 
-    if (quiz) {
+    if (group.catalog_kind === "quiz") {
+      quizzes += count;
       add("Speed & Topic Quizzes", count);
       continue;
     }
-    if (live) {
+    if (group.catalog_kind === "live") {
+      liveTests += count;
       add("Live Tests", count);
       continue;
     }
 
     totalTests += count;
     freeTests += Number(group.free_count);
-    if (group.is_pyq || catKey === "pyps") {
+    if (group.catalog_kind === "mock") {
+      mockTests += count;
+      freeMockTests += Number(group.free_count);
+    }
+    if (group.catalog_kind === "pyp") {
       pypCount += count;
       const savedYear = String(group.pyq_year ?? sub);
       if (/^\d{4}$/.test(savedYear)) {
@@ -130,6 +119,13 @@ function summarizeTests(groups) {
   const testCounts = Object.fromEntries(entries);
   return {
     totalTests,
+    permanentTests: totalTests,
+    allPublishedItems: totalTests + liveTests + quizzes,
+    liveTests,
+    quizzes,
+    previousYearPapers: pypCount,
+    mockTests,
+    freeMockTests,
     freeTests,
     testCounts,
     testTypes: Object.keys(testCounts),
@@ -205,7 +201,8 @@ function formatUserCount(count) {
 }
 
 async function enrichSeriesWithTestCounts(seriesList) {
-  if (!seriesList?.length) return seriesList ?? [];
+  seriesList = (seriesList ?? []).filter(isPublicSeries);
+  if (!seriesList.length) return [];
 
   const seriesIds = [
     ...new Set(seriesList.map((series) => Number(getInternalId(series)))),
@@ -236,9 +233,8 @@ async function enrichSeriesWithTestCounts(seriesList) {
 
   return seriesList.map((series) => {
     const id = Number(getInternalId(series));
-    const { totalTests, freeTests, testCounts, testTypes } = summarizeTests(
-      groupsBySeries.get(id) ?? [],
-    );
+    const counts = summarizeTests(groupsBySeries.get(id) ?? []);
+    const { totalTests, freeTests } = counts;
     const enrollmentCount = enrollmentsBySeries.get(id) ?? 0;
     const category = series.category;
     const examId = series.examId || series.exam_id || series.exam_id_fk;
@@ -246,12 +242,9 @@ async function enrichSeriesWithTestCounts(seriesList) {
 
     return {
       ...series,
-      totalTests,
+      ...counts,
       total_tests: totalTests,
-      freeTests,
       free_tests: freeTests,
-      testCounts,
-      testTypes,
       activeUsers: formatUserCount(enrollmentCount),
       users: formatUserCount(enrollmentCount),
       usersCount: enrollmentCount,
@@ -362,7 +355,7 @@ router.get(
         },
       );
 
-      if (!series || series.isActive === false) {
+      if (!isPublicSeries(series)) {
         return res.status(404).json({
           success: false,
           message: "Test series not found",
@@ -422,7 +415,7 @@ router.get("/:slug/tests", optionalAuth, async (req, res) => {
       },
     );
 
-    if (!series || series.isActive === false) {
+    if (!isPublicSeries(series)) {
       return res.status(404).json({
         success: false,
         message: "Test series not found",
@@ -439,7 +432,7 @@ router.get("/:slug/tests", optionalAuth, async (req, res) => {
       try {
         const result = await dbHelpers.pool.query(
           // Single query combining rows + total count via window function and indexed series_id predicate
-          `SELECT id, series_id, slug, title, description, category, sub_category, type, total_questions, total_marks, duration, passing_marks, negative_marking, tags, is_live, live_schedule, scheduled_at, difficulty, is_active, created_at, updated_at, subject_id, is_pro, stage_id, banner_asset_id, promotion_banner_asset_id, is_coming_soon, public_id_uuid, public_id, category_path_ids, category_path_names, languages, coming_soon_date, test_category_id, stage_ids, section_id, status, year, is_deleted, deleted_by, deleted_at, _orphaned, _deleted_series_id, orphaned_at, cutoff_marks, published_at, live_at, expired_at, archived_at, state_updated_by, moderation_status, reviewed_by, reviewed_at, review_notes, instructions, test_type, start_time, end_time, shuffle_questions, shuffle_options, allow_review, max_attempts, version, attempt_count, imported_from, source_test_id, ai_explanation_enabled, _deleted_test_id, short_title, question_language_mode, is_pyq, pyq_year, show_config, timing_config, optional_section_config, attempt_rules, analysis_config, access_config, availability, is_featured, seo, exam_category_id, proctoring, adaptive, features, shift, pdf_asset_id, content_source, content_path, exam_id, COUNT(*) OVER()::int AS _base_total_count FROM tests WHERE is_active = true AND COALESCE(is_deleted, false) = false AND (status IN ('published', 'active') OR status IS NULL) AND series_id = $1 LIMIT 2000`,
+          `SELECT id, series_id, slug, title, description, category, sub_category, type, total_questions, total_marks, duration, passing_marks, negative_marking, tags, is_live, live_schedule, scheduled_at, difficulty, is_active, created_at, updated_at, subject_id, is_pro, stage_id, banner_asset_id, promotion_banner_asset_id, is_coming_soon, public_id_uuid, public_id, category_path_ids, category_path_names, languages, coming_soon_date, test_category_id, stage_ids, section_id, status, year, is_deleted, deleted_by, deleted_at, _orphaned, _deleted_series_id, orphaned_at, cutoff_marks, published_at, live_at, expired_at, archived_at, state_updated_by, moderation_status, reviewed_by, reviewed_at, review_notes, instructions, test_type, start_time, end_time, shuffle_questions, shuffle_options, allow_review, max_attempts, version, attempt_count, imported_from, source_test_id, ai_explanation_enabled, _deleted_test_id, short_title, question_language_mode, is_pyq, pyq_year, show_config, timing_config, optional_section_config, attempt_rules, analysis_config, access_config, availability, is_featured, seo, exam_category_id, proctoring, adaptive, features, shift, pdf_asset_id, content_source, content_path, exam_id, COUNT(*) OVER()::int AS _base_total_count FROM tests WHERE ${publicCatalogVisibility("tests")} AND series_id = $1 ORDER BY id ASC LIMIT 2000`,
           [numericSeriesId],
         );
         baseTotalCount =
@@ -449,6 +442,10 @@ router.get("/:slug/tests", optionalAuth, async (req, res) => {
         );
       } catch (e) {
         logger.error(e);
+        return res.status(503).json({
+          success: false,
+          message: "Test catalog temporarily unavailable",
+        });
       }
     }
 
@@ -510,10 +507,10 @@ router.get("/category/:category", async (req, res) => {
       ? "PYPs"
       : req.params.category;
     const series = (
-      await dbHelpers.find("testSeries", {
+      await enrichSeriesWithTestCounts(await dbHelpers.find("testSeries", {
         category: categoryQuery,
         isActive: true,
-      })
+      }))
     ).sort((a, b) => {
       if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
       if (a.isPinned && b.isPinned) return (a.order || 0) - (b.order || 0);

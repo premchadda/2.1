@@ -52,6 +52,7 @@ import {
   getAttemptedTestsPayload,
 } from "../../shared/utils/attempt-utils.js";
 import EnrollmentService from "../../services/EnrollmentService.js";
+import { enrichPublicSeriesCounts, isPublicSeries, classifyCatalogTest } from "../tests/publicCatalogCounts.js";
 import EntitlementService from "../../services/EntitlementService.js";
 import {
   invalidateSession,
@@ -351,7 +352,11 @@ router.get("/profile", protect, async (req, res) => {
       success: true,
       data: {
         ...sanitizeUser(profileUser),
-        enrolledSeries: populatedSeries,
+        enrolledSeries: await enrichPublicSeriesCounts(
+          populatedSeries.filter(isPublicSeries),
+          (...args) => dbHelpers.pool.query(...args),
+          req.user.id,
+        ),
         attemptedTests,
         attemptedTestIds,
       },
@@ -1038,8 +1043,6 @@ router.get(
                 "image",
                 "thumbnail",
                 "icon",
-                "total_tests",
-                "free_tests",
                 "active_users",
                 "users_count",
                 "rating",
@@ -1049,6 +1052,8 @@ router.get(
                 "price",
                 "difficulty",
                 "is_active",
+                "is_deleted",
+                "_orphaned",
                 "sections",
                 "languages",
                 "colour_hex",
@@ -1066,7 +1071,11 @@ router.get(
 
       res.json({
         success: true,
-        data: populatedSeries,
+        data: await enrichPublicSeriesCounts(
+          populatedSeries.filter(isPublicSeries),
+          (...args) => dbHelpers.pool.query(...args),
+          req.user.id,
+        ),
       });
     } catch (error) {
       res.status(500).json({
@@ -1787,6 +1796,14 @@ router.get("/attempts", protect, async (req, res) => {
             "slug",
             "title",
             "series_id",
+            "status",
+            "is_active",
+            "is_deleted",
+            "_orphaned",
+            "test_type",
+            "sub_category",
+            "test_category_id",
+            "is_pyq",
             "total_marks",
             "is_live",
             "category",
@@ -1796,7 +1813,7 @@ router.get("/attempts", protect, async (req, res) => {
           const numTests = numTestIds.length
             ? await dbHelpers.find(
                 "tests",
-                { id: { $in: [...new Set(numTestIds)] } },
+                { id: { $in: [...new Set(numTestIds)] }, includeInactive: true },
                 null,
                 null,
                 TEST_LIGHT_COLS,
@@ -1808,6 +1825,7 @@ router.get("/attempts", protect, async (req, res) => {
                 "tests",
                 {
                   public_id: { $in: [...new Set(strTestIds)] },
+                  includeInactive: true,
                 },
                 null,
                 null,
@@ -1845,12 +1863,16 @@ router.get("/attempts", protect, async (req, res) => {
             "public_id_uuid",
             "slug",
             "title",
+            "is_active",
+            "is_deleted",
+            "_orphaned",
           ];
           const numSeries = numSeriesIds.length
             ? await dbHelpers.find(
                 "testSeries",
                 {
                   id: { $in: [...new Set(numSeriesIds)] },
+                  includeInactive: true,
                 },
                 null,
                 null,
@@ -1863,6 +1885,7 @@ router.get("/attempts", protect, async (req, res) => {
                 "testSeries",
                 {
                   public_id: { $in: [...new Set(strSeriesIds)] },
+                  includeInactive: true,
                 },
                 null,
                 null,
@@ -1951,6 +1974,20 @@ router.get("/attempts", protect, async (req, res) => {
           ),
         ) || {};
 
+      const catalogKind = classifyCatalogTest(test);
+      const catalogParentId = test.seriesId ?? test.series_id;
+      const catalogParent = catalogParentId != null
+        ? findLookupRecord(seriesMap, [String(catalogParentId)])
+        : null;
+      const catalogProgressEligible = Boolean(
+        (test.id || test._id) &&
+        (test.isActive === true || test.is_active === true) && isPublicSeries(test) &&
+        (test.status == null || ["published", "active"].includes(String(test.status).trim().toLowerCase())) &&
+        !["live", "quiz"].includes(catalogKind) &&
+        (catalogParentId == null ||
+          (catalogParent && (catalogParent.isActive === true || catalogParent.is_active === true) && isPublicSeries(catalogParent))),
+      );
+
       const formatted = {
         id: getPublicResponseId(
           dbHelpers,
@@ -1986,6 +2023,8 @@ router.get("/attempts", protect, async (req, res) => {
         timeSpent: attempt.timeSpent || attempt.timeTaken || 0,
         date: attempt.submittedAt || attempt.createdAt,
         submittedAt: attempt.submittedAt || attempt.createdAt,
+        catalogKind,
+        catalogProgressEligible,
         isReattempt: !!(attempt.isReattempt || attempt.is_reattempt),
         is_reattempt: !!(attempt.isReattempt || attempt.is_reattempt),
         isLive: Boolean(
@@ -2046,6 +2085,8 @@ router.get("/attempts", protect, async (req, res) => {
     const formattedQuizzes = quizzes.map((q) => ({
       id: q.id,
       type: "quiz",
+      catalogKind: "quiz",
+      catalogProgressEligible: false,
       testId: q.id,
       testSlug: q.slug,
       seriesId: null,

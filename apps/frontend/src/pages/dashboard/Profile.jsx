@@ -14,6 +14,10 @@ import {
   getExams,
 } from "../../shared/lib/dataService";
 import { invalidateDashboardCache } from "../../shared/lib/enrollment";
+import {
+  getSeriesCompletedCount,
+  getSeriesTestStats,
+} from "../../shared/lib/testSeriesStats.js";
 import { useProPass } from "@trstprep/shared-hooks";
 import { handleAvatarError } from "../../shared/utils/avatarFallback.js";
 import ImageCropperModal from "../../shared/components/common/ImageCropperModal";
@@ -197,7 +201,6 @@ function ProfileView({ initialTab = "personal" }) {
   const [unenrollingId, setUnenrollingId] = useState(null);
   const [showUnenrollConfirm, setShowUnenrollConfirm] = useState(null);
   const [expandedExam, setExpandedExam] = useState(null);
-  const [attemptRows, setAttemptRows] = useState([]);
   const [showLocationModal, setShowLocationModal] = useState(false);
   const [locationTab, setLocationTab] = useState("state");
   const [selectedState, setSelectedState] = useState("");
@@ -245,48 +248,6 @@ function ProfileView({ initialTab = "personal" }) {
       { city: "Durgapur", pincode: "713201" },
       { city: "Siliguri", pincode: "734001" },
     ],
-  };
-
-  const getSeriesAttemptCount = (series, rows = attemptRows) => {
-    if (!user || !series) return 0;
-    const attemptCountFromRows = [
-      series.dbId,
-      series._id,
-      series.id,
-      String(series.dbId),
-      String(series._id),
-      String(series.id),
-      series.slug,
-      series.public_id,
-    ]
-      .filter(Boolean)
-      .reduce((max, key) => {
-        const count = rows
-          .filter((attempt) =>
-            [attempt.seriesId, attempt.seriesSlug]
-              .filter(Boolean)
-              .map(String)
-              .includes(String(key)),
-          )
-          .reduce((tests, attempt) => {
-            tests.add(
-              String(attempt.testId || attempt.testSlug || attempt.id || ""),
-            );
-            return tests;
-          }, new Set()).size;
-        return Math.max(max, count);
-      }, 0);
-    const attemptCountFromUser =
-      user.attemptedTests?.[series.dbId] ??
-      user.attemptedTests?.[series._id] ??
-      user.attemptedTests?.[series.id] ??
-      user.attemptedTests?.[String(series.dbId)] ??
-      user.attemptedTests?.[String(series._id)] ??
-      user.attemptedTests?.[String(series.id)] ??
-      user.attemptedTests?.[series.slug] ??
-      user.attemptedTests?.[series.public_id] ??
-      0;
-    return Math.max(attemptCountFromRows, attemptCountFromUser);
   };
 
   const calculateProfileCompletion = () => {
@@ -402,19 +363,14 @@ function ProfileView({ initialTab = "personal" }) {
           ]);
         if (controller.signal.aborted) return;
         const attemptRowsData = attemptsResponse?.data?.data || [];
-        setAttemptRows(attemptRowsData);
         const enrolledSeries = enrolledSeriesResponse?.data?.data || [];
         const allExams = examsResponse || [];
         const enrichedSeries = enrolledSeries.map((series) => {
-          const attemptedCount = getSeriesAttemptCount(series, attemptRowsData);
-          const baseTotal = Number(
-            series.totalTests ||
-              series.total_tests ||
-              series.testsCount ||
-              (Array.isArray(series.tests) ? series.tests.length : 0) ||
-              0,
+          const { totalTests } = getSeriesTestStats(series);
+          const attemptedCount = Math.min(
+            totalTests,
+            getSeriesCompletedCount(series, attemptRowsData),
           );
-          const totalTests = Math.max(baseTotal, attemptedCount);
           return {
             ...series,
             done: attemptedCount,

@@ -70,6 +70,101 @@ describe("Live Tests directory", () => {
     expect(screen.getAllByText("Railway live mock").length).toBeGreaterThan(0);
   });
 
+  it("counts visible live tests and quizzes independently without duplicate or hidden rows", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    client.setQueryData(
+      ["live-tests"],
+      [
+        {
+          id: "live",
+          title: "Published live",
+          isLive: true,
+          status: "published",
+        },
+        {
+          id: "live",
+          title: "Duplicate live",
+          isLive: true,
+          status: "published",
+        },
+        {
+          id: "quiz",
+          title: "Published quiz",
+          testType: "quiz",
+          status: "published",
+        },
+        { id: "draft", title: "Draft quiz", testType: "quiz", status: "draft" },
+        {
+          id: "inactive",
+          title: "Inactive live",
+          isLive: true,
+          isActive: false,
+          status: "published",
+        },
+        {
+          id: "deleted",
+          title: "Deleted live",
+          isLive: true,
+          isDeleted: true,
+          status: "published",
+        },
+        {
+          id: "pending",
+          title: "Pending live",
+          isLive: true,
+          status: "pending",
+        },
+      ],
+    );
+    client.setQueryData(
+      ["catalog-quizzes-merged"],
+      [
+        {
+          id: "quiz",
+          title: "Duplicate quiz",
+          testType: "quiz",
+          status: "published",
+        },
+        { id: "extra", title: "Extra quiz", type: "quiz", status: "published" },
+        {
+          id: "draft-extra",
+          title: "Draft standalone",
+          type: "quiz",
+          status: "draft",
+        },
+      ],
+    );
+    const view = mountRoster(client);
+    try {
+      expect(await screen.findByText("Published live")).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: /^Live Tests 1$/i }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: /^Quizzes 2$/i }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: /Live Now 1/i }),
+      ).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: /^Quizzes 2$/i }));
+      expect(await screen.findByText("Published quiz")).toBeInTheDocument();
+      expect(screen.getByText("Extra quiz")).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: /Live Now 2/i }),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByText(
+          /Draft|Deleted live|Inactive live|Pending live|Duplicate quiz|Duplicate live/,
+        ),
+      ).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+      client.clear();
+    }
+  });
+
   it("updates countdowns without rerendering cards and moves a test between tabs on schedule", async () => {
     vi.useFakeTimers();
     const client = new QueryClient({

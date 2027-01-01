@@ -64,6 +64,7 @@ const invalidateTestCaches = async () => {
     invalidateResponseCache("res:public:test-series:"),
     invalidateResponseCache("series-list-v2"),
     invalidateResponseCache("series-detail"),
+    invalidateResponseCache("user-enrolled-series"),
     invalidateResponseCache("tests-series-v3"),
     invalidateResponseCache("public-stats-v2"),
     invalidateResponseCache("public-search-v2"),

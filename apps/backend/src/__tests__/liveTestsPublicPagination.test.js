@@ -91,8 +91,12 @@ describe("public live-test pagination", () => {
     });
     expect(readQuery).toHaveBeenCalledTimes(1);
     const [sql, params] = readQuery.mock.calls[0];
-    expect(params).toEqual(["%quiz%", "medium", 10, 10]);
-    expect(sql.indexOf("LIMIT $3 OFFSET $4")).toBeLessThan(
+    expect(params).toEqual(["medium", 10, 10]);
+    expect(sql).toContain("LEFT JOIN LATERAL");
+    expect(sql).toContain("l.test_id = t.id");
+    expect(sql).toContain("NOT COALESCE(l.is_archived, false)");
+    expect(sql).toContain("LIMIT 1");
+    expect(sql.indexOf("LIMIT $2 OFFSET $3")).toBeLessThan(
       sql.indexOf("FROM attempts"),
     );
   });

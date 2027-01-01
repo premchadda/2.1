@@ -16,7 +16,7 @@ function YearGroupSection({
 
   const papers = group.papers.slice(0, visibleCount);
   const hasMore = group.papers.length > visibleCount;
-  const totalCount = group.total || group.count || group.papers.length;
+  const totalCount = group.total ?? group.count ?? group.papers.length;
   const isPartial = group.papers.length < totalCount;
 
   return (

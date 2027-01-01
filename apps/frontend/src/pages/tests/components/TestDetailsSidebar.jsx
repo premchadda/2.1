@@ -22,8 +22,8 @@ export default function TestDetailsSidebar({
   suggestedSeries = [],
   totalPermanentTests = 0,
   liveTestsCount = 0,
+  quizzesCount = 0,
   permanentFreeTestsCount = 0,
-  series = {},
   _permanentTests = [],
 }) {
   return (
@@ -269,10 +269,16 @@ export default function TestDetailsSidebar({
                 </span>
               </div>
             )}
+            {quizzesCount > 0 && (
+              <div className="flex justify-between items-center">
+                <span className="text-indigo-100">Quizzes</span>
+                <span className="font-bold">{quizzesCount}</span>
+              </div>
+            )}
             <div className="flex justify-between items-center">
               <span className="text-indigo-100">Free Tests</span>
               <span className="font-bold text-green-300">
-                {permanentFreeTestsCount || series.freeTests || 0}
+                {permanentFreeTestsCount}
               </span>
             </div>
           </div>
@@ -290,7 +296,7 @@ TestDetailsSidebar.propTypes = {
   suggestedSeries: PropTypes.array,
   totalPermanentTests: PropTypes.number,
   liveTestsCount: PropTypes.number,
+  quizzesCount: PropTypes.number,
   permanentFreeTestsCount: PropTypes.number,
-  series: PropTypes.object,
   permanentTests: PropTypes.array,
 };

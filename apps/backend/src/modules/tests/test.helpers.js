@@ -1,3 +1,4 @@
+import { classifyCatalogTest } from "./publicCatalogCounts.js";
 import { normalizeReservationCategory } from "../../shared/utils/reservationCategory.js";
 import { getReviewSpeedGuidance } from "../../shared/utils/reviewSpeedGuidance.js";
 import { createHash } from "node:crypto";
@@ -2807,6 +2808,7 @@ export function toPublicTestDTO(test) {
         ? [test.stages]
         : [],
     type: test.type || "Mock",
+    catalogKind: classifyCatalogTest(test),
     testType: test.testType || test.test_type || test.type || "Mock",
     isPro: Boolean(
       test.isPro || test.is_pro || test.isProPass || test.is_pro_pass,

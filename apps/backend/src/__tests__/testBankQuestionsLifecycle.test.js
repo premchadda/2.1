@@ -385,7 +385,7 @@ describe("public series catalog exact lookup", () => {
       );
       expect(mockSeriesLookup).not.toHaveBeenCalled();
       expect(mockSeriesQuery.mock.calls[0][0]).toContain(
-        "status = 'published'",
+        "IN ('published', 'active')",
       );
       expect(mockSeriesQuery.mock.calls[0][0]).toContain("LIMIT $4 OFFSET $5");
     },

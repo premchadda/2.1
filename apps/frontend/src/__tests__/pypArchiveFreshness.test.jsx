@@ -1,4 +1,5 @@
 import { act, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import {
   focusManager,
   QueryClient,
@@ -80,5 +81,49 @@ it("refreshes an open archive in the foreground, never while hidden or after lea
     focusManager.setFocused(undefined);
     queryClient.clear();
     vi.useRealTimers();
+  }
+});
+
+it("uses the authoritative archive total across paginated results instead of counting only the first page", async () => {
+  api.get.mockReset().mockImplementation(async (url) => {
+    if (!url.startsWith("/api/previous-year-papers")) {
+      return { data: { data: [] } };
+    }
+    const page = new URLSearchParams(url.split("?")[1]).get("page");
+    return {
+      data: {
+        success: true,
+        data: [
+          {
+            id: Number(page),
+            title: page === "1" ? "First Sample Paper" : "Second Sample Paper",
+          },
+        ],
+        total: 420,
+        availableYears: [2026, 2025, 2016],
+        pagination: { totalPages: 21 },
+      },
+    };
+  });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
+  const { unmount } = render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter>
+        <PreviousYearPapers />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  try {
+    expect(await screen.findByText("420 found")).toBeInTheDocument();
+    expect(await screen.findByText("First Sample Paper")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Next Page" }));
+    expect(await screen.findByText("Second Sample Paper")).toBeInTheDocument();
+    expect(screen.getByText("420 found")).toBeInTheDocument();
+    expect(screen.queryByText("First Sample Paper")).not.toBeInTheDocument();
+  } finally {
+    unmount();
+    queryClient.clear();
   }
 });

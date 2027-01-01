@@ -182,10 +182,10 @@ describe("Backend hot-path response-time optimizations", () => {
       if (/FROM tests/i.test(sql)) {
         return {
           rows: [
-            { series_id: 33, category: "PYPs", is_pyq: true, pyq_year: 2022, test_count: 8, free_count: 2 },
-            { series_id: 33, category: "PYPs", is_pyq: true, pyq_year: 2025, test_count: 4, free_count: 0 },
-            { series_id: 33, is_live: true, test_count: 7, free_count: 7 },
-            { series_id: 33, test_type: "quiz", test_count: 3, free_count: 3 },
+            { series_id: 33, category: "PYPs", is_pyq: true, catalog_kind: "pyp", pyq_year: 2022, test_count: 8, free_count: 2 },
+            { series_id: 33, category: "PYPs", is_pyq: true, catalog_kind: "pyp", pyq_year: 2025, test_count: 4, free_count: 0 },
+            { series_id: 33, is_live: true, catalog_kind: "live", test_count: 7, free_count: 7 },
+            { series_id: 33, test_type: "quiz", catalog_kind: "quiz", test_count: 3, free_count: 3 },
           ],
         };
       }
@@ -214,6 +214,11 @@ describe("Backend hot-path response-time optimizations", () => {
     expect(rest.every((res) => res.statusCode === 200)).toBe(true);
     expect(first.body.data).toMatchObject({
       totalTests: 12,
+      permanentTests: 12,
+      allPublishedItems: 22,
+      liveTests: 7,
+      quizzes: 3,
+      previousYearPapers: 12,
       freeTests: 2,
       enrollmentCount: 45,
       categoryName: "SSC",

@@ -71,7 +71,7 @@ function Login() {
   const desktopHero = useDesktopAuthHero();
   const [platformStats, setPlatformStats] = useState({
     activeLearners: 0,
-    tests: 0,
+    tests: null,
     mockTests: 0,
     questions: 0,
     satisfaction: null,
@@ -100,7 +100,7 @@ function Login() {
         if (stats && !cancelled) {
           setPlatformStats({
             activeLearners: stats.activeLearners || 0,
-            tests: stats.tests || 0,
+            tests: stats.permanentTests ?? null,
             mockTests: stats.mockTests || 0,
             questions: stats.questions || 0,
             satisfaction: stats.satisfaction ?? null,
@@ -798,9 +798,7 @@ function Login() {
                 </div>
                 <div className="text-center">
                   <div className="text-xl sm:text-2xl lg:text-3xl font-bold text-white tabular-nums">
-                    {(
-                      platformStats.tests || platformStats.mockTests
-                    ).toLocaleString()}
+                    {platformStats.tests?.toLocaleString() ?? "—"}
                   </div>
                   <div className="text-white/70 text-sm">Tests</div>
                 </div>

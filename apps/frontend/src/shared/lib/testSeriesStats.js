@@ -1,3 +1,10 @@
+import {
+  checkIsPermanentTest,
+  checkIsQuiz,
+  isPublishedCatalogTest,
+} from "../utils/testClassification.js";
+import { getTestAccessType } from "../utils/entitlement.js";
+
 const normalizeIdentity = (value) => {
   if (value === null || value === undefined) return null;
   const normalized = String(value).trim();
@@ -18,8 +25,6 @@ export const getSeriesIdentityKeys = (series = {}) =>
       series.publicId,
       series.seriesId,
       series.series_id,
-      series.examId,
-      series.exam_id,
     ].filter(Boolean),
   );
 
@@ -32,19 +37,27 @@ export const getTestSeriesIdentityKeys = (test = {}) =>
       test.test_series_id,
       test.seriesSlug,
       test.series_slug,
+      test.seriesPublicId,
+      test.series_public_id,
       test.series?.id,
       test.series?._id,
+      test.series?.dbId,
       test.series?.slug,
       test.series?.public_id,
       test.series?.publicId,
-      test.examId,
-      test.exam_id,
     ].filter(Boolean),
   );
 
 export const testBelongsToSeries = (test = {}, series = {}) => {
+  if (!test || !series) return false;
   const seriesKeys = new Set(getSeriesIdentityKeys(series));
   return getTestSeriesIdentityKeys(test).some((key) => seriesKeys.has(key));
+};
+
+export const seriesMatches = (left, right) => {
+  if (!left || !right) return false;
+  const keys = new Set(getSeriesIdentityKeys(left));
+  return getSeriesIdentityKeys(right).some((key) => keys.has(key));
 };
 
 const prettifyLabel = (value) => {
@@ -77,7 +90,6 @@ export const categorizeTestsList = (tests = []) => {
         "",
     );
     const type = String(t.type || "");
-    const isLive = Boolean(t.isLive || t.is_live);
 
     // A previous-year paper is identified by an explicit signal — the PYPs
     // category or an isPyq flag. It used to ALSO be inferred from a bare
@@ -86,21 +98,20 @@ export const categorizeTestsList = (tests = []) => {
     // which is how mock tests were being counted as PYPs). The year itself now
     // comes from the dedicated year fields rather than a parsed name.
     const isPyq =
-      cat.toLowerCase() === "pyps" || t.isPyq === true || t.is_pyq === true;
+      (t.catalogKind ?? t.catalog_kind) === "pyp" ||
+      cat.toLowerCase() === "pyps" ||
+      t.isPyq === true ||
+      t.is_pyq === true;
     const rawYear = t.pyqYear ?? t.pyq_year ?? t.year ?? null;
     const year = Number.isFinite(Number(rawYear)) ? Number(rawYear) : null;
 
-    if (isPyq) {
+    if (checkIsQuiz(t)) {
+      quizCount++;
+    } else if (!checkIsPermanentTest(t)) {
+      liveCount++;
+    } else if (isPyq) {
       pypCount++;
       if (year && !isNaN(year)) pypYears.push(year);
-    } else if (
-      type.toLowerCase() === "quiz" ||
-      sub.toLowerCase().includes("quiz") ||
-      cat.toLowerCase().includes("quiz")
-    ) {
-      quizCount++;
-    } else if (isLive || sub.toLowerCase().includes("live")) {
-      liveCount++;
     } else if (
       sub.toLowerCase().includes("full mock") ||
       type.toLowerCase().includes("mock")
@@ -164,10 +175,49 @@ export const getTestCategoryLabel = (test = {}) => {
   );
 };
 
-const isFreeTest = (test = {}) =>
-  test.isPro === false ||
-  test.is_pro === false ||
-  String(test.type || "").toLowerCase() === "free";
+const isFreeTest = (test) => getTestAccessType(test) === "FREE";
+
+// Distinguish an absent aggregate from a real zero. The complete server
+// aggregate must not be replaced by a paginated (or stale) catalog sample.
+const firstCount = (...values) => {
+  for (const value of values) {
+    if (
+      typeof value !== "number" &&
+      (typeof value !== "string" || !value.trim())
+    )
+      continue;
+    const count = Number(value);
+    if (Number.isSafeInteger(count) && count >= 0) return count;
+  }
+  return undefined;
+};
+
+const uniqueCatalogRows = (tests, series) => {
+  const seen = new Set();
+  return (Array.isArray(tests) ? tests : []).filter((test) => {
+    if (
+      !testBelongsToSeries(test, series) ||
+      !isPublishedCatalogTest(test) ||
+      test.isPublic === false ||
+      test.is_public === false
+    ) {
+      return false;
+    }
+    const key = normalizeIdentity(
+      test.publicId ??
+        test.public_id ??
+        test.id ??
+        test._id ??
+        test.dbId ??
+        test.slug,
+    );
+    if (key && seen.has(key)) return false;
+    if (key) seen.add(key);
+    return true;
+  });
+};
+
+const isTransientLabel = (label) => /live|quiz/i.test(label);
 
 const toCountObject = (counts = {}) => {
   if (!counts || typeof counts !== "object" || Array.isArray(counts)) return {};
@@ -182,52 +232,47 @@ const toCountObject = (counts = {}) => {
   }, {});
 };
 
-export const getSeriesTestStats = (series = {}, tests = []) => {
-  const activeSeriesTests = Array.isArray(tests)
-    ? tests.filter(
-        (test) =>
-          testBelongsToSeries(test, series) &&
-          test.isActive !== false &&
-          test.status !== "archived",
-      )
-    : [];
+export const getSeriesTestStats = (series = {}, tests = series.tests) => {
+  const publishedRows = uniqueCatalogRows(tests, series);
+  const permanentRows = publishedRows.filter(checkIsPermanentTest);
+  const serverCounts = series.testCounts ?? series.test_counts;
 
-  // 1. Base counts from backend API response (calculated from real DB active test rows)
-  const baseTestCounts = toCountObject(
-    series.testCounts || series.test_counts || {},
-  );
-
-  // 2. Counts from individual active loaded tests
-  const loadedCounts =
-    activeSeriesTests.length > 0 ? categorizeTestsList(activeSeriesTests) : {};
-
+  // Category aggregates are also authoritative, even when explicitly empty.
+  // They include separate live/quiz buckets but never add those buckets to
+  // the permanent total used by the series card.
   const testCounts =
-    activeSeriesTests.length > 0 ? loadedCounts : baseTestCounts;
+    serverCounts &&
+    typeof serverCounts === "object" &&
+    !Array.isArray(serverCounts)
+      ? toCountObject(serverCounts)
+      : categorizeTestsList(publishedRows);
   const countedTypes = Object.keys(testCounts);
   const configuredTypes = Array.isArray(series.testTypes || series.test_types)
     ? (series.testTypes || series.test_types).filter(Boolean)
     : [];
   const testTypes = countedTypes.length > 0 ? countedTypes : configuredTypes;
 
-  const sumCategoryCounts = Object.values(testCounts).reduce(
-    (sum, c) => sum + (Number(c) || 0),
+  const totalFromCategories = Object.entries(testCounts).reduce(
+    (sum, [label, count]) => sum + (isTransientLabel(label) ? 0 : count),
     0,
   );
-  const rawTotal = Number(series.totalTests ?? series.total_tests ?? 0);
-  // The backend count is authoritative (exact SQL COUNT over active rows).
-  // The loaded list may be a truncated page (GET /api/tests caps at 100), so it
-  // must never shrink the total — only fill in for series that have no
-  // server-side total at all.
   const totalTests =
-    rawTotal > 0
-      ? Math.max(rawTotal, activeSeriesTests.length)
-      : activeSeriesTests.length > 0
-        ? activeSeriesTests.length
-        : sumCategoryCounts;
-
-  const rawFree = Number(series.freeTests ?? series.free_tests ?? 0);
-  const loadedFree = activeSeriesTests.filter(isFreeTest).length;
-  const freeTests = rawFree > 0 ? Math.max(rawFree, loadedFree) : loadedFree;
+    firstCount(
+      series.permanentTests,
+      series.permanent_tests,
+      series.totalTests,
+      series.total_tests,
+      series.testsCount,
+      series.tests_count,
+    ) ??
+    (serverCounts &&
+    typeof serverCounts === "object" &&
+    !Array.isArray(serverCounts)
+      ? totalFromCategories
+      : permanentRows.length);
+  const freeTests =
+    firstCount(series.freeTests, series.free_tests) ??
+    permanentRows.filter(isFreeTest).length;
 
   return {
     ...series,
@@ -238,4 +283,86 @@ export const getSeriesTestStats = (series = {}, tests = []) => {
     testCounts,
     testTypes,
   };
+};
+
+// The enrolled-series API may provide a complete current permanent count.
+// Where not available, the paginated historical attempts are a safe lower
+// bound. A historical aggregate (all types) cannot prove current progress.
+export const getSeriesCompletedCount = (
+  series = {},
+  attempts = [],
+  tests = [],
+) => {
+  const authoritative = firstCount(
+    series.permanentCompletedTests,
+    series.permanent_completed_tests,
+  );
+  if (authoritative !== undefined) return authoritative;
+  const catalogByIdentifier = new Map();
+  for (const test of Array.isArray(tests) ? tests : []) {
+    for (const key of [
+      test.id,
+      test._id,
+      test.dbId,
+      test.publicId,
+      test.public_id,
+      test.slug,
+    ]) {
+      if (normalizeIdentity(key))
+        catalogByIdentifier.set(normalizeIdentity(key), test);
+    }
+  }
+  const distinct = new Set();
+  for (const attempt of Array.isArray(attempts) ? attempts : []) {
+    if (!attempt) continue;
+    const raw = attempt.rawAttempt || attempt;
+    const eligibility =
+      attempt.catalogProgressEligible ?? raw.catalogProgressEligible;
+    if (eligibility === false) continue;
+    const key = normalizeIdentity(
+      attempt.testId ??
+        attempt.test_id ??
+        raw.testId ??
+        raw.test_id ??
+        attempt.testSlug ??
+        raw.testSlug,
+    );
+    if (!key) continue;
+    const test =
+      catalogByIdentifier.get(key) ||
+      catalogByIdentifier.get(
+        normalizeIdentity(attempt.testSlug ?? raw.testSlug),
+      );
+    if (test) {
+      if (
+        !testBelongsToSeries(test, series) ||
+        !isPublishedCatalogTest(test) ||
+        !checkIsPermanentTest(test)
+      )
+        continue;
+    } else if (
+      eligibility !== true ||
+      (!testBelongsToSeries(attempt, series) &&
+        !testBelongsToSeries(raw, series))
+    ) {
+      continue;
+    } else if (
+      !checkIsPermanentTest(attempt) ||
+      !checkIsPermanentTest(raw) ||
+      // Attempt status is not a catalog status. Test status, if supplied, is.
+      (attempt.testStatus != null &&
+        !isPublishedCatalogTest({ status: attempt.testStatus }))
+    ) {
+      continue;
+    }
+    const status = String(attempt.status ?? raw.status ?? "").toLowerCase();
+    if (status && !["completed", "submitted", "graded"].includes(status))
+      continue;
+    distinct.add(
+      normalizeIdentity(
+        test?.publicId ?? test?.public_id ?? test?.id ?? test?._id ?? key,
+      ),
+    );
+  }
+  return distinct.size;
 };

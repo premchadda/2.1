@@ -60,17 +60,24 @@ vi.mock("../pages/dashboard/profile/ProfileFeaturesTab", () => ({
   default: () => null,
 }));
 vi.mock("../pages/dashboard/profile/ProfileExamsTab", () => ({
-  default: ({ setShowUnenrollConfirm }) => (
-    <button
-      onClick={() =>
-        setShowUnenrollConfirm({
-          type: "series",
-          item: { id: 1, title: "Fixture series" },
-        })
-      }
-    >
-      Unenroll fixture
-    </button>
+  default: ({ setShowUnenrollConfirm, enrolledTestSeries }) => (
+    <>
+      {enrolledTestSeries.map((series) => (
+        <span key={series.id} data-testid={`progress-${series.id}`}>
+          {series.done}/{series.tests}
+        </span>
+      ))}
+      <button
+        onClick={() =>
+          setShowUnenrollConfirm({
+            type: "series",
+            item: { id: 1, title: "Fixture series" },
+          })
+        }
+      >
+        Unenroll fixture
+      </button>
+    </>
   ),
 }));
 vi.mock("../pages/dashboard/profile/ProfileHeader", () => ({
@@ -205,3 +212,54 @@ it.each([
     expect(opener).toHaveFocus();
   },
 );
+
+it("preserves current permanent inventory even with more historical attempts", async () => {
+  mocks.auth.user = {
+    id: 33,
+    name: "Learner",
+    attemptedTests: { 1: 310, 33: 12 },
+  };
+  mocks.getUserAnalytics.mockResolvedValue({ totalTests: 322 });
+  mocks.getUserStreak.mockResolvedValue({
+    data: { data: { currentStreak: 0 } },
+  });
+  mocks.userAPI.getProfile.mockResolvedValue({
+    data: { data: mocks.auth.user },
+  });
+  mocks.getExams.mockResolvedValue([]);
+  mocks.userAPI.getEnrolledSeries.mockResolvedValue({
+    data: {
+      data: [
+        {
+          id: 1,
+          title: "CGL Tier 1",
+          examId: 99,
+          permanentTests: 295,
+          totalTests: 300,
+          permanentCompletedTests: 8,
+        },
+        {
+          id: 33,
+          title: "CGL Tier 2",
+          examId: 99,
+          permanentTests: 0,
+          totalTests: 12,
+          permanentCompletedTests: 0,
+        },
+      ],
+    },
+  });
+  mocks.userAPI.getAttempts.mockResolvedValue({
+    data: { data: [{ id: 81, testId: 5, seriesId: 1, type: "quiz" }] },
+  });
+  render(
+    <HelmetProvider>
+      <MemoryRouter initialEntries={["/profile?tab=exams"]}>
+        <Profile />
+      </MemoryRouter>
+    </HelmetProvider>,
+  );
+  expect(await screen.findByTestId("progress-1")).toHaveTextContent("8/295");
+  expect(await screen.findByTestId("progress-33")).toHaveTextContent("0/0");
+  expect(await screen.findByText("322/0")).toBeInTheDocument();
+});

@@ -192,6 +192,19 @@ export function mapUserToFrontend(backendUser) {
  * @param {Object} backendSeries - TestSeries object from backend
  * @returns {TestSeries} Frontend test series object
  */
+const catalogCount = (...values) => {
+  for (const value of values) {
+    if (
+      typeof value !== "number" &&
+      (typeof value !== "string" || !value.trim())
+    )
+      continue;
+    const count = Number(value);
+    if (Number.isSafeInteger(count) && count >= 0) return count;
+  }
+  return undefined;
+};
+
 export function mapTestSeriesToFrontend(backendSeries) {
   if (!backendSeries) return null;
   const publicId =
@@ -265,10 +278,29 @@ export function mapTestSeriesToFrontend(backendSeries) {
       backendSeries.banner_url,
     thumbnail: backendSeries.thumbnail,
     icon: backendSeries.icon,
-    totalTests: Number(
-      backendSeries.totalTests || backendSeries.total_tests || 0,
+    totalTests: catalogCount(
+      backendSeries.permanentTests,
+      backendSeries.permanent_tests,
+      backendSeries.totalTests,
+      backendSeries.total_tests,
     ),
-    freeTests: Number(backendSeries.freeTests || backendSeries.free_tests || 0),
+    permanentTests: catalogCount(
+      backendSeries.permanentTests,
+      backendSeries.permanent_tests,
+    ),
+    permanentCompletedTests: catalogCount(
+      backendSeries.permanentCompletedTests,
+      backendSeries.permanent_completed_tests,
+    ),
+    allPublishedItems: catalogCount(
+      backendSeries.allPublishedItems,
+      backendSeries.all_published_items,
+    ),
+    liveTests: catalogCount(backendSeries.liveTests, backendSeries.live_tests),
+    quizzes: catalogCount(backendSeries.quizzes),
+    freeTests: catalogCount(backendSeries.freeTests, backendSeries.free_tests),
+    isDeleted:
+      backendSeries.isDeleted === true || backendSeries.is_deleted === true,
     users:
       backendSeries.users ??
       (numericUsersCount !== null ? String(numericUsersCount) : null) ??
@@ -404,7 +436,21 @@ export function mapTestToFrontend(backendTest) {
       backendTest.category_path_names || backendTest.categoryPathNames || [],
     category_path_names:
       backendTest.category_path_names || backendTest.categoryPathNames || [],
-    type: backendTest.type || (backendTest.is_pro ? "Pro" : "Free"),
+    type:
+      backendTest.type ||
+      (backendTest.is_pro || backendTest.isPro ? "Pro" : "Free"),
+    testType: backendTest.testType ?? backendTest.test_type ?? null,
+    catalogKind: backendTest.catalogKind ?? backendTest.catalog_kind ?? null,
+    isLive: backendTest.isLive === true || backendTest.is_live === true,
+    isQuiz: backendTest.isQuiz === true || backendTest.is_quiz === true,
+    isDeleted:
+      backendTest.isDeleted === true || backendTest.is_deleted === true,
+    isFree: backendTest.isFree === true || backendTest.is_free === true,
+    isPublic: backendTest.isPublic ?? backendTest.is_public,
+    startTime: backendTest.startTime ?? backendTest.start_time ?? null,
+    endTime: backendTest.endTime ?? backendTest.end_time ?? null,
+    scheduledAt: backendTest.scheduledAt ?? backendTest.scheduled_at ?? null,
+    liveSchedule: backendTest.liveSchedule ?? backendTest.live_schedule ?? null,
     isPro:
       backendTest.is_pro !== undefined
         ? backendTest.is_pro

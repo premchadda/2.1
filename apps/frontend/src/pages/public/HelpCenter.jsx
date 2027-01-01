@@ -186,7 +186,7 @@ export default function HelpCenter({ defaultTab = "faq" }) {
         if (data) {
           setStats([
             { value: data.activeLearners || 0, label: "Students" },
-            { value: data.mockTests || 0, label: "Tests" },
+            { value: data.permanentTests ?? "—", label: "Tests" },
             { value: data.examsCovered || 0, label: "Exams Covered" },
             {
               value: data.satisfaction ? `${data.satisfaction}%` : "N/A",
