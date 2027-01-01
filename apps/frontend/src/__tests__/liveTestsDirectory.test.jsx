@@ -69,6 +69,9 @@ describe("Live Tests directory", () => {
             totalMarks: 390,
             duration: 135,
             description: "Hidden duration 135",
+            participants: 83,
+            languages: ["English", "Hindi"],
+            syllabusUrl: "/private-syllabus",
             scheduledAt: "2020-01-01T05:57:00Z",
             endTime: "2020-01-01T08:12:00Z",
           }}
@@ -82,7 +85,7 @@ describe("Live Tests directory", () => {
     ).toBeInTheDocument();
     expect(
       screen.queryByText(
-        /145 Qs|390 Marks|135 Mins|2020|Hidden duration|Attempt Now|Solutions/,
+        /145 Qs|390 Marks|135 Mins|2020|Hidden duration|Attempt Now|Solutions|joined|English, Hindi|Syllabus/,
       ),
     ).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Register/i }));
@@ -112,6 +115,23 @@ describe("Live Tests directory", () => {
     expect(screen.getByText("SCHEDULED", { exact: true })).toBeInTheDocument();
     expect(screen.getByText(/Registered/)).toBeInTheDocument();
     expect(screen.queryByText(/Attempt Now|LIVE TEST/)).not.toBeInTheDocument();
+  });
+
+  it("never fabricates attendance; displays real positive totals only", () => {
+    const test = {
+      id: 9,
+      title: "Scheduled mock",
+      isLive: true,
+      isPro: false,
+      totalQuestions: 100,
+      scheduledAt: new Date(Date.now() + 3600000).toISOString(),
+      duration: 60,
+      participants: 0,
+    };
+    const { rerender } = render(<MemoryRouter><ActualTestCard test={test} /></MemoryRouter>);
+    expect(screen.queryByText(/joined/)).not.toBeInTheDocument();
+    rerender(<MemoryRouter><ActualTestCard test={{ ...test, participants: 12 }} /></MemoryRouter>);
+    expect(screen.getByText("12 joined")).toBeInTheDocument();
   });
 
   it("shows the exact IST availability window before start and closing time while live", () => {

@@ -670,10 +670,11 @@ function TestCard({
     isQuizItem,
   );
 
-  // Participant count (show on quiz cards and live tests, at least 1 or real count)
+  // Never invent attendance or reveal metadata on an announcement.
   const realCount = Number(test.participants ?? test.participantsCount ?? 0);
-  const participantCount =
-    realCount > 0 ? realCount : isQuizItem || isLive || isUpcoming ? 1 : 0;
+  const participantCount = !comingSoon && Number.isFinite(realCount) && realCount > 0
+    ? realCount
+    : 0;
 
   // Background surface class based on type
   const bgSurfaceClass = isQuizItem
@@ -691,7 +692,7 @@ function TestCard({
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
     >
-      {bannerUrl && (
+      {!comingSoon && bannerUrl && (
         <div className="h-24 md:h-28 w-full overflow-hidden bg-gray-100 dark:bg-slate-800 border-b border-gray-100 dark:border-slate-800">
           <img
             src={bannerUrl}
@@ -960,8 +961,8 @@ function TestCard({
         </div>
       </div>
 
-      {/* Footer */}
-      <div className="bg-slate-50/70 dark:bg-slate-850/80 border-t border-slate-100 dark:border-slate-800/80 px-3 sm:px-3.5 py-2">
+      {/* Announcements have no paper language, syllabus or schedule metadata. */}
+      {!comingSoon && <div className="bg-slate-50/70 dark:bg-slate-850/80 border-t border-slate-100 dark:border-slate-800/80 px-3 sm:px-3.5 py-2">
         <div className="flex flex-wrap justify-between items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
           {/* Left: Languages + Syllabus */}
           <div className="flex items-center gap-2 flex-wrap">
@@ -1016,7 +1017,7 @@ function TestCard({
             ) : null}
           </div>
         </div>
-      </div>
+      </div>}
     </div>
   );
 }
