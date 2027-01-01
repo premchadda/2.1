@@ -53,6 +53,8 @@ import {
 import { getErrorMessage } from "../../shared/lib/apiClient.js";
 import AttemptedTestsCarouselSection from "./components/AttemptedTestsCarouselSection";
 
+const EMPTY_ATTEMPTS = [];
+
 const getCategoryStyles = (cat) => {
   const lower = String(cat || "").toLowerCase();
   if (lower.includes("ssc")) {
@@ -201,15 +203,18 @@ function TestSeries() {
     [quizDirectory],
   );
 
-  const { data: attemptRows = [], isLoading: loadingAttempts } = useQuery({
+  const { data: attemptHistory, isLoading: loadingAttempts } = useQuery({
     queryKey: ["user-attempts", user?.id],
     queryFn: async () => {
       const response = await userAPI.getAttempts();
-      return response.data?.data || [];
+      return response.data || { data: EMPTY_ATTEMPTS };
     },
     enabled: !!user,
     staleTime: 1000 * 60,
   });
+  const attemptRows = Array.isArray(attemptHistory) ? attemptHistory : attemptHistory?.data ?? EMPTY_ATTEMPTS;
+  const completedAttemptTotal = attemptHistory?.completedAttemptTotal;
+  const attemptHistoryTotal = attemptHistory?.total;
 
   const { data: userEnrolledSeries = [], isLoading: loadingEnrolled } =
     useQuery({
@@ -701,26 +706,26 @@ function TestSeries() {
             {user && (
               <ScrollReveal direction="up" delay={0.04} distance={18}>
                 <section className="relative overflow-hidden bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm">
-                  <div className="bg-gradient-to-r from-indigo-50/80 via-sky-50/55 to-indigo-50/50 dark:from-indigo-950/35 dark:via-sky-950/20 dark:to-indigo-950/25 px-3.5 sm:px-5 py-3 sm:py-3.5 border-b border-indigo-100/70 dark:border-slate-800 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-2.5">
-                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  <div className="bg-gradient-to-r from-indigo-50/80 via-sky-50/55 to-indigo-50/50 dark:from-indigo-950/35 dark:via-sky-950/20 dark:to-indigo-950/25 px-3.5 sm:px-5 py-3 sm:py-3.5 border-b border-indigo-100/70 dark:border-slate-800 flex flex-col sm:flex-row sm:flex-wrap lg:flex-nowrap items-stretch sm:items-center justify-between gap-2 sm:gap-2.5">
+                    <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
                       <div className="w-7 h-7 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200/70 dark:border-indigo-800/50 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shrink-0">
                         <CheckCircle className="w-4 h-4" />
                       </div>
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 leading-tight truncate">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                          <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 leading-tight">
                             Enrolled Test Series
                           </h2>
                           <span className="bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800/50 text-[10px] sm:text-xs font-semibold px-2 py-0.5 rounded-full tabular-nums shrink-0">
                             {enrolledSeries.length} Enrolled
                           </span>
                         </div>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                          Your active test series & progress tracker
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          Series progress counts each test once
                         </p>
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5 sm:gap-2 ml-auto sm:ml-0 shrink-0">
+                    <div className="flex flex-wrap items-center justify-between sm:justify-end gap-1.5 sm:gap-2 w-full sm:w-auto shrink-0">
                       {enrolledSeries.length > 0 && (
                         <div
                           role="group"
@@ -891,7 +896,7 @@ function TestSeries() {
                                     </h3>
                                     <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium truncate capitalize tabular-nums">
                                       {categoryLabel} • {userAttemptedTests}/
-                                      {series.totalTests || 0} completed
+                                      {series.totalTests || 0} tests completed
                                     </p>
                                   </div>
                                 </div>
@@ -969,9 +974,9 @@ function TestSeries() {
                                 </div>
 
                                 <div className="flex justify-between items-center gap-2 mb-1 text-[11px] tabular-nums">
-                                  <span className="text-slate-500 dark:text-slate-400 font-medium truncate">
+                                  <span className="text-slate-500 dark:text-slate-400 font-medium min-w-0">
                                     {userAttemptedTests}/
-                                    {series.totalTests || 0} completed
+                                    {series.totalTests || 0} tests completed
                                   </span>
                                   <div className="flex items-center gap-1.5 shrink-0">
                                     {progress === 100 && (
@@ -1045,6 +1050,8 @@ function TestSeries() {
             {user && (
               <AttemptedTestsCarouselSection
                 attempts={attemptRows}
+                completedAttemptTotal={completedAttemptTotal}
+                historyTotal={attemptHistoryTotal}
                 isLoading={loadingAttempts}
                 onExploreClick={() => {
                   const el = document.getElementById("all-series-grid");

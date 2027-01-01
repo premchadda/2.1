@@ -1726,7 +1726,7 @@ router.get("/attempts", protect, async (req, res) => {
     // Share one read-only transaction across the history query and its
     // test/series hydration lookups so Postgres only executes BEGIN /
     // set_config / COMMIT once instead of 5 separate 4-RTT cycles.
-    const { rows, total, completedAttempts, quizzes, tests, series } =
+    const { rows, total, completedAttemptTotal, completedAttempts, quizzes, tests, series } =
       await dbHelpers.withTransaction(
         async (client) => {
           const { rows } = await client.query(
@@ -1734,6 +1734,7 @@ router.get("/attempts", protect, async (req, res) => {
                  SELECT id, 0 AS source, COALESCE(submitted_at, created_at, TIMESTAMP 'epoch') AS activity_at
                  FROM attempts
                  WHERE user_id = $1 AND is_active = true
+                   AND NOT COALESCE(is_deleted, false)
                    AND (is_completed = true OR LOWER(COALESCE(status, '')) IN ('completed', 'submitted', 'finish', 'finished'))
                  UNION ALL
                  SELECT id, 1 AS source, COALESCE(created_at, TIMESTAMP 'epoch') AS activity_at
@@ -1744,14 +1745,14 @@ router.get("/attempts", protect, async (req, res) => {
                  LIMIT $2 OFFSET $3
                )
                SELECT k.source AS _source, k.id,
-                 c.total AS _history_total,
+                 c.total AS _history_total, c.completed_attempt_total AS _completed_attempt_total,
                  a.public_id, a.public_id_uuid, a.user_id, a.test_id, a.series_id,
                  a.test_title, a.status, a.is_completed, a.score, a.total_marks,
                  a.correct, a.wrong, a.unattempted, a.accuracy, a.rank, a.time_spent,
                  a.total_time_spent, a.submitted_at, a.created_at, a.is_reattempt,
                  q.slug, q.title AS quiz_title, cardinality(q.question_ids) AS quiz_question_count,
                  q.created_at AS quiz_created_at
-               FROM (SELECT COUNT(*)::int AS total FROM history_keys) c
+               FROM (SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE source = 0)::int AS completed_attempt_total FROM history_keys) c
                LEFT JOIN page_keys k ON true
                LEFT JOIN attempts a ON k.source = 0 AND a.id = k.id AND a.user_id = $1
                LEFT JOIN quizzes q ON k.source = 1 AND q.id = k.id AND q.created_by = $1
@@ -1761,6 +1762,10 @@ router.get("/attempts", protect, async (req, res) => {
           const totalCount = Number(rows[0]?._history_total);
           if (!Number.isSafeInteger(totalCount) || totalCount < 0) {
             throw new Error("Attempt history unavailable");
+          }
+          const completedTotal = Number(rows[0]?._completed_attempt_total);
+          if (!Number.isSafeInteger(completedTotal) || completedTotal < 0 || completedTotal > totalCount) {
+            throw new Error("Completed attempt count unavailable");
           }
           const completed = rows
             .filter((row) => row._source === 0 && row.id != null)
@@ -1898,6 +1903,7 @@ router.get("/attempts", protect, async (req, res) => {
           return {
             rows,
             total: totalCount,
+            completedAttemptTotal: completedTotal,
             completedAttempts: completed,
             quizzes: quizRows,
             tests: testRows,
@@ -2119,6 +2125,7 @@ router.get("/attempts", protect, async (req, res) => {
       success: true,
       data: paginatedAttempts,
       total,
+      completedAttemptTotal,
       pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
     });
   } catch (error) {

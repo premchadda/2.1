@@ -256,12 +256,25 @@ describe("TestSeries Attempted Tests horizontal section", () => {
       },
     });
     renderWithProviders(<TestSeries />);
-    expect(await screen.findByText("2/295 completed")).toBeInTheDocument();
-    expect(await screen.findByText("0/0 completed")).toBeInTheDocument();
-    expect(screen.queryByText("301/300 completed")).not.toBeInTheDocument();
+    expect(await screen.findByText("2/295 tests completed")).toBeInTheDocument();
+    expect(await screen.findByText("0/0 tests completed")).toBeInTheDocument();
+    expect(screen.queryByText("301/300 tests completed")).not.toBeInTheDocument();
     expect(
       (await screen.findAllByText("Daily Reasoning Quiz 05")).length,
     ).toBeGreaterThan(0);
+  });
+
+  it("uses the full completed-attempt count, not the first-page length or created quiz templates", async () => {
+    const creator = { ...mockAttempts[1], id: "creator", type: "quiz", score: null, accuracy: null, title: "My created quiz" };
+    mockGetAttempts.mockResolvedValueOnce({data: {data: [...mockAttempts, creator], total: 1208, completedAttemptTotal: 1200}});
+    renderWithProviders(<TestSeries />);
+    expect(await screen.findByText("1200 Completed Attempts")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /View All 1208 History Entries/i })).toBeInTheDocument();
+    expect(screen.getByText(/Retakes count as separate completed attempts/i)).toBeInTheDocument();
+    expect(screen.getByText("Series progress counts each test once")).toBeInTheDocument();
+    for (const title of ["Enrolled Test Series", "Attempted Tests"]) {
+      expect(screen.getByRole("heading", {name: title}).className).not.toContain("truncate");
+    }
   });
 
   it("hides Attempted Tests section for guest users", async () => {

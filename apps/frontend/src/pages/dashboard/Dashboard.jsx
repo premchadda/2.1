@@ -1122,8 +1122,8 @@ function DashboardContent({ user, currentUserId }) {
                   <p className="text-xs xs:text-sm sm:text-base font-bold font-mono tabular-nums text-white leading-none truncate w-full">
                     {userStats.testsTaken}
                   </p>
-                  <p className="text-cyan-100/80 text-[9px] sm:text-[10px] mt-1 font-semibold tracking-wider uppercase truncate w-full">
-                    Tests
+                  <p title="Completed attempts, including retakes" className="text-cyan-100/80 text-[9px] sm:text-[10px] mt-1 font-semibold tracking-wider uppercase w-full">
+                    Attempts
                   </p>
                 </div>
                 <div className="text-center px-1.5 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] hover:-translate-y-0.5 border border-white/15 hover:border-cyan-300/40 flex flex-col justify-center items-center transition-all duration-200">
