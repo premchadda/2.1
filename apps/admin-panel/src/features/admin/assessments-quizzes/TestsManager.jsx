@@ -96,6 +96,7 @@ const toIsoOrNull = (val) => {
 import TestFormModal from "./components/TestFormModal";
 import {
   editorErrorMessages,
+  editorErrorBody,
   testLinkChanges,
 } from "./components/assessmentEditorState.js";
 import { sectionChangesForSave } from "./components/testSectionChanges.js";
@@ -1120,8 +1121,15 @@ function TestsManager() {
       });
     };
     processChildren(rootId, 1);
+    if (activeTestCategory === "live-tests") {
+      const mockRoot = buildRootTestCategoryRecord(
+        "mock-tests",
+        flatTestCategories,
+      );
+      if (mockRoot) processChildren(String(getEntityId(mockRoot)), 1);
+    }
     return result;
-  }, [activeTestCategoryRecord, flatTestCategories]);
+  }, [activeTestCategoryRecord, activeTestCategory, flatTestCategories]);
 
   const modalSubCategories = useMemo(() => {
     const targetType =
@@ -1164,6 +1172,15 @@ function TestsManager() {
       });
     };
     processChildren(rootId, 1);
+    // A live delivery can use the existing permanent-paper format taxonomy.
+    // Retain legacy live-specific children alongside Full/Sectional/Mini.
+    if (targetType === "live-tests") {
+      const mockRoot = buildRootTestCategoryRecord(
+        "mock-tests",
+        flatTestCategories,
+      );
+      if (mockRoot) processChildren(String(getEntityId(mockRoot)), 1);
+    }
     return result.length > 0 ? result : activeTestSubCategories;
   }, [
     formData.isLive,
@@ -2082,11 +2099,30 @@ function TestsManager() {
       ),
       isPro: Boolean(test.isPro || test.is_pro),
       isComingSoon: Boolean(test.isComingSoon || test.is_coming_soon),
-      isLive: Boolean(test.isLive || test.is_live),
-      scheduledAt: test.scheduledAt || test.scheduled_at || "",
+      isLive: Boolean(
+        test.isLive ||
+        test.is_live ||
+        ["live", "live-test", "live-tests"].includes(
+          String(
+            test.type || test.testType || test.test_type || "",
+          ).toLowerCase(),
+        ) ||
+        Number(test.testCategoryId ?? test.test_category_id) === 20,
+      ),
+      scheduledAt:
+        test.scheduledAt ||
+        test.scheduled_at ||
+        test.startTime ||
+        test.start_time ||
+        test.liveSchedule ||
+        test.live_schedule ||
+        "",
       scheduledEnd:
         test.scheduledEnd ||
         test.scheduled_end ||
+        test.endTime ||
+        test.end_time ||
+        test.availability?.scheduledEnd ||
         test.dateEnd ||
         test.date_end ||
         "",
@@ -2414,10 +2450,19 @@ function TestsManager() {
                 : row,
             ),
           );
-        toast.success("Test updated successfully");
+        toast.success(
+          data.isLive && (updated?.status ?? data.status) === "draft"
+            ? "Live test draft saved. Add questions and publish to make it visible."
+            : "Test updated successfully",
+        );
       } else {
-        await adminAPI.createTest(payload);
-        toast.success("Test created successfully");
+        const result = await adminAPI.createTest(payload);
+        toast.success(
+          data.isLive &&
+            (result.data?.data?.status ?? data.status ?? "draft") === "draft"
+            ? "Live test draft saved. Add questions and publish to make it visible."
+            : "Test created successfully",
+        );
       }
       closeForm();
       void fetchData().catch(() =>
@@ -2580,18 +2625,20 @@ function TestsManager() {
   };
 
   const handleVersionConflict = async (error, fallbackMsg) => {
+    const body = editorErrorBody(error);
     if (
       error.response?.status === 409 ||
-      error.response?.data?.code === "VERSION_CONFLICT"
+      error.code === "HTTP_409" ||
+      body?.code === "VERSION_CONFLICT"
     ) {
       toast.error(
-        error.response?.data?.message ||
+        body?.message ||
           "Version conflict: test was modified elsewhere. Refreshing...",
       );
       await fetchData();
       return true;
     }
-    toast.error(error.response?.data?.message || fallbackMsg);
+    toast.error(body?.message || fallbackMsg);
     return false;
   };
 
@@ -2605,7 +2652,22 @@ function TestsManager() {
       const response = await adminAPI.publishTest(testId, {
         ...(test.version != null ? { expectedVersion: test.version } : {}),
       });
-      const updatedRow = response.data?.data;
+      let updatedRow = response.data?.data;
+      if (
+        response.data?.success !== true ||
+        updatedRow?.status !== "published"
+      ) {
+        // Do not claim success from an ambiguous acknowledgement.
+        const confirmation = await adminAPI.get(
+          `/admin/tests/${encodeURIComponent(String(testId))}`,
+        );
+        updatedRow = confirmation.data?.data;
+        if (updatedRow?.status !== "published") {
+          const error = new Error("Publication not confirmed");
+          error.details = response.data;
+          throw error;
+        }
+      }
       setTests((prev) =>
         prev.map((t) =>
           idsEqual(getTestId(t), testId)
@@ -2622,7 +2684,11 @@ function TestsManager() {
             : t,
         ),
       );
-      toast.success("Test published successfully");
+      toast.success(
+        updatedRow?.isComingSoon || updatedRow?.is_coming_soon
+          ? "Coming Soon announcement published. Paper details remain hidden."
+          : "Test published successfully",
+      );
     } catch (error) {
       logger.error("Failed to publish test:", error);
       setPublicationIssue({
@@ -2632,10 +2698,10 @@ function TestsManager() {
           "Could not confirm publication. Refresh the test and try again.",
         ),
       });
-      const backendErrors = error.response?.data?.errors;
-      if (backendErrors && backendErrors.length > 0) {
-        backendErrors.forEach((err) =>
-          toast.error(`${err.field}: ${err.message}`),
+      const backendErrors = editorErrorBody(error)?.errors;
+      if (Array.isArray(backendErrors) && backendErrors.length > 0) {
+        editorErrorMessages(error, "Publication failed").forEach((message) =>
+          toast.error(message),
         );
       } else {
         await handleVersionConflict(error, "Failed to publish test");
@@ -2663,8 +2729,18 @@ function TestsManager() {
                 isActive: updatedRow?.isActive ?? updatedRow?.is_active ?? true,
                 is_active:
                   updatedRow?.is_active ?? updatedRow?.isActive ?? true,
-                isLive: false,
-                is_live: false,
+                isLive:
+                  updatedRow?.isLive ??
+                  updatedRow?.is_live ??
+                  t.isLive ??
+                  t.is_live ??
+                  false,
+                is_live:
+                  updatedRow?.is_live ??
+                  updatedRow?.isLive ??
+                  t.is_live ??
+                  t.isLive ??
+                  false,
                 version: updatedRow?.version ?? Number(t.version ?? 1) + 1,
               }
             : t,

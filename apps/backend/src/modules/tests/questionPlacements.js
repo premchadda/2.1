@@ -59,9 +59,9 @@ export const liveQuestionTestSql = (questionRef) =>
     questionRef,
     `(
     placement_test.is_deleted IS NOT TRUE
-    AND (placement_test.is_live IS TRUE OR placement_test.type IN ('live', 'live-tests')
+    AND (COALESCE(placement_test.is_coming_soon,false) OR ((placement_test.is_live IS TRUE OR placement_test.type IN ('live', 'live-tests')
          OR placement_test.test_type IN ('live', 'live-tests'))
-    AND (placement_test.end_time IS NULL OR placement_test.end_time > NOW())
+    AND (placement_test.end_time IS NULL OR placement_test.end_time > NOW())))
   )`,
   );
 
@@ -75,6 +75,7 @@ export const visibleQuestionPlacementSql = (questionRef) => `(
     JOIN tests visible_test ON visible_test.id = active_link.test_id
     WHERE active_link.question_id = ${questionRef} AND ${activeQuestionPlacementSql("active_link")}
       AND visible_test.is_deleted IS NOT TRUE AND visible_test.is_active IS NOT FALSE
+      AND NOT COALESCE(visible_test.is_coming_soon,false)
       AND (visible_test.status IS NULL OR LOWER(visible_test.status) IN ('active', 'published'))
   )
 )`;

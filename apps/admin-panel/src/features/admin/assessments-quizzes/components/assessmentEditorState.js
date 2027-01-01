@@ -47,8 +47,12 @@ export const questionLinkAndPlacementPatch = (payload, before, after) => {
   return patch;
 };
 
+export const editorErrorBody = (error) =>
+  error?.response?.data ??
+  (error?.code === "NETWORK_ERROR" ? null : error?.details);
+
 export function editorErrorMessages(error, fallback) {
-  const body = error?.response?.data;
+  const body = editorErrorBody(error);
   const items = [
     ...(Array.isArray(body?.errors) ? body.errors : []),
     ...(Array.isArray(body?.error?.errors) ? body.error.errors : []),

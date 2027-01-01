@@ -32,12 +32,12 @@ import { historyAttemptId } from "../../shared/utils/resultNavigation.js";
 import TopPerformers from "./TopPerformers";
 import {
   checkIsLiveExpired,
+  checkIsComingSoon,
   checkIsQuiz,
   checkIsLive,
   isPublishedCatalogTest,
-  formatDateRange,
-  getTestStartDate,
-  getTestEndDate,
+  formatAvailabilityWindow,
+  getLiveAvailabilityWindow,
 } from "../../shared/utils/testClassification";
 import {
   Radio,
@@ -241,6 +241,7 @@ function DashboardContent({ user, currentUserId }) {
             .filter(
               (test) =>
                 isPublishedCatalogTest(test, { allowScheduled: true }) &&
+                !checkIsComingSoon(test) &&
                 test.isPublic !== false &&
                 test.is_public !== false &&
                 !checkIsQuiz(test) &&
@@ -254,11 +255,8 @@ function DashboardContent({ user, currentUserId }) {
                   s.id === test.seriesId ||
                   s.dbId === test.series_id,
               );
-              const startVal = getTestStartDate(test);
-              const endVal = getTestEndDate(test);
-              const timePeriod =
-                formatDateRange(startVal, endVal, test.duration) ||
-                "Available Now";
+              const availabilityWindow = getLiveAvailabilityWindow(test);
+              const timePeriod = formatAvailabilityWindow(availabilityWindow) || "Schedule unavailable";
 
               return {
                 id: test._id || test.id,
@@ -267,6 +265,7 @@ function DashboardContent({ user, currentUserId }) {
                   ? new Date(test.scheduledAt).toLocaleString()
                   : "Now",
                 timePeriod,
+                availabilityWindow,
                 duration: test.duration ? `${test.duration} mins` : "60 mins",
                 participants: test.participants || 0,
                 type: "Live",
@@ -302,6 +301,7 @@ function DashboardContent({ user, currentUserId }) {
             .filter(
               (test) =>
                 isPublishedCatalogTest(test, { allowScheduled: true }) &&
+                !checkIsComingSoon(test) &&
                 test.isPublic !== false &&
                 test.is_public !== false &&
                 getTestAccessType(test) === "FREE" &&
@@ -1447,6 +1447,10 @@ function DashboardContent({ user, currentUserId }) {
                           </div>
                         ) : liveTests.length > 0 ? (
                           liveTests.map((test, idx) => {
+                            const window = test.availabilityWindow;
+                            const isScheduled = window && Date.now() < window.start;
+                            const isEnded = window && Date.now() >= window.end;
+                            const timePeriod = formatAvailabilityWindow(window) || test.timePeriod;
                             const seriesSlug =
                               test.series?.slug ||
                               test.seriesSlug ||
@@ -1459,14 +1463,14 @@ function DashboardContent({ user, currentUserId }) {
                             return (
                               <Link
                                 key={test.id}
-                                to={`/${seriesSlug}/tests/${test.id || test._id}/instructions?attemptNo=1`}
+                                to={isScheduled || isEnded ? `/live-tests?when=${isScheduled ? "upcoming" : "past"}` : `/${seriesSlug}/tests/${test.id || test._id}/instructions?attemptNo=1`}
                                 style={{ "--card-index": Math.min(idx, 4) }}
                                 className="card-enter card-hover-lift cursor-card block p-3.5 sm:p-4 rounded-xl border bg-rose-50/35 dark:bg-rose-950/15 hover:bg-white dark:hover:bg-slate-800 border-rose-200/60 dark:border-rose-900/40 hover:border-rose-300 dark:hover:border-rose-700/60 hover:shadow-sm transition-all cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                               >
                                 <div className="flex justify-between items-center mb-2">
                                   <span className="inline-flex items-center gap-1.5 px-2 py-0.5 text-[10px] font-bold rounded-md bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200/70 dark:border-rose-800/60">
                                     <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
-                                    LIVE
+                                    {isScheduled ? "SCHEDULED" : isEnded ? "ENDED" : "LIVE"}
                                   </span>
                                   <span className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1 tabular-nums">
                                     <Users className="w-3 h-3" />
@@ -1492,15 +1496,15 @@ function DashboardContent({ user, currentUserId }) {
                                   <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300 bg-white/80 dark:bg-slate-900/60 px-2 py-1 rounded-md border border-slate-200/70 dark:border-slate-700/60">
                                     <Calendar className="w-3 h-3 text-slate-400 shrink-0" />
                                     <span
-                                      className="truncate"
-                                      title={`Available: ${test.timePeriod}`}
+                                      className="break-words"
+                                      title={timePeriod}
                                     >
-                                      {test.timePeriod}
+                                      {timePeriod}
                                     </span>
                                   </div>
                                 </div>
                                 <span className="block w-full py-2 bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200/70 dark:border-rose-800/50 group-hover:bg-rose-600 group-hover:text-white group-hover:border-rose-600 text-xs font-semibold rounded-lg text-center transition-colors">
-                                  Start Now
+                                  {isScheduled ? "View Schedule" : isEnded ? "View Results" : "Start Now"}
                                 </span>
                               </Link>
                             );

@@ -120,6 +120,63 @@ describe("Assessment editor persistence", () => {
     }
   });
 
+  it("recovers a legacy live draft and offers Full, Sectional and Mini mock formats", async () => {
+    const liveDraft = {
+      ...testRow,
+      type: "live-tests",
+      status: "draft",
+      isLive: false,
+      scheduledAt: "2099-01-02T05:57:00.000Z",
+      testCategoryId: 21,
+    };
+    const original = mocks.get.getMockImplementation();
+    mocks.get.mockImplementation((path, config) => {
+      if (path === "/admin/tests")
+        return Promise.resolve({ data: { data: [liveDraft] } });
+      if (path === "/admin/test-categories")
+        return Promise.resolve({
+          data: {
+            data: [
+              {
+                id: 12,
+                name: "Mock Tests",
+                slug: "mock-tests",
+                isActive: true,
+              },
+              {
+                id: 20,
+                name: "Live Tests",
+                slug: "live-tests",
+                isActive: true,
+              },
+              { id: 21, parentId: 12, name: "Full Mock Tests", isActive: true },
+              { id: 22, parentId: 12, name: "Sectional Tests", isActive: true },
+              { id: 23, parentId: 12, name: "Mini Tests", isActive: true },
+            ],
+          },
+        });
+      return original(path, config);
+    });
+    mocks.update.mockResolvedValue({
+      data: { data: { ...liveDraft, isLive: true, version: 8 } },
+    });
+    const editor = await openEditor();
+    expect(editor.getByRole("checkbox", { name: /Live Test/i })).toBeChecked();
+    expect(
+      editor.getByRole("option", { name: /Full Mock Tests/ }),
+    ).toBeInTheDocument();
+    expect(
+      editor.getByRole("option", { name: /Sectional Tests/ }),
+    ).toBeInTheDocument();
+    expect(
+      editor.getByRole("option", { name: /Mini Tests/ }),
+    ).toBeInTheDocument();
+    fireEvent.click(editor.getByRole("button", { name: "Update Test" }));
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
+    expect(mocks.update.mock.calls[0][1]).toMatchObject({ isLive: true });
+    expect(mocks.update.mock.calls[0][1]).not.toHaveProperty("testCategoryId");
+  });
+
   it("sends only deliberate relinking and clearing of placement fields", async () => {
     mocks.update.mockResolvedValue({
       data: {

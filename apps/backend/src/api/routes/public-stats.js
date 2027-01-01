@@ -30,7 +30,7 @@ const buildPublicStatsQuery = (usersExpr, questionsExpr) => `
         WITH catalog_tests AS (
           SELECT t.exam_id, ${catalogKind("t")} AS catalog_kind,
                  ${catalogFree("t")} AS catalog_free
-          FROM tests t WHERE ${publicCatalogVisibility("t")}
+          FROM tests t WHERE ${publicCatalogVisibility("t")} AND NOT COALESCE(t.is_coming_soon,false)
         ), catalog_series AS (
           SELECT s.exam_id FROM test_series s WHERE ${publicSeriesVisibility("s")}
         ), tests_by_exam AS (

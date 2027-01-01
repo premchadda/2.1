@@ -64,6 +64,10 @@ const processTransitions = async () => {
           isActive: true,
         });
         for (const test of tests) {
+          if (test.isComingSoon === true || test.is_coming_soon === true) continue;
+          // Live event phase is derived from the session clock, not a tests.status
+          // value that the production database rejects.
+          if (test.isLive || test.is_live || ["live", "live-test", "live-tests"].includes(String(test.type ?? "").toLowerCase())) continue;
           let targetFieldValue =
             test[t.field] ||
             test[t.field.replace("At", "_at")] ||

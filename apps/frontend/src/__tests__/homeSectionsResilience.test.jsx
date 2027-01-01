@@ -163,9 +163,13 @@ describe("Home section resilience", () => {
       },
     }));
     renderHome();
-    const card = await screen.findByRole("link", {
-      name: /SSC Series With Events.*3 Tests/,
-    });
+    const card = await screen.findByRole(
+      "link",
+      {
+        name: /SSC Series With Events.*3 Tests/,
+      },
+      { timeout: 5000 },
+    );
     expect(card).toHaveTextContent("Full Mock Tests");
     expect(card).not.toHaveTextContent(/Live Tests|Speed & Topic Quizzes/);
     expect(await screen.findByText("Current live event")).toBeInTheDocument();

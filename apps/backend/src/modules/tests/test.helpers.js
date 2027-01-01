@@ -1,4 +1,8 @@
-import { classifyCatalogTest } from "./publicCatalogCounts.js";
+import {
+  classifyCatalogTest,
+  isComingSoonAnnouncement,
+  toAnnouncementDTO,
+} from "./publicCatalogCounts.js";
 import { normalizeReservationCategory } from "../../shared/utils/reservationCategory.js";
 import { getReviewSpeedGuidance } from "../../shared/utils/reviewSpeedGuidance.js";
 import { createHash } from "node:crypto";
@@ -2732,6 +2736,7 @@ function publicNumericValue(value) {
 export function toPublicTestDTO(test) {
   if (!test) return null;
   const internalId = test.id ?? test._id;
+  if (isComingSoonAnnouncement(test)) return toAnnouncementDTO(test);
   const duration = publicNumericValue(test.duration);
   const totalMarks = publicNumericValue(
     test.totalMarks ?? test.total_marks ?? test.marks,

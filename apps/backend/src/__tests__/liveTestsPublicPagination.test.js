@@ -101,6 +101,51 @@ describe("public live-test pagination", () => {
     );
   });
 
+  it("redacts every paper metric and date from a coming soon event while retaining registration identity", async () => {
+    readQuery.mockResolvedValue({
+      rows: [
+        {
+          id: 1036,
+          title: "Live announcement",
+          type: "live-tests",
+          is_live: true,
+          is_coming_soon: true,
+          status: "published",
+          live_test_id: 8,
+          total_questions: 100,
+          total_marks: 200,
+          duration: 135,
+          start_time: "2099-01-01T05:57:00Z",
+          end_time: "2099-01-01T08:12:00Z",
+          sections: [{ duration: 135 }],
+          instructions: "hidden",
+          live_listing_total: 1,
+        },
+      ],
+    });
+    const {
+      data: [item],
+    } = await requestList();
+    expect(item).toMatchObject({
+      isComingSoon: true,
+      canAttempt: false,
+      liveTestId: 8,
+      eventWindow: "announced",
+    });
+    for (const field of [
+      "totalQuestions",
+      "totalMarks",
+      "duration",
+      "startTime",
+      "endTime",
+      "scheduledAt",
+      "sections",
+      "instructions",
+    ])
+      expect(item).not.toHaveProperty(field);
+    expect(JSON.stringify(item)).not.toContain("2099-01-01");
+  });
+
   it.each([0, 13])(
     "returns empty data without dropping the %d total",
     async (total) => {

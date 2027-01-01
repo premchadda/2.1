@@ -3,7 +3,7 @@ import { logger } from "@trstprep/shared-config";
 
 import { useState, useEffect, useRef, useMemo, memo } from "react";
 import { Helmet } from "react-helmet-async";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Star,
   Users,
@@ -51,6 +51,9 @@ import {
   checkIsLiveExpired,
   checkIsQuiz,
   checkIsPermanentTest,
+  checkIsComingSoon,
+  getPublicScheduledEventEnd,
+  LIVE_CATEGORY_IDS,
   isPublishedCatalogTest,
 } from "../../shared/utils/testClassification";
 import {
@@ -74,6 +77,8 @@ import {
   getErrorMessage,
   getErrorDetails,
 } from "../../shared/lib/apiClient.js";
+
+const SCHEDULED_EVENT_TAB = "__scheduled-events";
 
 const identifierKeys = (...values) =>
   values
@@ -105,7 +110,7 @@ function TestDetailsContent() {
   const { seriesId, examSlug } = routeParams;
   const isMyView = seriesId === "my" || location.pathname.endsWith("/my");
 
-  const { user, refreshUser } = useAuth();
+  const { user, refreshUser, authResolved, loading: authLoading } = useAuth();
   const { confirm, ConfirmDialog } = useConfirm();
 
   const [allStages, setAllStages] = useState([]);
@@ -445,6 +450,29 @@ function TestDetailsContent() {
     categoryTabsRef.current.scrollLeft = scrollLeft - walk;
   };
 
+  // Schedule changes while the page stays open must expire the event tab.
+  const [eventClock, setEventClock] = useState(() => Date.now());
+  const scheduledEventTests = useMemo(() => {
+    const now = Math.max(eventClock, Date.now());
+    return tests.filter(
+      (test) => getPublicScheduledEventEnd(test, now) !== null,
+    );
+  }, [tests, eventClock]);
+  useEffect(() => {
+    if (!scheduledEventTests.length) return;
+    const nextEnd = Math.min(
+      ...scheduledEventTests.map(
+        (test) => getPublicScheduledEventEnd(test, eventClock) ?? Infinity,
+      ),
+    );
+    if (!Number.isFinite(nextEnd)) return;
+    const timer = setTimeout(
+      () => setEventClock(Date.now()),
+      Math.min(2_147_483_647, Math.max(1, nextEnd - Date.now() + 1)),
+    );
+    return () => clearTimeout(timer);
+  }, [scheduledEventTests, eventClock]);
+
   // First, filter tests by stage only (this will be used for category computation)
   // Only show published/active tests to users (never draft/archived)
   const visibleTests = useMemo(() => {
@@ -453,9 +481,13 @@ function TestDetailsContent() {
     );
   }, [tests]);
 
-  const stageFilteredTests = useMemo(() => {
+  const eligibleStageTests = useMemo(
+    () => [...visibleTests, ...scheduledEventTests],
+    [visibleTests, scheduledEventTests],
+  );
+  const stageFilteredCatalog = useMemo(() => {
     if (!activeStage || activeStage === "all") {
-      return visibleTests;
+      return eligibleStageTests;
     }
 
     const stage = allStages.find(
@@ -464,14 +496,14 @@ function TestDetailsContent() {
         String(s.id) === activeStage ||
         String(s._id) === activeStage,
     );
-    if (!stage) return visibleTests;
+    if (!stage) return eligibleStageTests;
 
     const targetId = String(stage.id || stage._id);
     const targetDbId = String(stage._id || stage.id);
     const stageName = String(stage.name || "").toLowerCase();
     const stageSlug = String(stage.slug || "").toLowerCase();
 
-    return visibleTests.filter((test) => {
+    return eligibleStageTests.filter((test) => {
       const testStageId = String(test.stageId ?? test.stage_id ?? "");
       const testStageIds = (
         Array.isArray(test.stageIds)
@@ -564,10 +596,98 @@ function TestDetailsContent() {
 
       return false;
     });
-  }, [visibleTests, activeStage, allStages]);
+  }, [eligibleStageTests, activeStage, allStages]);
+
+  const stageFilteredTests = useMemo(
+    () => stageFilteredCatalog.filter(checkIsPermanentTest),
+    [stageFilteredCatalog],
+  );
+  const { enabledLiveCategory, enabledQuizCategory } = useMemo(() => {
+    const enabled = allTestCategories.filter(
+      (cat) => cat.isActive !== false && cat.is_active !== false,
+    );
+    return {
+      enabledLiveCategory: enabled.some(
+        (cat) =>
+          LIVE_CATEGORY_IDS.has(Number(cat.id ?? cat._id)) ||
+          /(^|[^a-z])live([^a-z]|$)/i.test(
+            `${cat.slug ?? ""} ${cat.name ?? ""}`,
+          ),
+      ),
+      enabledQuizCategory: enabled.some((cat) =>
+        /(^|[^a-z])quiz(?:zes)?([^a-z]|$)/i.test(
+          `${cat.slug ?? ""} ${cat.name ?? ""}`,
+        ),
+      ),
+    };
+  }, [allTestCategories]);
+  const stageEvents = useMemo(
+    () =>
+      stageFilteredCatalog.filter((test) =>
+        checkIsQuiz(test)
+          ? enabledQuizCategory
+          : checkIsLive(test) && enabledLiveCategory,
+      ),
+    [stageFilteredCatalog, enabledLiveCategory, enabledQuizCategory],
+  );
+  const showingEvents =
+    stageEvents.length > 0 && requestedCategoryPath[0] === SCHEDULED_EVENT_TAB;
+  const queryClient = useQueryClient();
+  const [registeringEvent, setRegisteringEvent] = useState(null);
+  const { data: eventRegistrations = [] } = useQuery({
+    queryKey: ["live-registrations", user?.id],
+    queryFn: async () => {
+      const response = await api.get("/api/live-tests/registrations");
+      return response.data?.data || [];
+    },
+    enabled: Boolean(user) && stageEvents.length > 0,
+    staleTime: 60_000,
+  });
+  const eventRegistered = (test) =>
+    eventRegistrations.some((row) => {
+      const sessionId = test.liveTestId ?? test.live_test_id;
+      if (sessionId)
+        return (
+          String(row.live_session_id ?? row.liveSessionId) === String(sessionId)
+        );
+      return hasMatchingIdentifier(
+        [row.id, row.public_id, row.slug, row.test_id],
+        [test.id, test._id, test.public_id, test.slug],
+      );
+    });
+  const registerForEvent = async (test) => {
+    if (!user) {
+      navigate("/login", { state: { from: location.pathname } });
+      return;
+    }
+    const id =
+      test.liveTestId ??
+      test.live_test_id ??
+      test.public_id ??
+      test.id ??
+      test._id;
+    if (!id || registeringEvent !== null) return;
+    setRegisteringEvent(String(id));
+    try {
+      await api.post(
+        `/api/live-tests/${encodeURIComponent(String(id))}/register`,
+      );
+      await queryClient.invalidateQueries({
+        queryKey: ["live-registrations", user.id],
+      });
+      toast.success("Registration confirmed");
+    } catch (error) {
+      toast.error(getErrorMessage(error) || "Could not register");
+    } finally {
+      setRegisteringEvent(null);
+    }
+  };
 
   // All permanent catalog rows use the same visibility boundary.
-  const permanentTests = visibleTests;
+  const permanentTests = useMemo(
+    () => visibleTests.filter((test) => !checkIsComingSoon(test)),
+    [visibleTests],
+  );
 
   // The full series list is loaded before rendering; server aggregate is
   // authoritative for the permanent count (including zero or > list cap).
@@ -618,7 +738,7 @@ function TestDetailsContent() {
     if (!allTestCategories.length) return { roots: [], index: null };
     return buildCategoryTree({
       categories: permanentCatalogCategories(allTestCategories),
-      tests: stageFilteredTests,
+      tests: stageFilteredTests.filter((test) => !checkIsComingSoon(test)),
       isFreeTest: (t) => getTestAccessType(t) === "FREE",
     });
   }, [stageFilteredTests, allTestCategories]);
@@ -956,6 +1076,7 @@ function TestDetailsContent() {
   // Only the series, its tests and their category tree are required for the
   // main catalog. Sidebar requests can finish separately.
   useEffect(() => {
+    if (authResolved === false && authLoading) return;
     const controller = new AbortController();
     const current = () => !controller.signal.aborted;
     setLoading(true);
@@ -1192,7 +1313,15 @@ function TestDetailsContent() {
 
     void fetchData();
     return () => controller.abort();
-  }, [seriesId, examSlug, location.pathname, user?.id, loadRevision]);
+  }, [
+    seriesId,
+    examSlug,
+    location.pathname,
+    user?.id,
+    loadRevision,
+    authResolved,
+    authLoading,
+  ]);
 
   // Normalize canonical /test-series/:id URLs to the pretty exam-scoped form
   // /:examSlug/test-series/:seriesSlug when the viewer is enrolled.
@@ -1787,7 +1916,7 @@ function TestDetailsContent() {
 
               {/* Action Buttons Section */}
               <div className="flex flex-col gap-2.5 w-full md:w-auto items-stretch md:items-end">
-                {showComingSoonBanner ? (
+                {showComingSoonBanner && stageEvents.length === 0 ? (
                   <button
                     disabled
                     className="px-4 py-2 bg-gray-400 dark:bg-gray-600 text-white font-semibold md:font-bold rounded-lg cursor-not-allowed flex items-center justify-center gap-1.5 md:gap-2 text-xs md:text-sm h-[38px]"
@@ -2049,9 +2178,11 @@ function TestDetailsContent() {
                       <button
                         key={catKey}
                         onClick={() => handleCategoryPathChange(0, catKey)}
-                        aria-pressed={categoryPath[0] === catKey}
+                        aria-pressed={
+                          !showingEvents && categoryPath[0] === catKey
+                        }
                         className={`flex-1 min-w-max px-3 sm:px-4 py-2 sm:py-2.5 rounded-lg sm:rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shrink-0 sm:shrink ${
-                          categoryPath[0] === catKey
+                          !showingEvents && categoryPath[0] === catKey
                             ? "bg-white dark:bg-gray-800 text-brand-start shadow-sm"
                             : "text-gray-500 dark:text-gray-400 hover:text-gray-700 hover:bg-gray-200/50 dark:hover:bg-gray-700/50"
                         }`}
@@ -2061,7 +2192,7 @@ function TestDetailsContent() {
                         </span>
                         <span
                           className={`inline-flex items-center justify-center shrink-0 min-w-[20px] text-xs font-black px-1.5 py-0.5 rounded-md sm:rounded-lg ${
-                            categoryPath[0] === catKey
+                            !showingEvents && categoryPath[0] === catKey
                               ? "bg-brand-start/10 text-brand-start"
                               : "bg-gray-200/60 dark:bg-gray-600/60 text-gray-500 dark:text-gray-400"
                           }`}
@@ -2070,64 +2201,82 @@ function TestDetailsContent() {
                         </span>
                       </button>
                     ))}
+                  {stageEvents.length > 0 && (
+                    <button
+                      type="button"
+                      aria-pressed={showingEvents}
+                      onClick={() =>
+                        handleCategoryPathChange(0, SCHEDULED_EVENT_TAB)
+                      }
+                      className={`flex-1 min-w-max px-3 sm:px-4 py-2 sm:py-2.5 rounded-lg sm:rounded-xl text-xs font-bold whitespace-nowrap ${showingEvents ? "bg-white dark:bg-gray-800 text-brand-start shadow-sm" : "text-gray-500 dark:text-gray-400 hover:bg-gray-200/50 dark:hover:bg-gray-700/50"}`}
+                    >
+                      {stageEvents.some(checkIsQuiz)
+                        ? stageEvents.some((event) => !checkIsQuiz(event))
+                          ? "Live Tests & Quizzes"
+                          : "Scheduled Quizzes"
+                        : "Live Tests"}
+                      <span className="ml-2 text-xs">{stageEvents.length}</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
               {/* Deeper category levels, rendered from the selected path. There is
                   no fixed number of layers: each row is the children of the
                   previous selection, bounded by MAX_CATEGORY_DEPTH. */}
-              {categoryLevels.map((level) => (
-                <div
-                  key={`category-level-${level.depth}`}
-                  role="group"
-                  aria-label={`${level.parent.label} subcategories`}
-                  className={`flex gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar py-2.5 px-3 sm:px-4 border-b border-gray-100 dark:border-gray-700/60 ${
-                    level.depth === 1
-                      ? "bg-gray-50/40 dark:bg-gray-800/20"
-                      : "bg-gray-50/20 dark:bg-gray-800/10"
-                  }`}
-                >
-                  {level.options.map((option) => {
-                    const isActive = level.selected === option.key;
-                    return (
-                      <button
-                        key={option.key}
-                        type="button"
-                        onClick={() =>
-                          handleCategoryPathChange(level.depth, option.key)
-                        }
-                        aria-pressed={isActive}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all flex-shrink-0 cursor-pointer ${
-                          isActive
-                            ? level.depth === 1
-                              ? "bg-brand-start text-white shadow-2xs"
-                              : level.depth === 2
-                                ? "bg-indigo-600 text-white shadow-2xs"
-                                : "bg-gray-800 dark:bg-gray-200 text-white dark:text-gray-900 shadow-2xs"
-                            : "bg-gray-100 dark:bg-gray-700/60 text-gray-600 dark:text-gray-300 hover:bg-gray-200/70 dark:hover:bg-gray-700"
-                        }`}
-                      >
-                        {option.label}
-                        {(option.count > 0 ||
-                          (isFullPaperPypCategory(level.parent) &&
-                            !option.isSynthetic)) && (
-                          <span
-                            className={`ml-1.5 px-1.5 py-0.5 rounded-md text-[10px] font-black ${
-                              isActive
-                                ? "bg-white/20 text-white"
-                                : "bg-gray-200/70 dark:bg-gray-600 text-gray-500 dark:text-gray-300"
-                            }`}
-                          >
-                            {option.count}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              ))}
+              {!showingEvents &&
+                categoryLevels.map((level) => (
+                  <div
+                    key={`category-level-${level.depth}`}
+                    role="group"
+                    aria-label={`${level.parent.label} subcategories`}
+                    className={`flex gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar py-2.5 px-3 sm:px-4 border-b border-gray-100 dark:border-gray-700/60 ${
+                      level.depth === 1
+                        ? "bg-gray-50/40 dark:bg-gray-800/20"
+                        : "bg-gray-50/20 dark:bg-gray-800/10"
+                    }`}
+                  >
+                    {level.options.map((option) => {
+                      const isActive = level.selected === option.key;
+                      return (
+                        <button
+                          key={option.key}
+                          type="button"
+                          onClick={() =>
+                            handleCategoryPathChange(level.depth, option.key)
+                          }
+                          aria-pressed={isActive}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all flex-shrink-0 cursor-pointer ${
+                            isActive
+                              ? level.depth === 1
+                                ? "bg-brand-start text-white shadow-2xs"
+                                : level.depth === 2
+                                  ? "bg-indigo-600 text-white shadow-2xs"
+                                  : "bg-gray-800 dark:bg-gray-200 text-white dark:text-gray-900 shadow-2xs"
+                              : "bg-gray-100 dark:bg-gray-700/60 text-gray-600 dark:text-gray-300 hover:bg-gray-200/70 dark:hover:bg-gray-700"
+                          }`}
+                        >
+                          {option.label}
+                          {(option.count > 0 ||
+                            (isFullPaperPypCategory(level.parent) &&
+                              !option.isSynthetic)) && (
+                            <span
+                              className={`ml-1.5 px-1.5 py-0.5 rounded-md text-[10px] font-black ${
+                                isActive
+                                  ? "bg-white/20 text-white"
+                                  : "bg-gray-200/70 dark:bg-gray-600 text-gray-500 dark:text-gray-300"
+                              }`}
+                            >
+                              {option.count}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))}
 
-              {pypYears.length > 0 && (
+              {!showingEvents && pypYears.length > 0 && (
                 <label className="flex flex-wrap items-center gap-2 border-b border-gray-100 px-3 py-2.5 text-xs font-semibold text-gray-700 dark:border-gray-700/60 dark:text-gray-200 sm:px-4">
                   Recruitment year
                   <select
@@ -2147,7 +2296,44 @@ function TestDetailsContent() {
 
               {/* Tests - Single Column Layout with Animation (Limit 5 per page) */}
               <div className="py-3 px-2 sm:px-3">
-                {paginatedTests.length > 0 ? (
+                {showingEvents ? (
+                  <section
+                    aria-label="Scheduled live events"
+                    className="space-y-3"
+                  >
+                    <p className="text-xs text-gray-600 dark:text-gray-400 px-2">
+                      Scheduled events are available for a limited time and are
+                      not included in the permanent test count.
+                    </p>
+                    {stageEvents.map((test) => (
+                      <TestCard
+                        key={test.id || test._id}
+                        test={test}
+                        seriesId={series.slug || series._id || seriesId}
+                        series={series}
+                        user={user}
+                        onRegister={() => registerForEvent(test)}
+                        isRegistered={eventRegistered(test)}
+                        isRegistering={
+                          registeringEvent !== null &&
+                          String(
+                            test.liveTestId ??
+                              test.live_test_id ??
+                              test.public_id ??
+                              test.id ??
+                              test._id,
+                          ) === registeringEvent
+                        }
+                      />
+                    ))}
+                    <Link
+                      to="/live-tests"
+                      className="block text-sm font-semibold text-brand-start px-2 py-1"
+                    >
+                      View live test schedule
+                    </Link>
+                  </section>
+                ) : paginatedTests.length > 0 ? (
                   <>
                     <div
                       key={`${animateKey}-${currentPage}`}
@@ -2278,12 +2464,18 @@ function TestDetailsContent() {
                     title={
                       isFullPaperPypBranch
                         ? "No full papers published yet"
-                        : "No tests found in this category"
+                        : /mock/i.test(selectedRoot?.label ?? "") &&
+                            activeCategoryNode?.count === 0
+                          ? "Mock tests coming soon"
+                          : "No tests found in this category"
                     }
                     description={
                       isFullPaperPypBranch
                         ? "Choose another year or browse Module PYPs and Sectional PYPs."
-                        : "Try selecting a different test category, tier, or stage to explore available practice tests."
+                        : /mock/i.test(selectedRoot?.label ?? "") &&
+                            activeCategoryNode?.count === 0
+                          ? "No mock tests have been published in this category yet. Check back for new tests."
+                          : "Try selecting a different test category, tier, or stage to explore available practice tests."
                     }
                     className="py-8"
                   />

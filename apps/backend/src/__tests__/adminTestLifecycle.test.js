@@ -427,6 +427,8 @@ describe("Admin Test Lifecycle & Versioned Publishing Engine", () => {
       mockFindByIdentifier.mockResolvedValueOnce({
         id: 4,
         title: "All India Live Mock",
+        type: "live-tests",
+        scheduledAt: "2099-01-02T05:00:00.000Z",
         status: "in_review",
         totalQuestions: 10,
         totalMarks: 20,
@@ -449,7 +451,7 @@ describe("Admin Test Lifecycle & Versioned Publishing Engine", () => {
       });
       const liveReq = {
         params: { id: "4" },
-        body: { status: "published", isLive: true, expectedVersion: 1 },
+        body: { status: "published", expectedVersion: 1 },
         user: { id: 99 },
       };
       const liveRes = {

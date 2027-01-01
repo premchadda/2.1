@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { logger } from "@trstprep/shared-config";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Helmet } from "react-helmet-async";
@@ -22,17 +22,16 @@ import { toast } from "react-hot-toast";
 import { TestCard } from "../../shared/components";
 import {
   getTestStartDate,
-  getTestEndDate,
   getEffectiveTestEndDate,
   SEVEN_DAYS_MS,
   checkIsLiveExpired,
   checkIsArchivedLive,
   checkIsUpcoming,
-  checkIsLive,
+  checkIsComingSoon,
   checkIsQuiz,
   isPublishedCatalogTest,
   getTestId as getTestIdShared,
-  formatDateRange as formatDateRangeShared,
+  getLiveAvailabilityWindow,
 } from "../../shared/utils/testClassification";
 import { getErrorMessage } from "../../shared/lib/apiClient.js";
 import { LiveStartsIn, LiveTimeLeft } from "./components/LiveCountdown";
@@ -46,6 +45,7 @@ const normalizeExamFilter = (value) =>
     .trim();
 
 const VALID_FORMATS = new Set(["tests", "quizzes"]);
+const VALID_WINDOWS = new Set(["active", "upcoming", "past"]);
 
 // The raw live roster carries both numeric and UUID fields; the quiz DTO may
 // carry only the numeric ID or a prefixed public ID. Use the stable internal
@@ -72,7 +72,15 @@ export default function LiveTests({ defaultFormat = "tests" }) {
     : defaultFormat;
 
   // State
-  const [activeTab, setActiveTab] = useState("active"); // 'active' | 'upcoming' | 'past'
+  const urlWindow = searchParams.get("when");
+  const [activeTab, setActiveTab] = useState(
+    VALID_WINDOWS.has(urlWindow) ? urlWindow : "active",
+  );
+  const windowChosen = useRef(VALID_WINDOWS.has(urlWindow));
+  const chooseWindow = (next) => {
+    windowChosen.current = true;
+    setActiveTab(next);
+  };
   const [formatFilter, setFormatFilter] = useState(initialFormat); // 'tests' | 'quizzes'
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedExam, setSelectedExam] = useState("all");
@@ -80,6 +88,13 @@ export default function LiveTests({ defaultFormat = "tests" }) {
   const [registeringId, setRegisteringId] = useState(null);
   const [registeredTests, setRegisteredTests] = useState(() => new Set());
   const [scheduleRevision, setScheduleRevision] = useState(0);
+
+  useEffect(() => {
+    if (VALID_WINDOWS.has(urlWindow)) {
+      windowChosen.current = true;
+      setActiveTab(urlWindow);
+    }
+  }, [urlWindow]);
 
   // Sync format filter when navigating between /live-tests and /quizzes
   useEffect(() => {
@@ -143,10 +158,10 @@ export default function LiveTests({ defaultFormat = "tests" }) {
 
   // Fetch user attempts to pre-populate registered tests
   const { data: userAttempts = [] } = useQuery({
-    queryKey: ["user-attempts-live", user?.id],
+    queryKey: ["live-registrations", user?.id],
     queryFn: async () => {
       try {
-        const res = await api.get("/api/users/attempts");
+        const res = await api.get("/api/live-tests/registrations");
         return res.data?.data || [];
       } catch {
         return [];
@@ -157,12 +172,26 @@ export default function LiveTests({ defaultFormat = "tests" }) {
   });
 
   useEffect(() => {
+    setRegisteredTests(new Set());
+  }, [user?.id]);
+
+  useEffect(() => {
     if (Array.isArray(userAttempts) && userAttempts.length > 0) {
       setRegisteredTests((prev) => {
         const next = new Set(prev);
         userAttempts.forEach((a) => {
-          const testId = a.testId || a.test_id || a.testIdShared || a.id;
-          if (testId) next.add(String(testId));
+          const sessionId = a.live_session_id ?? a.liveSessionId;
+          if (sessionId) next.add(`session:${sessionId}`);
+          for (const testId of [
+            a.public_id,
+            a.publicId,
+            a.slug,
+            a.testId,
+            a.test_id,
+            a.id,
+          ]) {
+            if (testId) next.add(String(testId));
+          }
         });
         return next;
       });
@@ -344,7 +373,7 @@ export default function LiveTests({ defaultFormat = "tests" }) {
       const end = getEffectiveTestEndDate(test)?.getTime();
       const boundaries = [
         start ? new Date(start).getTime() : NaN,
-        end + 1, // expiry check uses a strict less-than comparison
+        end, // the contest is closed at the exact end
         end + SEVEN_DAYS_MS + 1,
       ];
       for (const at of boundaries) {
@@ -372,6 +401,10 @@ export default function LiveTests({ defaultFormat = "tests" }) {
       const dateVal = getTestStartDate(t);
       const scheduled = dateVal ? new Date(dateVal) : null;
 
+      if (checkIsComingSoon(t)) {
+        if (t.eventWindow !== "unavailable") upcoming.push(t);
+        return;
+      }
       if (isArchived) {
         // Fully archived after 7 days: hidden from LiveTests listing
         return;
@@ -390,6 +423,16 @@ export default function LiveTests({ defaultFormat = "tests" }) {
       pastTests: past,
     };
   }, [directoryItems, scheduleRevision]);
+
+  // A scheduled test should be discoverable from the directory's default
+  // view when there is no running event. Never override an explicit tab choice.
+  useEffect(() => {
+    if (windowChosen.current) return;
+    const matchesFormat = (test) =>
+      isQuiz(test) === (formatFilter === "quizzes");
+    if (liveTests.some(matchesFormat)) setActiveTab("active");
+    else if (upcomingTests.some(matchesFormat)) setActiveTab("upcoming");
+  }, [liveTests, upcomingTests, formatFilter, isQuiz]);
 
   // Count tests vs quizzes for the currently selected active tab
   const formatCounts = useMemo(() => {
@@ -523,40 +566,13 @@ export default function LiveTests({ defaultFormat = "tests" }) {
 
   const getTestId = (test) => getTestIdShared(test);
 
-  const formatTime = (date) => {
-    if (!date) return "--:--";
-    return new Date(date).toLocaleTimeString("en-US", {
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  };
-
-  const formatDate = (date) => {
-    if (!date) return "Flexible";
-    return new Date(date).toLocaleDateString("en-US", {
-      weekday: "short",
-      day: "numeric",
-      month: "short",
-    });
-  };
-
-  const getScheduleWindowText = (test) => {
-    const start = getTestStartDate(test);
-    const end = getTestEndDate(test);
-    if (!start) return "Flexible Schedule";
-
-    const startFmt = `${formatDate(start)}, ${formatTime(start)}`;
-    if (!end) return `Starts: ${startFmt}`;
-
-    const endFmt = `${formatDate(end)}, ${formatTime(end)}`;
-    const diffHours = Math.round((new Date(end) - new Date(start)) / 3600000);
-    const windowBadge = diffHours > 0 ? ` (${diffHours}h Window)` : "";
-    return `${startFmt} → ${endFmt} IST${windowBadge}`;
-  };
-
   const handleEnterArena = (test) => {
     if (!user) {
       navigate("/login", { state: { from: "/live-tests" } });
+      return;
+    }
+    if (checkIsComingSoon(test)) {
+      chooseWindow("upcoming");
       return;
     }
     navigate(`/live-tests/${getTestId(test)}`);
@@ -573,11 +589,18 @@ export default function LiveTests({ defaultFormat = "tests" }) {
 
     try {
       setRegisteringId(testId);
-      const response = await api.post(`/api/live-tests/${testId}/register`);
+      const response = await api.post(
+        `/api/live-tests/${test.liveTestId ?? test.live_test_id ?? testId}/register`,
+      );
+      void queryClient.invalidateQueries({
+        queryKey: ["live-registrations", user?.id],
+      });
 
       setRegisteredTests((prev) => {
         const next = new Set(prev);
         next.add(testId);
+        const sessionId = test.liveTestId ?? test.live_test_id;
+        if (sessionId) next.add(`session:${sessionId}`);
         return next;
       });
 
@@ -640,18 +663,13 @@ export default function LiveTests({ defaultFormat = "tests" }) {
               test.liveTestId ||
               test.live_test_id,
             ) || Boolean(getTestStartDate(test));
-          const isLiveBadge = isLiveSession && checkIsLive(test);
           const isUpcomingBadge = isLiveSession && checkIsUpcoming(test);
-          const scheduleText = getScheduleWindowText(test);
-          const dateRangeText = formatDateRangeShared(
-            getTestStartDate(test),
-            getTestEndDate(test),
-            test.duration || 60,
-          );
+          const isLiveBadge = isLiveSession && !isUpcomingBadge && !checkIsLiveExpired(test);
+          const availabilityWindow = getLiveAvailabilityWindow(test);
 
           return (
             <div key={testId} className="flex flex-col gap-1.5">
-              {isLiveSession && (
+              {isLiveSession && !checkIsComingSoon(test) && (
                 <div
                   className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 px-1"
                   aria-live="polite"
@@ -665,16 +683,9 @@ export default function LiveTests({ defaultFormat = "tests" }) {
                   {isUpcomingBadge && (
                     <LiveStartsIn start={getTestStartDate(test)} />
                   )}
-                  <span title={scheduleText} className="truncate">
-                    {scheduleText}
-                  </span>
-                  <LiveTimeLeft end={getTestEndDate(test)} />
-                  {dateRangeText && (
-                    <span
-                      className="text-slate-400 dark:text-slate-500 hidden sm:inline"
-                      title={dateRangeText}
-                    >
-                      {dateRangeText}
+                  {isLiveBadge && availabilityWindow && (
+                    <span className="inline-flex items-center gap-1">
+                      Closes in <LiveTimeLeft end={availabilityWindow.end} />
                     </span>
                   )}
                   <button
@@ -695,7 +706,7 @@ export default function LiveTests({ defaultFormat = "tests" }) {
                 isLiveArena={isLiveSession}
                 onRegister={extraCardProps.onRegister}
                 isRegistered={
-                  extraCardProps.isRegistered?.(testId) ??
+                  extraCardProps.isRegistered?.(testId, test) ??
                   extraCardProps.isRegistered
                 }
                 isRegistering={
@@ -776,7 +787,7 @@ export default function LiveTests({ defaultFormat = "tests" }) {
                     key={tab.id}
                     type="button"
                     aria-pressed={isActive}
-                    onClick={() => setActiveTab(tab.id)}
+                    onClick={() => chooseWindow(tab.id)}
                     className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap transition-all motion-reduce:transition-none shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
                       isActive
                         ? "bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 shadow-sm"
@@ -965,7 +976,12 @@ export default function LiveTests({ defaultFormat = "tests" }) {
               ? { showLeaderboardAndReview: true }
               : {
                   onRegister: handleRegister,
-                  isRegistered: (testId) => registeredTests.has(testId),
+                  isRegistered: (testId, test) => {
+                    const sessionId = test?.liveTestId ?? test?.live_test_id;
+                    return sessionId
+                      ? registeredTests.has(`session:${sessionId}`)
+                      : registeredTests.has(testId);
+                  },
                   isRegistering: (testId) => registeringId === testId,
                 }),
           })
@@ -995,7 +1011,7 @@ export default function LiveTests({ defaultFormat = "tests" }) {
             }
             onReset={hasActiveFilters ? handleResetFilters : null}
             onNavigate={() =>
-              setActiveTab(activeTab === "active" ? "upcoming" : "active")
+              chooseWindow(activeTab === "active" ? "upcoming" : "active")
             }
             ctaText={activeTab === "active" ? "View Upcoming" : "View Live Now"}
           />

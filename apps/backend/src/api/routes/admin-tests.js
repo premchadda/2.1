@@ -1,3 +1,4 @@
+import { isComingSoonAnnouncement } from "../../modules/tests/publicCatalogCounts.js";
 import express from "express";
 import {
   testQuestionPlacementFilter,
@@ -100,6 +101,19 @@ const checkExpectedVersionConflict = (test, rawExpectedVersion) => {
   return null;
 };
 
+// The live flag describes the test's intended format, not its publication
+// state. Legacy editor saves sometimes cleared the flag on draft updates.
+const hasLiveIntent = (row = {}) =>
+  (row.isLive ?? row.is_live) === true ||
+  [row.type, row.testType ?? row.test_type].some((value) =>
+    ["live", "live-test", "live-tests"].includes(
+      String(value ?? "")
+        .trim()
+        .toLowerCase(),
+    ),
+  ) ||
+  Number(row.testCategoryId ?? row.test_category_id) === 20;
+
 const syncLiveTestRow = async (client, testRow, { deleted = false } = {}) => {
   if (!client || typeof client.query !== "function" || !testRow?.id) return;
   try {
@@ -123,10 +137,10 @@ const syncLiveTestRow = async (client, testRow, { deleted = false } = {}) => {
 
     if (shouldBeActive) {
       const startRaw =
-        testRow.startTime ??
-        testRow.start_time ??
         testRow.scheduledAt ??
         testRow.scheduled_at ??
+        testRow.startTime ??
+        testRow.start_time ??
         testRow.liveSchedule ??
         testRow.live_schedule ??
         new Date();
@@ -154,6 +168,7 @@ const syncLiveTestRow = async (client, testRow, { deleted = false } = {}) => {
           `UPDATE live_tests
            SET start_time = $2,
                end_time = $3,
+               result_time = GREATEST(COALESCE(result_time, $3::timestamp), $3::timestamp),
                is_active = true,
                is_deleted = false,
                deleted_at = NULL,
@@ -184,11 +199,11 @@ const syncLiveTestRow = async (client, testRow, { deleted = false } = {}) => {
       } else {
         await client.query(
           `INSERT INTO live_tests (
-            test_id, start_time, end_time, is_active, is_deleted, is_archived,
+            test_id, start_time, end_time, result_time, is_active, is_deleted, is_archived,
             name, description, category, duration_minutes, total_questions,
             negative_marking, status, created_at, updated_at
           ) VALUES (
-            $1, $2, $3, true, false, false,
+            $1, $2, $3, $3, true, false, false,
             $4, $5, $6, $7, $8,
             $9, $10, NOW(), NOW()
           )`,
@@ -226,6 +241,11 @@ const syncLiveTestRow = async (client, testRow, { deleted = false } = {}) => {
       );
     }
   } catch (err) {
+    if (
+      isComingSoonAnnouncement(testRow) &&
+      ["published", "scheduled", "active"].includes(String(testRow.status))
+    )
+      throw err;
     logger.warn("[LiveTestSync] Non-fatal sync warning:", err.message);
   }
 };
@@ -1216,7 +1236,6 @@ router.post("/tests/bulk-status", async (req, res) => {
       async (client) => {
         const resUpdate = await client.query(
           `UPDATE tests SET status = $1::varchar, is_active = $2,
-             is_live = CASE WHEN $1::varchar = 'draft' THEN false ELSE is_live END,
              version = COALESCE(version, 1) + 1, updated_at = NOW()
            WHERE id = ANY($3::int[]) AND is_deleted IS NOT TRUE`,
           [targetStatus, isActive, validIds],
@@ -1354,7 +1373,11 @@ router.post("/tests", validateBody(testSchema), async (req, res) => {
       );
     }
 
-    if (payload.status === LIFECYCLE_STATES.PUBLISHED) {
+    if (
+      [LIFECYCLE_STATES.PUBLISHED, LIFECYCLE_STATES.SCHEDULED].includes(
+        payload.status,
+      )
+    ) {
       const { errors } = await getPublicationValidation({ ...payload, id: 0 });
       if (errors.length) return sendPublicationErrors(res, errors);
     }
@@ -1570,9 +1593,18 @@ router.put("/tests/:id", validateBody(testSchema), async (req, res) => {
       updateInput.is_active = false;
       updateInput.isLive = false;
       updateInput.is_live = false;
-    } else if (targetStatus === LIFECYCLE_STATES.DRAFT) {
-      updateInput.isLive = false;
-      updateInput.is_live = false;
+    }
+    if (
+      targetStatus !== LIFECYCLE_STATES.ARCHIVED &&
+      hasLiveIntent({
+        ...test,
+        ...updateInput,
+        isLive:
+          req.body.isLive ?? req.body.is_live ?? test.isLive ?? test.is_live,
+      })
+    ) {
+      updateInput.isLive = true;
+      updateInput.is_live = true;
     }
 
     if ("bannerAssetId" in req.body || "banner_asset_id" in req.body) {
@@ -1589,7 +1621,29 @@ router.put("/tests/:id", validateBody(testSchema), async (req, res) => {
       );
     }
 
+    const incomingComingSoon = req.body.isComingSoon ?? req.body.is_coming_soon;
+    if (incomingComingSoon !== undefined) {
+      updateInput.isComingSoon = incomingComingSoon === true;
+      updateInput.is_coming_soon = incomingComingSoon === true;
+    }
     const payload = normalizeTestPayloadForDb(updateInput);
+    const effectiveTest = {
+      ...test,
+      ...payload,
+      ...(incomingComingSoon !== undefined
+        ? {
+            isComingSoon: incomingComingSoon === true,
+            is_coming_soon: incomingComingSoon === true,
+          }
+        : {}),
+      id: test.id,
+    };
+    const releasesAnnouncement =
+      isComingSoonAnnouncement(test) &&
+      !isComingSoonAnnouncement(effectiveTest) &&
+      [LIFECYCLE_STATES.PUBLISHED, LIFECYCLE_STATES.SCHEDULED].includes(
+        payload.status,
+      );
 
     if (req.body.tier && stageIds.length > existingStageIds.length) {
       logger.warn(
@@ -1598,14 +1652,12 @@ router.put("/tests/:id", validateBody(testSchema), async (req, res) => {
     }
 
     if (
-      payload.status === LIFECYCLE_STATES.PUBLISHED &&
-      test.status !== LIFECYCLE_STATES.PUBLISHED
+      [LIFECYCLE_STATES.PUBLISHED, LIFECYCLE_STATES.SCHEDULED].includes(
+        payload.status,
+      ) &&
+      (test.status !== payload.status || releasesAnnouncement)
     ) {
-      const { errors } = await getPublicationValidation({
-        ...test,
-        ...payload,
-        id: test.id,
-      });
+      const { errors } = await getPublicationValidation(effectiveTest);
       if (errors.length) return sendPublicationErrors(res, errors);
     }
 
@@ -1653,6 +1705,9 @@ router.put("/tests/:id", validateBody(testSchema), async (req, res) => {
         await syncTestSections(client, test.id, sectionIds, {
           unlinkMissing: true,
         });
+      }
+      if (releasesAnnouncement) {
+        await publishTestRevision(client, test.id, req.user?.id ?? null);
       }
       if (liveTouched) {
         await syncLiveTestRow(client, {
@@ -1746,14 +1801,17 @@ router.put("/tests/:id/lifecycle", async (req, res) => {
       targetStatus === LIFECYCLE_STATES.SCHEDULED
     ) {
       const { errors: detailedErrors } = await getPublicationValidation(
-        test,
+        {
+          ...test,
+          isLive: body.isLive ?? body.is_live ?? hasLiveIntent(test),
+          ...(scheduledAt ? { scheduledAt, scheduled_at: scheduledAt } : {}),
+        },
         pool,
         {
           checkAnswers:
             targetStatus === LIFECYCLE_STATES.PUBLISHED ||
             (targetStatus === LIFECYCLE_STATES.SCHEDULED &&
-              (body.isLive ?? body.is_live ?? test.isLive ?? test.is_live) ===
-                true),
+              (body.isLive ?? body.is_live ?? hasLiveIntent(test)) === true),
         },
       );
       if (detailedErrors.length > 0) {
@@ -1794,28 +1852,29 @@ router.put("/tests/:id/lifecycle", async (req, res) => {
     };
 
     const explicitIsLive = body.isLive ?? body.is_live;
+    const intendedLive = explicitIsLive ?? hasLiveIntent(test);
     if (targetStatus === LIFECYCLE_STATES.SCHEDULED) {
       updatePayload.scheduledAt = new Date(scheduledAt).toISOString();
       updatePayload.scheduled_at = new Date(scheduledAt).toISOString();
-      if (explicitIsLive !== undefined) {
-        updatePayload.isLive = Boolean(explicitIsLive);
-        updatePayload.is_live = Boolean(explicitIsLive);
+      if (explicitIsLive !== undefined || intendedLive) {
+        updatePayload.isLive = Boolean(intendedLive);
+        updatePayload.is_live = Boolean(intendedLive);
       }
     } else if (targetStatus === LIFECYCLE_STATES.PUBLISHED) {
       updatePayload.publishedAt = new Date().toISOString();
       updatePayload.published_at = new Date().toISOString();
-      if (explicitIsLive !== undefined) {
-        updatePayload.isLive = Boolean(explicitIsLive);
-        updatePayload.is_live = Boolean(explicitIsLive);
+      if (explicitIsLive !== undefined || intendedLive) {
+        updatePayload.isLive = Boolean(intendedLive);
+        updatePayload.is_live = Boolean(intendedLive);
       }
     } else if (targetStatus === LIFECYCLE_STATES.ARCHIVED) {
       updatePayload.archivedAt = new Date().toISOString();
       updatePayload.archived_at = new Date().toISOString();
       updatePayload.isLive = false;
       updatePayload.is_live = false;
-    } else if (targetStatus === LIFECYCLE_STATES.DRAFT) {
-      updatePayload.isLive = false;
-      updatePayload.is_live = false;
+    } else if (targetStatus === LIFECYCLE_STATES.DRAFT && intendedLive) {
+      updatePayload.isLive = true;
+      updatePayload.is_live = true;
     }
 
     if (shuffleSeed !== undefined && shuffleSeed !== null) {
@@ -2098,6 +2157,51 @@ const getPublicationValidation = async (
 ) => {
   const testId = Number(test.id);
   const validationErrors = [];
+  if (hasLiveIntent(test)) {
+    const startRaw =
+      test.scheduledAt ??
+      test.scheduled_at ??
+      test.startTime ??
+      test.start_time ??
+      test.liveSchedule ??
+      test.live_schedule;
+    const endRaw =
+      test.endTime ??
+      test.end_time ??
+      test.scheduledEnd ??
+      test.scheduled_end ??
+      test.availability?.scheduledEnd;
+    const start = startRaw ? new Date(startRaw).getTime() : NaN;
+    const duration = Number(test.duration);
+    const end = endRaw
+      ? new Date(endRaw).getTime()
+      : Number.isFinite(duration) && duration > 0
+        ? start + duration * 60_000
+        : NaN;
+    if (!Number.isFinite(start))
+      validationErrors.push({
+        field: "scheduledAt",
+        message:
+          "Live tests require a valid scheduled start time before publishing",
+      });
+    else if (!Number.isFinite(end) || end <= start)
+      validationErrors.push({
+        field: "scheduledEnd",
+        message: "Live test end must be after its scheduled start",
+      });
+    else if (!isComingSoonAnnouncement(test) && end <= Date.now())
+      validationErrors.push({
+        field: "scheduledEnd",
+        message: "Reschedule the ended live event before enabling attempts",
+      });
+  }
+  if (isComingSoonAnnouncement(test)) {
+    return {
+      errors: validationErrors,
+      questionCount:
+        Number(test.totalQuestions ?? test.total_questions ?? 0) || 0,
+    };
+  }
   let fileQuestions;
   let questionCount;
   if ((test.contentSource ?? test.content_source) === "json-file") {
@@ -2328,13 +2432,13 @@ router.post("/tests/:id/publish", async (req, res) => {
       total_marks: totalMarks,
       version: nextVersion,
     };
-    if (explicitIsLive !== undefined) {
-      publishPayload.isLive = Boolean(explicitIsLive);
-      publishPayload.is_live = Boolean(explicitIsLive);
+    const intendedLive = explicitIsLive ?? hasLiveIntent(test);
+    if (explicitIsLive !== undefined || intendedLive) {
+      publishPayload.isLive = Boolean(intendedLive);
+      publishPayload.is_live = Boolean(intendedLive);
     }
 
-    const liveTouched =
-      explicitIsLive !== undefined || Boolean(test.isLive ?? test.is_live);
+    const liveTouched = explicitIsLive !== undefined || hasLiveIntent(test);
 
     let publishedRevision = null;
     const updated = await runInTransaction(async (client) => {
@@ -2345,11 +2449,13 @@ router.post("/tests/:id/publish", async (req, res) => {
         client,
       );
       // Freeze an immutable revision of the just-published configuration.
-      publishedRevision = await publishTestRevision(
-        client,
-        test.id,
-        req.user?.id ?? null,
-      );
+      if (!isComingSoonAnnouncement(test)) {
+        publishedRevision = await publishTestRevision(
+          client,
+          test.id,
+          req.user?.id ?? null,
+        );
+      }
       if (liveTouched) {
         await syncLiveTestRow(client, {
           ...test,
@@ -2409,8 +2515,8 @@ router.post("/tests/:id/unpublish", async (req, res) => {
     const unpublishPayload = {
       status: "draft",
       isActive: true,
-      isLive: false,
-      is_live: false,
+      isLive: hasLiveIntent(test),
+      is_live: hasLiveIntent(test),
       version: nextVersion,
     };
 
@@ -2420,7 +2526,7 @@ router.post("/tests/:id/unpublish", async (req, res) => {
         test.id,
         unpublishPayload,
       );
-      if (test.isLive ?? test.is_live) {
+      if (hasLiveIntent(test)) {
         await syncLiveTestRow(client, {
           ...test,
           ...unpublishPayload,

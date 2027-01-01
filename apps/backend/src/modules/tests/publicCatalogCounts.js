@@ -1,7 +1,38 @@
 // Learner catalog policy. Counts use test rows (including storage-backed
 // assessments), never question rows or manually maintained series counters.
 // SQL aliases are internal constants, not inputs from a request.
-const col = (alias, field) => alias ? `${alias}.${field}` : field;
+export const isComingSoonAnnouncement = (test) =>
+  test?.isComingSoon === true ||
+  test?.is_coming_soon === true ||
+  test?.test_is_coming_soon === true;
+
+// An announcement intentionally omits all numeric and temporal paper metadata.
+export function announcementEventWindow(test) {
+  const raw =
+    test.scheduledAt ??
+    test.scheduled_at ??
+    test.startTime ??
+    test.start_time ??
+    test.liveSchedule ??
+    test.live_schedule;
+  const start = raw ? new Date(raw).getTime() : NaN;
+  const rawEnd =
+    test.endTime ??
+    test.end_time ??
+    test.scheduledEnd ??
+    test.scheduled_end ??
+    test.availability?.scheduledEnd;
+  const end = rawEnd
+    ? new Date(rawEnd).getTime()
+    : start +
+      Number(test.duration ?? test.duration_minutes ?? test.durationMinutes) *
+        60000;
+  return Number.isFinite(start) && Number.isFinite(end) && end > start
+    ? "announced"
+    : "unavailable";
+}
+
+const col = (alias, field) => (alias ? `${alias}.${field}` : field);
 const lower = (alias, field) =>
   `LOWER(BTRIM(COALESCE(${col(alias, field)}, '')))`;
 
@@ -12,16 +43,25 @@ export const publicSeriesVisibility = (alias = "") => `
 
 export const publicCatalogVisibility = (
   alias = "",
-  { allowLiveStatus = false, allowScheduledStatus = false, extraLiveSignal = "false", checkParent = true } = {},
+  {
+    allowLiveStatus = false,
+    allowScheduledStatus = false,
+    extraLiveSignal = "false",
+    checkParent = true,
+  } = {},
 ) => `
   ${publicSeriesVisibility(alias)}
   AND (${col(alias, "status")} IS NULL
        OR ${lower(alias, "status")} IN ('published', 'active')
        ${allowLiveStatus ? `OR ((${liveSignal(alias)} OR ${quizSignal(alias)} OR (${extraLiveSignal})) AND ${lower(alias, "status")} IN ('live'${allowScheduledStatus ? ", 'scheduled'" : ""}))` : ""})
-  ${checkParent ? `AND (${col(alias || "tests", "series_id")} IS NULL
+  ${
+    checkParent
+      ? `AND (${col(alias || "tests", "series_id")} IS NULL
       OR EXISTS (SELECT 1 FROM test_series catalog_parent
         WHERE catalog_parent.id = ${col(alias || "tests", "series_id")}
-          AND ${publicSeriesVisibility("catalog_parent")}))` : ""}`;
+          AND ${publicSeriesVisibility("catalog_parent")}))`
+      : ""
+  }`;
 
 const matchingTag = (alias, tags) =>
   `EXISTS (SELECT 1 FROM unnest(COALESCE(${col(alias, "tags")}, ARRAY[]::text[])) AS catalog_tag(value)
@@ -56,23 +96,55 @@ export const catalogKind = (alias = "") => `CASE
 
 // Mirror the SQL precedence for fetched test cards without adding queries.
 export function classifyCatalogTest(test = {}) {
-  const norm = (value) => String(value ?? "").trim().toLowerCase();
+  const norm = (value) =>
+    String(value ?? "")
+      .trim()
+      .toLowerCase();
   const tags = Array.isArray(test.tags) ? test.tags.map(norm) : [];
   const label = [
-    test.type, test.test_type ?? test.testType, test.category,
+    test.type,
+    test.test_type ?? test.testType,
+    test.category,
     test.sub_category ?? test.subCategory ?? test.subcategory,
-  ].map(norm).join(" ");
+  ]
+    .map(norm)
+    .join(" ");
   const has = (values) => values.some((value) => tags.includes(value));
-  if (/(^|[^a-z])quiz(z?es)?([^a-z]|$)/.test(label) ||
-      has(["quiz", "quizzes", "live-quiz", "live-quizzes", "daily-quiz", "speed-quiz"])) return "quiz";
-  if (test.isLive === true || test.is_live === true ||
-      Number(test.testCategoryId ?? test.test_category_id ?? test.categoryId ?? test.category_id) === 20 ||
-      /(^|[^a-z])live([^a-z]|$)/.test(label) ||
-      /(^|[^a-z])live[ -]+(tests?|quiz(z?es)?)([^a-z]|$)/.test(norm(test.title)) ||
-      has(["live", "live-test", "live-tests", "live-quiz", "live-quizzes"])) return "live";
-  if (test.isPyq === true || test.is_pyq === true ||
-      /(^|[^a-z])(pyps?|pyqs?|previous[ -]year)([^a-z]|$)/.test(label) ||
-      has(["pyp", "pyq", "previous-year"])) return "pyp";
+  if (
+    /(^|[^a-z])quiz(z?es)?([^a-z]|$)/.test(label) ||
+    has([
+      "quiz",
+      "quizzes",
+      "live-quiz",
+      "live-quizzes",
+      "daily-quiz",
+      "speed-quiz",
+    ])
+  )
+    return "quiz";
+  if (
+    test.isLive === true ||
+    test.is_live === true ||
+    Number(
+      test.testCategoryId ??
+        test.test_category_id ??
+        test.categoryId ??
+        test.category_id,
+    ) === 20 ||
+    /(^|[^a-z])live([^a-z]|$)/.test(label) ||
+    /(^|[^a-z])live[ -]+(tests?|quiz(z?es)?)([^a-z]|$)/.test(
+      norm(test.title),
+    ) ||
+    has(["live", "live-test", "live-tests", "live-quiz", "live-quizzes"])
+  )
+    return "live";
+  if (
+    test.isPyq === true ||
+    test.is_pyq === true ||
+    /(^|[^a-z])(pyps?|pyqs?|previous[ -]year)([^a-z]|$)/.test(label) ||
+    has(["pyp", "pyq", "previous-year"])
+  )
+    return "pyp";
   return /(^|[^a-z])mock([^a-z]|$)/.test(label) ? "mock" : "other";
 }
 
@@ -105,29 +177,47 @@ export const toCatalogCounts = (row = {}) => ({
 // Reusable across legacy, search and authenticated enrollment endpoints.
 // One grouped round trip, no extra queries for an empty page.
 export async function enrichPublicSeriesCounts(series, query, userId = null) {
-  const ids = [...new Set(series.map((row) => Number(row.dbId ?? row.id ?? row._id)))]
-    .filter((value) => Number.isSafeInteger(value) && value > 0);
+  const ids = [
+    ...new Set(series.map((row) => Number(row.dbId ?? row.id ?? row._id))),
+  ].filter((value) => Number.isSafeInteger(value) && value > 0);
   const includeProgress = userId != null;
-  const { rows } = ids.length ? await query(`
+  const { rows } = ids.length
+    ? await query(
+        `
     SELECT series_id, ${CATALOG_COUNT_SQL}
       ${includeProgress ? ", COUNT(*) FILTER (WHERE catalog_kind NOT IN ('live', 'quiz') AND completed)::int AS permanent_completed_tests" : ""}
     FROM (
       SELECT t.series_id, ${catalogKind("t")} AS catalog_kind,
              ${catalogFree("t")} AS catalog_free
-             ${includeProgress ? `, EXISTS (SELECT 1 FROM attempts a
+             ${
+               includeProgress
+                 ? `, EXISTS (SELECT 1 FROM attempts a
                WHERE a.user_id = $2 AND a.test_id = t.id
                  AND a.is_active = true AND NOT COALESCE(a.is_deleted, false)
                  AND (a.is_completed = true OR LOWER(a.status) IN ('completed','submitted','finish','finished'))
-                 AND COALESCE(LOWER(a.status), '') NOT IN ('abandoned','expired','revoked','in_progress')) AS completed` : ""}
+                 AND COALESCE(LOWER(a.status), '') NOT IN ('abandoned','expired','revoked','in_progress')) AS completed`
+                 : ""
+             }
       FROM tests t
-      WHERE ${publicCatalogVisibility("t")} AND t.series_id = ANY($1::int[])
-    ) counted GROUP BY series_id`, includeProgress ? [ids, userId] : [ids]) : { rows: [] };
-  const lookup = new Map(rows.map((row) => [
-    Number(row.series_id), {
-      ...toCatalogCounts(row),
-      ...(includeProgress ? { permanentCompletedTests: Number(row.permanent_completed_tests) || 0 } : {}),
-    },
-  ]));
+      WHERE ${publicCatalogVisibility("t")} AND NOT COALESCE(t.is_coming_soon,false) AND t.series_id = ANY($1::int[])
+    ) counted GROUP BY series_id`,
+        includeProgress ? [ids, userId] : [ids],
+      )
+    : { rows: [] };
+  const lookup = new Map(
+    rows.map((row) => [
+      Number(row.series_id),
+      {
+        ...toCatalogCounts(row),
+        ...(includeProgress
+          ? {
+              permanentCompletedTests:
+                Number(row.permanent_completed_tests) || 0,
+            }
+          : {}),
+      },
+    ]),
+  );
   return series.map((row) => {
     const counts = lookup.get(Number(row.dbId ?? row.id ?? row._id)) ?? {
       ...toCatalogCounts(),
@@ -144,5 +234,41 @@ export async function enrichPublicSeriesCounts(series, query, userId = null) {
 }
 
 export const isPublicSeries = (series) =>
-  series && series.isActive !== false && series.is_active !== false &&
-  series.isDeleted !== true && series.is_deleted !== true && series._orphaned !== true;
+  series &&
+  series.isActive !== false &&
+  series.is_active !== false &&
+  series.isDeleted !== true &&
+  series.is_deleted !== true &&
+  series._orphaned !== true;
+
+export function toAnnouncementDTO(test) {
+  const internalId = test.id ?? test._id;
+  return {
+    id: internalId,
+    _id: test._id ?? test.id,
+    public_id: test.public_id ?? test.publicId ?? null,
+    slug: test.slug ?? null,
+    title: test.title || test.name || "",
+    name: test.name || test.title || "",
+    category: test.category ?? "",
+    subCategory: test.subCategory ?? test.sub_category ?? "",
+    testCategoryId: test.testCategoryId ?? test.test_category_id ?? null,
+    seriesId: test.seriesId ?? test.series_id ?? null,
+    testSeriesId: test.testSeriesId ?? test.seriesId ?? test.series_id ?? null,
+    examId: test.examId ?? test.exam_id ?? null,
+    stageId: test.stageId ?? test.stage_id ?? null,
+    catalogKind: classifyCatalogTest(test),
+    type: test.type ?? "Mock",
+    isLive: Boolean(test.isLive ?? test.is_live),
+    isQuiz: classifyCatalogTest(test) === "quiz",
+    isComingSoon: true,
+    is_coming_soon: true,
+    isActive: test.isActive ?? test.is_active ?? true,
+    status: test.status ?? "published",
+    isPro: Boolean(test.isPro ?? test.is_pro),
+    canAttempt: false,
+    canPrepareRevision: false,
+    eventWindow: announcementEventWindow(test),
+    liveTestId: test.liveTestId ?? test.live_test_id ?? null,
+  };
+}

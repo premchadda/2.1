@@ -706,15 +706,87 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
     const response = await fetch(`${base}/api/admin/tests/55`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title: "CGL live draft", examId: 1 }),
+      body: JSON.stringify({
+        title: "CGL live draft",
+        examId: 1,
+        type: "live-tests",
+        isLive: true,
+        scheduledAt: "2099-01-02T05:57:00.000Z",
+      }),
     });
     expect(response.status).toBe(200);
     expect(mockUpdateById).toHaveBeenCalledWith(
       "tests",
       55,
-      expect.objectContaining({ exam_id: 1, status: "draft" }),
+      expect.objectContaining({
+        exam_id: 1,
+        status: "draft",
+        is_live: true,
+        type: "live-tests",
+      }),
       expect.any(Object),
     );
+    expect(
+      mockPoolQuery.mock.calls.some(([sql]) =>
+        String(sql).includes("INSERT INTO live_tests"),
+      ),
+    ).toBe(false);
+  });
+
+  it("publishes an explicit Coming Soon live announcement and blocks clearing it without content", async () => {
+    const base = await startTestApp();
+    const announced = {
+      id: 1036,
+      title: "Fixture live mock",
+      type: "live-tests",
+      status: "draft",
+      isComingSoon: true,
+      isLive: true,
+      isActive: true,
+      totalQuestions: 0,
+      totalMarks: 0,
+      duration: 135,
+      scheduledAt: "2099-01-02T05:57:00.000Z",
+      version: 1,
+    };
+    mockFindTestByIdentifier.mockResolvedValueOnce(announced);
+    const response = await fetch(`${base}/api/admin/tests/1036/publish`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      success: true,
+      data: { status: "published", total_questions: 0, revisionId: null },
+    });
+    expect(
+      mockPoolQuery.mock.calls.some(([sql]) =>
+        String(sql).includes("INSERT INTO live_tests"),
+      ),
+    ).toBe(true);
+    mockFindTestByIdentifier.mockResolvedValueOnce({
+      ...announced,
+      status: "published",
+      version: 2,
+    });
+    mockPoolQuery.mockImplementation(async (sql) =>
+      String(sql).includes("SELECT COUNT(*)::int as c FROM questions")
+        ? { rows: [{ c: 0 }] }
+        : { rows: [] },
+    );
+    const clear = await fetch(`${base}/api/admin/tests/1036`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: announced.title, isComingSoon: false }),
+    });
+    expect(clear.status).toBe(400);
+    expect(await clear.json()).toMatchObject({
+      code: "VALIDATION_FAILED",
+      errors: expect.arrayContaining([
+        expect.objectContaining({ field: "totalQuestions" }),
+      ]),
+    });
   });
 
   it("admin-tests: preserves draft status on PUT, keeps is_active=true on bulk draft, clones foreign sections, and invalidates caches", async () => {
@@ -774,7 +846,7 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
         "UPDATE tests SET status = $1::varchar, is_active = $2",
       ),
     );
-    expect(bulkSqlCall[0]).toContain("CASE WHEN $1::varchar = 'draft'");
+    expect(bulkSqlCall[0]).not.toContain("is_live =");
     expect(bulkSqlCall[1]).toEqual(["draft", true, [1, 2]]);
   });
 

@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HelmetProvider } from "react-helmet-async";
 import { MemoryRouter } from "react-router-dom";
 import LiveTests from "../pages/tests/LiveTests";
+import ActualTestCard from "../shared/components/test/TestCard.jsx";
 
 vi.mock("../shared/providers/AuthContext", () => ({
   useAuth: () => ({ user: null }),
@@ -41,11 +42,11 @@ vi.mock("../shared/lib/dataService.js", () => ({
   },
 }));
 
-const mountRoster = (client) =>
+const mountRoster = (client, url = "/live-tests") =>
   render(
     <QueryClientProvider client={client}>
       <HelmetProvider>
-        <MemoryRouter>
+        <MemoryRouter initialEntries={[url]}>
           <LiveTests />
         </MemoryRouter>
       </HelmetProvider>
@@ -53,6 +54,155 @@ const mountRoster = (client) =>
   );
 
 describe("Live Tests directory", () => {
+  it("renders only announcement metadata and permits preregistration even after the stored schedule", () => {
+    const register = vi.fn();
+    render(
+      <MemoryRouter>
+        <ActualTestCard
+          test={{
+            id: 1036,
+            title: "Coming soon mock",
+            type: "live-tests",
+            isLive: true,
+            isComingSoon: true,
+            totalQuestions: 145,
+            totalMarks: 390,
+            duration: 135,
+            description: "Hidden duration 135",
+            participants: 83,
+            languages: ["English", "Hindi"],
+            syllabusUrl: "/private-syllabus",
+            scheduledAt: "2020-01-01T05:57:00Z",
+            endTime: "2020-01-01T08:12:00Z",
+          }}
+          user={{ id: 7 }}
+          onRegister={register}
+        />
+      </MemoryRouter>,
+    );
+    expect(
+      screen.getByText("COMING SOON", { exact: true }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        /145 Qs|390 Marks|135 Mins|2020|Hidden duration|Attempt Now|Solutions|joined|English, Hindi|Syllabus/,
+      ),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Register/i }));
+    expect(register).toHaveBeenCalledTimes(1);
+  });
+  it("labels a registered future live paper Scheduled, never Attempt Now", () => {
+    render(
+      <MemoryRouter>
+        <ActualTestCard
+          test={{
+            id: 12,
+            title: "Future registered test",
+            type: "live-tests",
+            isLive: true,
+            isPro: false,
+            totalQuestions: 100,
+            totalMarks: 200,
+            duration: 60,
+            scheduledAt: new Date(Date.now() + 3600000).toISOString(),
+          }}
+          user={{ id: 7 }}
+          isRegistered
+          onRegister={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText("SCHEDULED", { exact: true })).toBeInTheDocument();
+    expect(screen.getByText(/Registered/)).toBeInTheDocument();
+    expect(screen.queryByText(/Attempt Now|LIVE TEST/)).not.toBeInTheDocument();
+  });
+
+  it("never fabricates attendance; displays real positive totals only", () => {
+    const test = {
+      id: 9,
+      title: "Scheduled mock",
+      isLive: true,
+      isPro: false,
+      totalQuestions: 100,
+      scheduledAt: new Date(Date.now() + 3600000).toISOString(),
+      duration: 60,
+      participants: 0,
+    };
+    const { rerender } = render(<MemoryRouter><ActualTestCard test={test} /></MemoryRouter>);
+    expect(screen.queryByText(/joined/)).not.toBeInTheDocument();
+    rerender(<MemoryRouter><ActualTestCard test={{ ...test, participants: 12 }} /></MemoryRouter>);
+    expect(screen.getByText("12 joined")).toBeInTheDocument();
+  });
+
+  it("shows the exact IST availability window before start and closing time while live", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2027-01-02T05:00:00Z"));
+      const paper = {
+        id: 1036,
+        title: "CGL live availability",
+        type: "live-tests",
+        isLive: true,
+        isPro: false,
+        totalQuestions: 100,
+        duration: 60,
+        // The attached session is authoritative over the older paper schedule.
+        scheduledAt: "2027-01-01T05:00:00Z",
+        startTime: "2027-01-02T05:30:00Z",
+        endTime: "2027-01-03T05:30:00Z",
+      };
+      const view = render(
+        <MemoryRouter>
+          <ActualTestCard test={paper} user={{ id: 7 }} isRegistered onRegister={vi.fn()} />
+        </MemoryRouter>,
+      );
+      expect(screen.getByText(/Available from 2 Jan 2027, 11:00 am to 3 Jan 2027, 11:00 am IST/i)).toBeInTheDocument();
+      expect(screen.getByText("SCHEDULED", { exact: true })).toBeInTheDocument();
+      act(() => vi.advanceTimersByTime(30 * 60 * 1000));
+      expect(screen.getByText(/Available until 3 Jan 2027, 11:00 am IST/i)).toBeInTheDocument();
+      expect(screen.getByText(/Attempt Now/)).toBeInTheDocument();
+      act(() => vi.advanceTimersByTime(24 * 60 * 60 * 1000));
+      expect(screen.getByText("EXPIRED", { exact: true })).toBeInTheDocument();
+      expect(screen.queryByText(/Attempt Now|Available until/)).not.toBeInTheDocument();
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("opens the upcoming schedule directly from a series event link", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    client.setQueryData(
+      ["live-tests"],
+      [
+        {
+          id: "scheduled",
+          title: "Scheduled CGL mains mock",
+          status: "scheduled",
+          isLive: true,
+          scheduledAt: new Date(Date.now() + 86400000).toISOString(),
+          duration: 60,
+        },
+      ],
+    );
+    const view = mountRoster(client, "/live-tests?tab=tests&when=upcoming");
+    try {
+      expect(
+        await screen.findByText("Scheduled CGL mains mock"),
+      ).toBeInTheDocument();
+      expect(screen.queryByText("LIVE", { exact: true })).not.toBeInTheDocument();
+      expect(screen.queryByText(/Closes in/)).not.toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: /Upcoming 1/i }),
+      ).toHaveAttribute("aria-pressed", "true");
+    } finally {
+      view.unmount();
+      client.clear();
+    }
+  });
+
   it("uses exam array results, dedupes roster labels, and filters by the displayed exam", async () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -190,13 +340,10 @@ describe("Live Tests directory", () => {
     try {
       fireEvent.click(screen.getByRole("button", { name: /upcoming 1/i }));
       const count = renderCard.mock.calls.length;
-      expect(screen.getByTitle("Time left in this window")).toHaveTextContent(
-        "0m 8s",
-      );
+      expect(screen.getByText(/Starts in/)).toBeInTheDocument();
+      expect(screen.queryByTitle("Time left in this window")).not.toBeInTheDocument();
       await act(() => vi.advanceTimersByTimeAsync(1000));
-      expect(screen.getByTitle("Time left in this window")).toHaveTextContent(
-        "0m 7s",
-      );
+      expect(screen.getByText(/Starts in/)).toBeInTheDocument();
       expect(renderCard).toHaveBeenCalledTimes(count);
       await act(() => vi.advanceTimersByTimeAsync(2000));
       expect(
@@ -204,7 +351,12 @@ describe("Live Tests directory", () => {
       ).toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: /live now 1/i }));
       expect(screen.getByText("Scheduled practice")).toBeInTheDocument();
-      await act(() => vi.advanceTimersByTimeAsync(5001));
+      expect(screen.getByTitle("Time left in this window")).toHaveTextContent("0m 5s");
+      const activeRenderCount = renderCard.mock.calls.length;
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      expect(screen.getByTitle("Time left in this window")).toHaveTextContent("0m 4s");
+      expect(renderCard).toHaveBeenCalledTimes(activeRenderCount);
+      await act(() => vi.advanceTimersByTimeAsync(4000));
       expect(
         screen.getByRole("button", { name: /past tests 1/i }),
       ).toBeInTheDocument();

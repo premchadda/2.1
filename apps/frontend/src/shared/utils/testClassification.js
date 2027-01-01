@@ -178,6 +178,7 @@ export const checkIsPermanentTest = (test) => {
 
 export const checkIsUpcoming = (test) => {
   if (!test) return false;
+  if (checkIsComingSoon(test)) return checkIsLive(test) || checkIsQuiz(test);
   const dateVal = getTestStartDate(test);
   if (!dateVal) return false;
   const d = new Date(dateVal);
@@ -185,12 +186,12 @@ export const checkIsUpcoming = (test) => {
 };
 
 export const checkIsLiveExpired = (test) => {
-  if (!test) return false;
+  if (!test || checkIsComingSoon(test)) return false;
   if (test.status === "expired") return true;
   const endDate = getTestEndDate(test);
   if (endDate) {
     const d = new Date(endDate);
-    if (!isNaN(d.getTime())) return d < new Date();
+    if (!isNaN(d.getTime())) return d <= new Date();
   }
   // Live/quiz items often carry only a start date (no explicit end field).
   // The card display already synthesizes end = start + duration ("Till: …"),
@@ -199,7 +200,7 @@ export const checkIsLiveExpired = (test) => {
   // Scoped to live/quiz items only: regular mock tests must never expire.
   if (checkIsLive(test) || checkIsQuiz(test)) {
     const eff = getEffectiveTestEndDate(test);
-    if (eff) return eff < new Date();
+    if (eff) return eff <= new Date();
   }
   return false;
 };
@@ -209,16 +210,42 @@ export const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 const getExplicitScheduleStartDate = (test) => {
   if (!test) return null;
   return (
+    test.startTime ||
+    test.start_time ||
     test.scheduledAt ||
     test.scheduled_at ||
     test.liveSchedule ||
     test.live_schedule ||
-    test.startTime ||
-    test.start_time ||
     test.dateStart ||
     test.date_start ||
     null
   );
+};
+
+// Series details advertise only explicitly scheduled, public events until
+// their scheduled end. A creation/publication date is not a schedule.
+export const getPublicScheduledEventEnd = (test, now = Date.now()) => {
+  if (
+    !isPublishedCatalogTest(test, { allowScheduled: true }) ||
+    !(checkIsLive(test) || checkIsQuiz(test))
+  )
+    return null;
+  if (checkIsComingSoon(test))
+    return test.eventWindow === "announced" ? Infinity : null;
+  const rawStart = getExplicitScheduleStartDate(test);
+  if (!rawStart) return null;
+  const start = new Date(rawStart).getTime();
+  if (!Number.isFinite(start)) return null;
+  const rawEnd = getTestEndDate(test);
+  const duration = Number(
+    test.duration ?? test.durationMinutes ?? test.duration_minutes,
+  );
+  const end = rawEnd
+    ? new Date(rawEnd).getTime()
+    : Number.isFinite(duration) && duration > 0
+      ? start + duration * 60_000
+      : NaN;
+  return Number.isFinite(end) && end > start && end > now ? end : null;
 };
 
 export const getEffectiveTestEndDate = (test) => {
@@ -292,24 +319,19 @@ export const checkIsLiveOngoing = (test) => {
   return true;
 };
 
-export const checkIsComingSoon = (test) => {
-  if (!test || checkIsLive(test) || checkIsUpcoming(test)) return false;
-  const isComingSoon = test.isComingSoon || test.is_coming_soon;
-  if (!isComingSoon) return false;
-  const releaseDate = test.comingSoonDate || test.coming_soon_date;
-  if (!releaseDate) return true;
-  return new Date(releaseDate) > new Date();
-};
+// Only the administrator's explicit flag controls readiness; a date never clears it.
+export const checkIsComingSoon = (test) =>
+  test?.isComingSoon === true || test?.is_coming_soon === true;
 
 export const getTestStartDate = (test) => {
-  if (!test) return null;
+  if (!test || checkIsComingSoon(test)) return null;
   return (
+    test.startTime ||
+    test.start_time ||
     test.scheduledAt ||
     test.scheduled_at ||
     test.liveSchedule ||
     test.live_schedule ||
-    test.startTime ||
-    test.start_time ||
     test.dateStart ||
     test.date_start ||
     test.publishedAt ||
@@ -321,7 +343,7 @@ export const getTestStartDate = (test) => {
 };
 
 export const getTestEndDate = (test) => {
-  if (!test) return null;
+  if (!test || checkIsComingSoon(test)) return null;
   return (
     test.endTime ||
     test.end_time ||
@@ -337,18 +359,53 @@ export const getTestEndDate = (test) => {
   );
 };
 
+// An availability window is distinct from the paper's attempt duration.
+// Prefer the actual contest/session end; only derive a legacy end from an
+// explicitly configured duration (never from a publication/creation date).
+export const getLiveAvailabilityWindow = (test) => {
+  if (!test || checkIsComingSoon(test)) return null;
+  const rawStart = getExplicitScheduleStartDate(test);
+  if (!rawStart) return null;
+  const start = new Date(rawStart).getTime();
+  const rawEnd = getTestEndDate(test);
+  const duration = Number(test.duration ?? test.durationMinutes ?? test.duration_minutes);
+  const end = rawEnd
+    ? new Date(rawEnd).getTime()
+    : Number.isFinite(duration) && duration > 0
+      ? start + duration * 60_000
+      : NaN;
+  return Number.isFinite(start) && Number.isFinite(end) && end > start
+    ? { start, end }
+    : null;
+};
+
+const availabilityFormatter = new Intl.DateTimeFormat("en-IN", {
+  timeZone: "Asia/Kolkata",
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: true,
+});
+
+export const formatAvailabilityWindow = (window, now = Date.now()) => {
+  if (!window) return null;
+  const { start, end } = window;
+  const from = availabilityFormatter.format(start);
+  const till = availabilityFormatter.format(end);
+  if (now < start) return `Available from ${from} to ${till} IST`;
+  if (now < end) return `Available until ${till} IST`;
+  return `Ended on ${till} IST`;
+};
+
 export const formatDateRange = (startDate, endDate, durationMins = 60) => {
   if (!startDate) return null;
-  const start = new Date(startDate);
-  if (isNaN(start.getTime())) return null;
-  let end = endDate ? new Date(endDate) : null;
-  if (!end || isNaN(end.getTime()))
-    end = new Date(start.getTime() + Number(durationMins || 60) * 60000);
-  const fmt = (d) =>
-    `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}/${d.getFullYear()}, ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-  return new Date() >= start
-    ? `Till: ${fmt(end)}`
-    : `From: ${fmt(start)} To: ${fmt(end)}`;
+  const start = new Date(startDate).getTime();
+  const end = endDate ? new Date(endDate).getTime() : start + Number(durationMins) * 60_000;
+  return Number.isFinite(start) && Number.isFinite(end) && end > start
+    ? formatAvailabilityWindow({ start, end })
+    : null;
 };
 
 export const getTimeUntil = (dateStr) => {
