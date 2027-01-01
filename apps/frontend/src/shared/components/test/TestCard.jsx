@@ -1,4 +1,4 @@
-import { useState, useMemo, memo } from "react";
+import { useState, useMemo, useEffect, memo } from "react";
 import { Link, useLocation } from "react-router-dom";
 import {
   Radio,
@@ -26,9 +26,9 @@ import {
   checkIsQuiz,
   checkIsSolutionExpired,
   getTestId as getTestIdShared,
-  formatDateRange as formatDateRangeShared,
+  formatAvailabilityWindow,
+  getLiveAvailabilityWindow,
   getTestStartDate,
-  getTestEndDate,
   getTimeUntil,
 } from "../../utils/testClassification";
 import { parseLanguageList } from "../../lib/language";
@@ -305,6 +305,21 @@ function TestCard({
   const [isHovered, setIsHovered] = useState(false);
 
   const comingSoon = checkIsComingSoon(test);
+  const availabilityWindow = getLiveAvailabilityWindow(test);
+  const [scheduleRevision, setScheduleRevision] = useState(0);
+  const windowStart = availabilityWindow?.start;
+  const windowEnd = availabilityWindow?.end;
+  // A memoized card must still change badge/CTA at the contest boundaries.
+  useEffect(() => {
+    const now = Date.now();
+    const next = [windowStart, windowEnd]
+      .filter((time) => Number.isFinite(time) && time > now)
+      .sort((a, b) => a - b)[0];
+    if (next === undefined) return;
+    const timer = setTimeout(() => setScheduleRevision((revision) => revision + 1),
+      Math.min(next - now, 2_147_483_647));
+    return () => clearTimeout(timer);
+  }, [windowStart, windowEnd, scheduleRevision]);
   // Determine if item is a Quiz or Full Test
   const isQuizItem =
     checkIsQuiz(test) ||
@@ -362,12 +377,9 @@ function TestCard({
       : languageList.join(", ");
 
   // Date range
-  const isLiveTest = isLiveArena || checkIsLive(test) || isUpcoming;
+  const isLiveTest = isLiveArena || checkIsLive(test) || isUpcoming || (isQuizItem && !!availabilityWindow);
   const startTimeVal = getTestStartDate(test);
-  const endTimeVal = getTestEndDate(test);
-  const dateRange = isLiveTest
-    ? formatDateRangeShared(startTimeVal, endTimeVal, test.duration)
-    : null;
+  const dateRange = isLiveTest ? formatAvailabilityWindow(availabilityWindow) : null;
 
   // Pass-matrix cross-check: surfaces the catalog feature level for this card's
   // test type alongside entitlement, via checkFeatureAccess in pass-helpers.

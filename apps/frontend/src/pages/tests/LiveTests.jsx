@@ -22,18 +22,16 @@ import { toast } from "react-hot-toast";
 import { TestCard } from "../../shared/components";
 import {
   getTestStartDate,
-  getTestEndDate,
   getEffectiveTestEndDate,
   SEVEN_DAYS_MS,
   checkIsLiveExpired,
   checkIsArchivedLive,
   checkIsUpcoming,
   checkIsComingSoon,
-  checkIsLive,
   checkIsQuiz,
   isPublishedCatalogTest,
   getTestId as getTestIdShared,
-  formatDateRange as formatDateRangeShared,
+  getLiveAvailabilityWindow,
 } from "../../shared/utils/testClassification";
 import { getErrorMessage } from "../../shared/lib/apiClient.js";
 import { LiveStartsIn, LiveTimeLeft } from "./components/LiveCountdown";
@@ -375,7 +373,7 @@ export default function LiveTests({ defaultFormat = "tests" }) {
       const end = getEffectiveTestEndDate(test)?.getTime();
       const boundaries = [
         start ? new Date(start).getTime() : NaN,
-        end + 1, // expiry check uses a strict less-than comparison
+        end, // the contest is closed at the exact end
         end + SEVEN_DAYS_MS + 1,
       ];
       for (const at of boundaries) {
@@ -568,37 +566,6 @@ export default function LiveTests({ defaultFormat = "tests" }) {
 
   const getTestId = (test) => getTestIdShared(test);
 
-  const formatTime = (date) => {
-    if (!date) return "--:--";
-    return new Date(date).toLocaleTimeString("en-US", {
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  };
-
-  const formatDate = (date) => {
-    if (!date) return "Flexible";
-    return new Date(date).toLocaleDateString("en-US", {
-      weekday: "short",
-      day: "numeric",
-      month: "short",
-    });
-  };
-
-  const getScheduleWindowText = (test) => {
-    const start = getTestStartDate(test);
-    const end = getTestEndDate(test);
-    if (!start) return "Flexible Schedule";
-
-    const startFmt = `${formatDate(start)}, ${formatTime(start)}`;
-    if (!end) return `Starts: ${startFmt}`;
-
-    const endFmt = `${formatDate(end)}, ${formatTime(end)}`;
-    const diffHours = Math.round((new Date(end) - new Date(start)) / 3600000);
-    const windowBadge = diffHours > 0 ? ` (${diffHours}h Window)` : "";
-    return `${startFmt} → ${endFmt} IST${windowBadge}`;
-  };
-
   const handleEnterArena = (test) => {
     if (!user) {
       navigate("/login", { state: { from: "/live-tests" } });
@@ -696,14 +663,9 @@ export default function LiveTests({ defaultFormat = "tests" }) {
               test.liveTestId ||
               test.live_test_id,
             ) || Boolean(getTestStartDate(test));
-          const isLiveBadge = isLiveSession && checkIsLive(test);
           const isUpcomingBadge = isLiveSession && checkIsUpcoming(test);
-          const scheduleText = getScheduleWindowText(test);
-          const dateRangeText = formatDateRangeShared(
-            getTestStartDate(test),
-            getTestEndDate(test),
-            test.duration || 60,
-          );
+          const isLiveBadge = isLiveSession && !isUpcomingBadge && !checkIsLiveExpired(test);
+          const availabilityWindow = getLiveAvailabilityWindow(test);
 
           return (
             <div key={testId} className="flex flex-col gap-1.5">
@@ -721,16 +683,9 @@ export default function LiveTests({ defaultFormat = "tests" }) {
                   {isUpcomingBadge && (
                     <LiveStartsIn start={getTestStartDate(test)} />
                   )}
-                  <span title={scheduleText} className="truncate">
-                    {scheduleText}
-                  </span>
-                  <LiveTimeLeft end={getTestEndDate(test)} />
-                  {dateRangeText && (
-                    <span
-                      className="text-slate-400 dark:text-slate-500 hidden sm:inline"
-                      title={dateRangeText}
-                    >
-                      {dateRangeText}
+                  {isLiveBadge && availabilityWindow && (
+                    <span className="inline-flex items-center gap-1">
+                      Closes in <LiveTimeLeft end={availabilityWindow.end} />
                     </span>
                   )}
                   <button

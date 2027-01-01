@@ -114,6 +114,42 @@ describe("Live Tests directory", () => {
     expect(screen.queryByText(/Attempt Now|LIVE TEST/)).not.toBeInTheDocument();
   });
 
+  it("shows the exact IST availability window before start and closing time while live", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2027-01-02T05:00:00Z"));
+      const paper = {
+        id: 1036,
+        title: "CGL live availability",
+        type: "live-tests",
+        isLive: true,
+        isPro: false,
+        totalQuestions: 100,
+        duration: 60,
+        // The attached session is authoritative over the older paper schedule.
+        scheduledAt: "2027-01-01T05:00:00Z",
+        startTime: "2027-01-02T05:30:00Z",
+        endTime: "2027-01-03T05:30:00Z",
+      };
+      const view = render(
+        <MemoryRouter>
+          <ActualTestCard test={paper} user={{ id: 7 }} isRegistered onRegister={vi.fn()} />
+        </MemoryRouter>,
+      );
+      expect(screen.getByText(/Available from 2 Jan 2027, 11:00 am to 3 Jan 2027, 11:00 am IST/i)).toBeInTheDocument();
+      expect(screen.getByText("SCHEDULED", { exact: true })).toBeInTheDocument();
+      act(() => vi.advanceTimersByTime(30 * 60 * 1000));
+      expect(screen.getByText(/Available until 3 Jan 2027, 11:00 am IST/i)).toBeInTheDocument();
+      expect(screen.getByText(/Attempt Now/)).toBeInTheDocument();
+      act(() => vi.advanceTimersByTime(24 * 60 * 60 * 1000));
+      expect(screen.getByText("EXPIRED", { exact: true })).toBeInTheDocument();
+      expect(screen.queryByText(/Attempt Now|Available until/)).not.toBeInTheDocument();
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("opens the upcoming schedule directly from a series event link", async () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -136,6 +172,8 @@ describe("Live Tests directory", () => {
       expect(
         await screen.findByText("Scheduled CGL mains mock"),
       ).toBeInTheDocument();
+      expect(screen.queryByText("LIVE", { exact: true })).not.toBeInTheDocument();
+      expect(screen.queryByText(/Closes in/)).not.toBeInTheDocument();
       expect(
         screen.getByRole("button", { name: /Upcoming 1/i }),
       ).toHaveAttribute("aria-pressed", "true");
@@ -282,13 +320,10 @@ describe("Live Tests directory", () => {
     try {
       fireEvent.click(screen.getByRole("button", { name: /upcoming 1/i }));
       const count = renderCard.mock.calls.length;
-      expect(screen.getByTitle("Time left in this window")).toHaveTextContent(
-        "0m 8s",
-      );
+      expect(screen.getByText(/Starts in/)).toBeInTheDocument();
+      expect(screen.queryByTitle("Time left in this window")).not.toBeInTheDocument();
       await act(() => vi.advanceTimersByTimeAsync(1000));
-      expect(screen.getByTitle("Time left in this window")).toHaveTextContent(
-        "0m 7s",
-      );
+      expect(screen.getByText(/Starts in/)).toBeInTheDocument();
       expect(renderCard).toHaveBeenCalledTimes(count);
       await act(() => vi.advanceTimersByTimeAsync(2000));
       expect(
@@ -296,7 +331,12 @@ describe("Live Tests directory", () => {
       ).toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: /live now 1/i }));
       expect(screen.getByText("Scheduled practice")).toBeInTheDocument();
-      await act(() => vi.advanceTimersByTimeAsync(5001));
+      expect(screen.getByTitle("Time left in this window")).toHaveTextContent("0m 5s");
+      const activeRenderCount = renderCard.mock.calls.length;
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      expect(screen.getByTitle("Time left in this window")).toHaveTextContent("0m 4s");
+      expect(renderCard).toHaveBeenCalledTimes(activeRenderCount);
+      await act(() => vi.advanceTimersByTimeAsync(4000));
       expect(
         screen.getByRole("button", { name: /past tests 1/i }),
       ).toBeInTheDocument();
