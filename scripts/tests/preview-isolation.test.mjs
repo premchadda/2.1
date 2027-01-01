@@ -160,4 +160,13 @@ test("baked migration rehearsal packages the early preview guard", () => {
   assert.match(smoke, /ln -s \/app\/config \/tmp\/rehearsal\/apps\/backend\/config/);
   assert.match(smoke, /ln -s \/app\/src \/tmp\/rehearsal\/apps\/backend\/src/);
   assert.match(smoke, /node scripts\/run-migrations\.mjs/);
+  assert.match(
+    smoke,
+    /src=\$root\/scripts\/lib\/pg-ssl\.mjs,dst=\/fixture\/lib\/pg-ssl\.mjs,readonly/,
+  );
+  assert.match(smoke, /mkdir -p \/tmp\/rehearsal\/scripts\/lib/);
+  assert.match(
+    smoke,
+    /cp \/fixture\/lib\/pg-ssl\.mjs \/tmp\/rehearsal\/scripts\/lib\/pg-ssl\.mjs/,
+  );
 });
