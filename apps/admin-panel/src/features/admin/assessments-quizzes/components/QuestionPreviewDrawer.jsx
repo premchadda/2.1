@@ -15,6 +15,9 @@ export default function QuestionPreviewDrawer({
   onEdit,
 }) {
   if (!previewQuestion) return null;
+  const fileReadOnly =
+    previewQuestion.readOnly === true &&
+    previewQuestion.contentSource === "json-file";
 
   const questionId =
     previewQuestion.id ?? previewQuestion._id ?? previewQuestion.publicId;
@@ -85,7 +88,7 @@ export default function QuestionPreviewDrawer({
                   : "bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 border-gray-200 dark:border-gray-700"
               }`}
             >
-              {previewQuestion.status || "draft"}
+              {fileReadOnly ? "Stored JSON" : previewQuestion.status || "draft"}
             </span>
             {previewQuestion.marks && (
               <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-gray-50 dark:bg-gray-800 text-gray-700 dark:text-gray-300 border border-gray-200 dark:border-gray-700">
@@ -174,16 +177,37 @@ export default function QuestionPreviewDrawer({
               </h4>
               <div className="space-y-2.5">
                 {previewQuestion.options.map((opt, idx) => {
-                  const isCorrect = Array.isArray(previewQuestion.correctOption)
-                    ? previewQuestion.correctOption.some(
-                        (c) => Number(c) === idx || c === idx,
-                      )
-                    : Number(previewQuestion.correctOption) === idx ||
-                      previewQuestion.correctOption === idx ||
-                      Number(previewQuestion.correctAnswer) === idx ||
-                      previewQuestion.correctAnswer === idx ||
-                      Number(previewQuestion.correct_option) === idx ||
-                      previewQuestion.correct_option === idx;
+                  const ids =
+                    previewQuestion.correctOptionIds ??
+                    previewQuestion.correct_option_ids;
+                  const optionIds =
+                    previewQuestion.optionIds ?? previewQuestion.option_ids;
+                  const raw =
+                    previewQuestion.correctOption ??
+                    previewQuestion.correctAnswer ??
+                    previewQuestion.correct_option;
+                  const answers = Array.isArray(raw) ? raw : [raw];
+                  const isCorrect =
+                    Array.isArray(ids) && ids.length > 0
+                      ? optionIds?.[idx] != null &&
+                        ids.some((id) => String(id) === String(optionIds[idx]))
+                      : answers.some((answer) => {
+                          if (
+                            answer == null ||
+                            answer === "" ||
+                            typeof answer === "boolean"
+                          )
+                            return false;
+                          if (
+                            optionIds?.[idx] != null &&
+                            String(answer) === String(optionIds[idx])
+                          )
+                            return true;
+                          return (
+                            /^\d+$/.test(String(answer)) &&
+                            Number(answer) === idx
+                          );
+                        });
                   const optionLetters = ["A", "B", "C", "D", "E", "F"];
 
                   return (
@@ -268,26 +292,28 @@ export default function QuestionPreviewDrawer({
               />
             </div>
           )}
-          {questionId != null && (
+          {!fileReadOnly && questionId != null && (
             <QuestionRelationships key={questionId} questionId={questionId} />
           )}
         </div>
 
         {/* Footer */}
         <div className="px-5 py-3.5 bg-gray-50/80 dark:bg-gray-850 border-t border-gray-100 dark:border-gray-800 flex justify-end gap-2.5 shrink-0">
-          <button
-            aria-label="Close dialog"
-            type="button"
-            onClick={() => {
-              const q = previewQuestion;
-              onClose();
-              onEdit?.(q);
-            }}
-            className="flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs sm:text-sm font-bold shadow-xs transition cursor-pointer"
-          >
-            <Edit2 className="w-3.5 h-3.5" />
-            <span>Edit Question</span>
-          </button>
+          {!fileReadOnly && (
+            <button
+              aria-label="Close dialog"
+              type="button"
+              onClick={() => {
+                const q = previewQuestion;
+                onClose();
+                onEdit?.(q);
+              }}
+              className="flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs sm:text-sm font-bold shadow-xs transition cursor-pointer"
+            >
+              <Edit2 className="w-3.5 h-3.5" />
+              <span>Edit Question</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onClose}

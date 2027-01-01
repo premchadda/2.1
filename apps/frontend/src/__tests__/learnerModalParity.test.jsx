@@ -534,6 +534,101 @@ describe("learner modal entry points", () => {
     );
   });
 
+  it("offers protected local PDFs through first-party Open and Download even in production", () => {
+    vi.stubEnv("DEV", false);
+    vi.stubEnv("PROD", true);
+    try {
+      render(
+        <PDFViewer
+          isOpen
+          onClose={vi.fn()}
+          pdfData={{
+            title: "Local notes",
+            url: "http://localhost:5001/uploads/pdfs/notes%20fixture.pdf?v=1#page=2",
+          }}
+        />,
+      );
+      const dialog = screen.getByRole("dialog", {
+        name: "PDF viewer: Local notes",
+      });
+      const path = "/uploads/pdfs/notes%20fixture.pdf?v=1#page=2";
+      expect(
+        within(dialog).getByRole("link", { name: "Open" }),
+      ).toHaveAttribute("href", path);
+      expect(
+        within(dialog).getByRole("link", { name: "Open PDF in new tab" }),
+      ).toHaveAttribute("href", path);
+      const click = vi
+        .spyOn(HTMLAnchorElement.prototype, "click")
+        .mockImplementation(function () {
+          expect(this.getAttribute("href")).toBe(path);
+          expect(this.download).toBe("document.pdf");
+        });
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Download PDF" }),
+      );
+      expect(click).toHaveBeenCalledTimes(1);
+      click.mockRestore();
+      expect(dialog.querySelector("iframe")).toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("does not turn arbitrary loopback paths into first-party requests", () => {
+    render(
+      <PDFViewer
+        isOpen
+        onClose={vi.fn()}
+        pdfData={{
+          title: "Unsafe local target",
+          url: "http://127.0.0.1:5001/api/private.pdf",
+        }}
+      />,
+    );
+    const dialog = screen.getByRole("dialog", {
+      name: "PDF viewer: Unsafe local target",
+    });
+    expect(within(dialog).queryByRole("link")).toBeNull();
+    expect(within(dialog).getByText("No PDF file loaded")).toBeInTheDocument();
+    expect(dialog.querySelector("iframe")).toBeNull();
+  });
+
+  it("keeps external Drive previews and links intact", () => {
+    // This is a DOM URL assertion, not an external Google Drive request.
+    const settings = window.happyDOM.settings;
+    const previous = settings.disableIframePageLoading;
+    settings.disableIframePageLoading = true;
+    try {
+      const { unmount } = render(
+        <PDFViewer
+          isOpen
+          onClose={vi.fn()}
+          pdfData={{
+            title: "Drive document",
+            url: "https://drive.google.com/file/d/fixture/view",
+          }}
+        />,
+      );
+      const dialog = screen.getByRole("dialog", {
+        name: "PDF viewer: Drive document",
+      });
+      expect(
+        within(dialog).getByRole("link", { name: "Open" }),
+      ).toHaveAttribute(
+        "href",
+        "https://drive.google.com/file/d/fixture/preview",
+      );
+      expect(dialog.querySelector("iframe")).toHaveAttribute(
+        "src",
+        "https://drive.google.com/file/d/fixture/preview",
+      );
+      unmount();
+    } finally {
+      settings.disableIframePageLoading = previous;
+    }
+  });
+
   it("focuses the search field, then restores the trigger (ID 48)", () => {
     const opener = openHarness((open, close) => (
       <NavbarSearch isOpen={open} onClose={close} />

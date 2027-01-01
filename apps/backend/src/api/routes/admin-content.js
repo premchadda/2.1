@@ -1,3 +1,4 @@
+import { normalizeStudyPdfUrl } from "../../shared/utils/studyPdfUrl.js";
 import express from "express";
 import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
 import {
@@ -904,7 +905,7 @@ router.post(
         .replace(/[^a-z0-9]+/g, "-")
         .replace(/(^-|-$)/g, "")
     ).trim();
-    const pdfUrl = body.pdfUrl || body.pdf_url;
+    const pdfUrl = normalizeStudyPdfUrl(body.pdfUrl || body.pdf_url);
 
     if (!studyMaterialId || !title || !slug || !pdfUrl) {
       return res.status(400).json({
@@ -974,7 +975,15 @@ router.put(
     if (b.slug !== undefined) updateData.slug = b.slug;
     if (b.description !== undefined) updateData.description = b.description;
     if (b.pdfUrl !== undefined || b.pdf_url !== undefined) {
-      updateData.pdfUrl = b.pdfUrl ?? b.pdf_url;
+      const originalUrl = b.pdfUrl ?? b.pdf_url;
+      const pdfUrl = normalizeStudyPdfUrl(originalUrl);
+      if (originalUrl && !pdfUrl) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid local PDF URL",
+        });
+      }
+      updateData.pdfUrl = pdfUrl;
     }
     if (b.fileSize !== undefined || b.file_size !== undefined) {
       updateData.fileSize = Number(b.fileSize ?? b.file_size ?? 0) || 0;

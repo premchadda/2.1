@@ -1103,6 +1103,127 @@ router.get("/questions", async (req, res) => {
   }
 });
 
+// Admin-only read-only preview for tests whose authoritative questions are
+// immutable JSON objects. Never invent database question IDs or placements.
+router.get("/questions/file-preview/:testId", async (req, res) => {
+  res.set("Cache-Control", "private, no-store");
+  try {
+    const test = await Test.findByIdentifier(req.params.testId);
+    if (!test || test.isDeleted === true || test.is_deleted === true) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Test not found" });
+    }
+    if ((test.contentSource ?? test.content_source) !== "json-file") {
+      return res.status(409).json({
+        success: false,
+        message: "This test uses the database question bank.",
+      });
+    }
+
+    const testId = test.id ?? test._id;
+    const storedPath = test.contentPath ?? test.content_path ?? "";
+    const legacyPath = /^(?:storage\/)?tests\/([1-9]\d*)\.json$/.exec(
+      storedPath,
+    );
+    if (legacyPath && String(testId) !== legacyPath[1]) {
+      throw new Error("Stored test identity mismatch");
+    }
+    const { fetchQuestionsFromJsonFile } =
+      await import("../../modules/tests/test.helpers.js");
+    const questions = await fetchQuestionsFromJsonFile(test);
+    if (
+      questions.some(
+        (question) =>
+          question.testId != null && String(question.testId) !== String(testId),
+      )
+    ) {
+      throw new Error("Stored question identity mismatch");
+    }
+    const declaredCount = Number(
+      test.totalQuestions ?? test.total_questions ?? 0,
+    );
+    if (declaredCount > 0 && questions.length === 0) {
+      return res.status(503).json({
+        success: false,
+        message: "The saved JSON returned no questions. Check test storage.",
+      });
+    }
+
+    const pageParam = Number(req.query.page ?? 1);
+    const limitParam = Number(req.query.limit ?? 20);
+    const page =
+      Number.isSafeInteger(pageParam) && pageParam > 0 ? pageParam : 1;
+    const limit = Number.isSafeInteger(limitParam)
+      ? Math.min(Math.max(limitParam, 1), 100)
+      : 20;
+    const sectionFilter =
+      typeof req.query.section === "string" ? req.query.section : "";
+    const sections = new Map();
+    const rows = questions.map((question, index) => {
+      const section = question.section || "General";
+      sections.set(section, (sections.get(section) || 0) + 1);
+      // Keep the file-local preview identity separate from DB question IDs.
+      // Only display fields are returned; no storage paths or source metadata.
+      return {
+        previewKey: `file:${index + 1}`,
+        readOnly: true,
+        contentSource: "json-file",
+        section,
+        questionNumber: question.questionNumber ?? index + 1,
+        questionText: question.questionText ?? "",
+        questionTextHi: question.questionTextHi ?? "",
+        options: question.options ?? [],
+        optionsHi: question.optionsHi ?? [],
+        optionIds: question.optionIds ?? null,
+        correctOption: question.correctOption ?? null,
+        correctOptionIds: question.correctOptionIds ?? null,
+        explanation: question.explanation ?? "",
+        explanationHi: question.explanationHi ?? "",
+        directions: question.directions ?? null,
+        directionsHi: question.directionsHi ?? null,
+        passage: question.passage ?? null,
+        passageHi: question.passageHi ?? null,
+        passageTitle: question.passageTitle ?? null,
+        questionFormat: question.questionFormat ?? null,
+        type: question.type,
+        difficulty: question.difficulty,
+        marks: question.marks,
+        negativeMarks: question.negativeMarks,
+        imageUrl: question.imageUrl ?? null,
+      };
+    });
+    const matching = sectionFilter
+      ? rows.filter((row) => row.section === sectionFilter)
+      : rows;
+    const totalCount = matching.length;
+    const start = (page - 1) * limit;
+    return res.json({
+      success: true,
+      data: matching.slice(start, start + limit),
+      totalQuestions: questions.length,
+      declaredQuestions: declaredCount,
+      sections: [...sections].map(([name, count]) => ({ name, count })),
+      pagination: {
+        page,
+        limit,
+        totalCount,
+        totalPages: Math.ceil(totalCount / limit),
+      },
+    });
+  } catch (error) {
+    // Avoid returning storage keys, credentials or raw provider errors.
+    logger.warn(
+      { code: error.code },
+      "Could not read JSON test question preview",
+    );
+    return res.status(503).json({
+      success: false,
+      message: "Could not read the saved JSON. Retry or check test storage.",
+    });
+  }
+});
+
 // GET /api/admin/questions/orphaned - List orphaned questions
 router.get("/questions/orphaned", async (req, res) => {
   try {

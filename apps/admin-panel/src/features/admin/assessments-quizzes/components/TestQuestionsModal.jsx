@@ -23,6 +23,7 @@ import { adminAPI } from "../../../../shared/lib/dataService";
 import { QuestionCardListSkeleton } from "./LoadingSpinner";
 import EmptyState from "../../../../shared/components/ui/EmptyState";
 import MathRenderer from "../../../../shared/components/MathRenderer";
+import JsonTestQuestionPreview from "./JsonTestQuestionPreview.jsx";
 import { DIFFICULTY_LEVELS } from "../../../../shared/config/difficultyConfig.js";
 import QuestionPicker from "./QuestionPicker";
 import { getQuestionId, getTestId } from "./questionHelpers";
@@ -30,6 +31,7 @@ import { getQuestionId, getTestId } from "./questionHelpers";
 export default function TestQuestionsModal({
   isOpen,
   selectedTest,
+  jsonFilePreview,
   handleBackToTests,
   selectedSection,
   setSelectedSection,
@@ -103,6 +105,43 @@ export default function TestQuestionsModal({
   if (!isOpen || !selectedTest) return null;
 
   const testTitle = selectedTest.title || selectedTest.name || "Untitled Test";
+  if (jsonFilePreview?.enabled) {
+    return createPortal(
+      <DialogSurface
+        label="Test Questions"
+        onDismiss={handleBackToTests}
+        className="fixed inset-0 z-[9960] flex items-center justify-center p-3 sm:p-5"
+      >
+        <div
+          className="fixed inset-0 bg-slate-950/65 backdrop-blur-xs"
+          onClick={handleBackToTests}
+        />
+        <div className="relative z-10 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 w-full max-w-5xl max-h-[90vh] rounded-3xl shadow-xl flex flex-col overflow-hidden">
+          <div className="p-4 border-b border-gray-100 dark:border-gray-800 flex items-center justify-between gap-2">
+            <div>
+              <h3 className="text-base font-bold">{testTitle}</h3>
+              <p className="text-xs text-gray-500">Saved test questions</p>
+            </div>
+            <button
+              type="button"
+              onClick={handleBackToTests}
+              aria-label="Close test questions"
+              className="p-2 rounded-lg border"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="overflow-y-auto p-4 sm:p-6">
+            <JsonTestQuestionPreview
+              preview={jsonFilePreview}
+              onQuestionPreview={handleQuestionPreview}
+            />
+          </div>
+        </div>
+      </DialogSurface>,
+      document.body,
+    );
+  }
 
   const handleAttachSelected = async () => {
     if (attaching) return;
@@ -524,6 +563,7 @@ export default function TestQuestionsModal({
 TestQuestionsModal.propTypes = {
   isOpen: PropTypes.bool,
   selectedTest: PropTypes.object,
+  jsonFilePreview: PropTypes.object,
   handleBackToTests: PropTypes.func,
   selectedSection: PropTypes.string,
   setSelectedSection: PropTypes.func,

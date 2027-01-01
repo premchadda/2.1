@@ -43,6 +43,7 @@ import { EntitlementService } from "../../services/EntitlementService.js";
 import logger from "../../infrastructure/logger/logger.js";
 import { queryStudyMediaScope } from "./study-media-scope.js";
 import { queryStudyStructure } from "./study-structure.js";
+import { normalizeStudyPdfUrl } from "../../shared/utils/studyPdfUrl.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import {
   registerStudyCacheReset,
@@ -762,13 +763,16 @@ function mapPdfForClient(p, canAccessPro = false) {
       url: null,
     };
   }
+  const url = normalizeStudyPdfUrl(p.pdfUrl || p.pdf_url || p.url || "");
   return {
     ...p,
     isPro,
     isFree: !isPro,
     isLocked: false,
     requiresPro: isPro,
-    url: p.pdfUrl || p.pdf_url || p.url || "",
+    pdfUrl: url,
+    pdf_url: url,
+    url,
   };
 }
 
