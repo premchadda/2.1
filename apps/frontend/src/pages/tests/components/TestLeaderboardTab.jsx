@@ -170,13 +170,10 @@ export default function TestLeaderboardTab({
       <section
         ref={sectionRef}
         data-section-id="leaderboard"
-        className="scroll-mt-4 space-y-6"
+        className="scroll-mt-4 space-y-3 sm:space-y-4"
       >
         {/* ── User Standing Card ── */}
-        <div className="relative overflow-hidden bg-gradient-to-br from-indigo-900 via-indigo-950 to-slate-900 text-white rounded-2xl sm:rounded-3xl p-5 sm:p-6 shadow-xl border border-indigo-800/40">
-          <div className="absolute -right-12 -top-12 w-48 h-48 bg-indigo-500/20 rounded-full blur-3xl pointer-events-none" />
-          <div className="absolute -left-12 -bottom-12 w-48 h-48 bg-purple-500/20 rounded-full blur-3xl pointer-events-none" />
-
+        <div className="result-panel relative overflow-hidden bg-indigo-950 text-white rounded-2xl p-3.5 sm:p-4 shadow-sm border border-indigo-700">
           <div className="relative z-10 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
             <div className="flex items-center gap-3.5">
               <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-gradient-to-tr from-amber-400 to-yellow-300 p-0.5 shadow-lg shadow-amber-500/20 flex-shrink-0">
@@ -205,7 +202,7 @@ export default function TestLeaderboardTab({
             </div>
 
             <div className="flex items-center gap-2 flex-wrap sm:justify-end w-full sm:w-auto">
-              <div className="bg-white/10 backdrop-blur-md rounded-xl px-3.5 py-2 border border-white/10 flex-1 sm:flex-initial text-center">
+              <div className="bg-indigo-900 rounded-xl px-3 py-2 border border-indigo-600 flex-1 sm:flex-initial text-center">
                 <div className="text-[10px] uppercase font-bold text-slate-300">
                   Score
                 </div>
@@ -219,7 +216,7 @@ export default function TestLeaderboardTab({
                 </div>
               </div>
               {userPercentile !== null && (
-                <div className="bg-white/10 backdrop-blur-md rounded-xl px-3.5 py-2 border border-white/10 flex-1 sm:flex-initial text-center">
+                <div className="bg-indigo-900 rounded-xl px-3 py-2 border border-indigo-600 flex-1 sm:flex-initial text-center">
                   <div className="text-[10px] uppercase font-bold text-slate-300">
                     Percentile
                   </div>
@@ -230,7 +227,7 @@ export default function TestLeaderboardTab({
                 </div>
               )}
               {Number(result?.categoryRank) > 0 && (
-                <div className="bg-white/10 backdrop-blur-md rounded-xl px-3.5 py-2 border border-white/10 flex-1 sm:flex-initial text-center">
+                <div className="bg-indigo-900 rounded-xl px-3 py-2 border border-indigo-600 flex-1 sm:flex-initial text-center">
                   <div className="text-[10px] uppercase font-bold text-slate-300">
                     Category
                   </div>
@@ -245,8 +242,8 @@ export default function TestLeaderboardTab({
 
         {/* ── Top 3 Podium (Hall of Fame) ── */}
         {topThree.length >= 2 && (
-          <div className="bg-white dark:bg-gray-800 rounded-2xl p-4 sm:p-6 border border-gray-200 dark:border-gray-700 shadow-xs">
-            <div className="flex items-center justify-between mb-4">
+          <div className="result-panel bg-white dark:bg-slate-900 rounded-2xl p-3 sm:p-4 border border-slate-300 dark:border-slate-700 shadow-sm">
+            <div className="flex items-center justify-between mb-3">
               <div className="flex items-center gap-2">
                 <Crown className="w-4 h-4 text-amber-500" />
                 <h3 className="text-sm font-bold text-gray-900 dark:text-white uppercase tracking-wider">
@@ -362,9 +359,9 @@ export default function TestLeaderboardTab({
         )}
 
         {/* ── Rankings List & Filters ── */}
-        <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-200 dark:border-gray-700 shadow-xs overflow-hidden">
+        <div className="result-panel bg-white dark:bg-slate-900 rounded-2xl border border-slate-300 dark:border-slate-700 shadow-sm overflow-hidden">
           {/* Controls */}
-          <div className="p-4 border-b border-gray-100 dark:border-gray-700/80 flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
+          <div className="p-3 border-b border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
             <div className="flex items-center gap-1.5 bg-gray-100 dark:bg-gray-700/50 p-1 rounded-xl">
               <button
                 onClick={() => setFilterType("all")}

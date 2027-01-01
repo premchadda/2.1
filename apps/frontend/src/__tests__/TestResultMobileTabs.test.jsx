@@ -278,6 +278,9 @@ describe("TestResult Mobile Tabs", () => {
     const solWrapper = screen.getByTestId("mobile-solution-wrapper");
     expect(solWrapper.className).toBe("lg:hidden");
     const solCard = within(solWrapper).getByTestId("mobile-solution-card");
+    expect(solCard.className).toContain("result-panel");
+    expect(solCard.className).toContain("border-slate-300");
+    expect(bodyGrid.className).toContain("px-2.5");
 
     const items = within(solCard).getAllByTestId("mobile-solution-item");
     expect(items).toHaveLength(3);

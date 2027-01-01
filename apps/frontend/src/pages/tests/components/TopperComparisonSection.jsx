@@ -13,7 +13,7 @@ const MetricCellBar = ({ valueLabel, pct = 0, tone = "indigo" }) => {
   const safePct = Math.max(0, Math.min(100, Number(pct) || 0));
 
   return (
-    <div className="relative h-9 rounded-lg bg-slate-50/70 dark:bg-slate-800/40 overflow-hidden flex items-center px-2.5 border border-slate-200/50 dark:border-slate-700/40">
+    <div className="relative h-9 rounded-lg bg-slate-100 dark:bg-slate-800 overflow-hidden flex items-center px-2.5 border border-slate-200/50 dark:border-slate-700/40">
       <div
         className={`absolute inset-y-0 left-0 transition-all duration-500 ${toneClasses}`}
         style={{ width: `${safePct}%` }}
@@ -220,9 +220,9 @@ export default function TopperComparisonSection({
 
   return (
     <section ref={sectionRef} data-section-id="compare" className="scroll-mt-4">
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm overflow-hidden">
+      <div className="result-panel bg-white dark:bg-slate-900 rounded-2xl border border-slate-300 dark:border-slate-700 shadow-sm overflow-hidden">
         {/* Header */}
-        <div className="bg-gradient-to-r from-violet-50/75 via-indigo-50/50 to-amber-50/55 dark:from-violet-950/35 dark:via-indigo-950/20 dark:to-amber-950/20 px-4 sm:px-5 py-3.5 border-b border-indigo-100/70 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+        <div className="bg-violet-100/90 dark:bg-violet-950 px-3 sm:px-4 py-2.5 border-b border-indigo-200 dark:border-indigo-800 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-7 h-7 rounded-lg bg-violet-50 dark:bg-violet-950/50 border border-violet-200/70 dark:border-violet-800/50 text-violet-600 dark:text-violet-400 flex items-center justify-center shrink-0">
               <Users className="w-4 h-4" />
@@ -250,7 +250,7 @@ export default function TopperComparisonSection({
           </span>
         </div>
 
-        <div className="p-3.5 sm:p-5 space-y-4">
+        <div className="p-3 sm:p-4 space-y-2.5">
           {/* Scope Pills Row */}
           {subjectAccuracies.length > 0 && (
             <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
@@ -294,10 +294,10 @@ export default function TopperComparisonSection({
             {rows.map((r) => (
               <div
                 key={r.key}
-                className={`rounded-xl border p-3 space-y-2 ${
+                className={`rounded-xl border p-2.5 space-y-2 ${
                   r.key === "you"
-                    ? "bg-indigo-50/55 dark:bg-indigo-950/25 border-indigo-200 dark:border-indigo-800/60"
-                    : "bg-slate-50/75 dark:bg-slate-800/45 border-slate-200/75 dark:border-slate-700/60"
+                    ? "bg-indigo-50 dark:bg-indigo-950/50 border-indigo-300 dark:border-indigo-800"
+                    : "bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-600"
                 }`}
               >
                 <div className="flex items-center justify-between">
@@ -314,25 +314,25 @@ export default function TopperComparisonSection({
                   </span>
                 </div>
                 <div className="grid grid-cols-4 gap-1.5 text-center tabular-nums">
-                  <div className="rounded-lg bg-white dark:bg-slate-900/60 py-1 border border-slate-200/50 dark:border-slate-700/40">
+                  <div className="rounded-lg bg-white dark:bg-slate-900 py-1 border border-slate-300 dark:border-slate-700">
                     <p className="text-[11px] font-black text-emerald-600 dark:text-emerald-400">
                       {r.accuracy !== null ? `${Math.round(r.accuracy)}%` : "—"}
                     </p>
                     <p className="text-[9px] text-slate-400">Acc</p>
                   </div>
-                  <div className="rounded-lg bg-white dark:bg-slate-900/60 py-1 border border-slate-200/50 dark:border-slate-700/40">
+                  <div className="rounded-lg bg-white dark:bg-slate-900 py-1 border border-slate-300 dark:border-slate-700">
                     <p className="text-[11px] font-black text-emerald-600 dark:text-emerald-400">
                       {r.correct !== null ? r.correct : "—"}
                     </p>
                     <p className="text-[9px] text-slate-400">Right</p>
                   </div>
-                  <div className="rounded-lg bg-white dark:bg-slate-900/60 py-1 border border-slate-200/50 dark:border-slate-700/40">
+                  <div className="rounded-lg bg-white dark:bg-slate-900 py-1 border border-slate-300 dark:border-slate-700">
                     <p className="text-[11px] font-black text-rose-600 dark:text-rose-400">
                       {r.wrong !== null ? r.wrong : "—"}
                     </p>
                     <p className="text-[9px] text-slate-400">Wrong</p>
                   </div>
-                  <div className="rounded-lg bg-white dark:bg-slate-900/60 py-1 border border-slate-200/50 dark:border-slate-700/40">
+                  <div className="rounded-lg bg-white dark:bg-slate-900 py-1 border border-slate-300 dark:border-slate-700">
                     <p className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
                       {r.timeSpent !== null ? fmtSec(r.timeSpent) : "—"}
                     </p>

@@ -67,9 +67,9 @@ export default function RankPredictorCard({ sectionRef, result, maxScore }) {
       data-section-id="rank-predictor"
       className="scroll-mt-4"
     >
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm overflow-hidden">
+      <div className="result-panel bg-white dark:bg-slate-900 rounded-2xl border border-slate-300 dark:border-slate-700 shadow-sm overflow-hidden">
         {/* Soft Header */}
-        <div className="bg-gradient-to-r from-cyan-50/80 via-sky-50/55 to-indigo-50/60 dark:from-cyan-950/35 dark:via-sky-950/20 dark:to-indigo-950/25 px-4 sm:px-5 py-3.5 border-b border-sky-100/70 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+        <div className="bg-cyan-100/90 dark:bg-cyan-950 px-3 sm:px-4 py-2.5 border-b border-sky-200 dark:border-sky-800 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-7 h-7 rounded-lg bg-cyan-50 dark:bg-cyan-950/50 border border-cyan-200/70 dark:border-cyan-800/50 text-cyan-600 dark:text-cyan-400 flex items-center justify-center shrink-0">
               <TrendingUp className="w-4 h-4" />
@@ -102,10 +102,10 @@ export default function RankPredictorCard({ sectionRef, result, maxScore }) {
           </div>
         </div>
 
-        <div className="p-3.5 sm:p-5 space-y-5">
+        <div className="p-3 sm:p-4 space-y-2.5">
           {/* Summary Pills */}
           <div className="grid grid-cols-3 gap-2 sm:gap-3 tabular-nums">
-            <div className="rounded-xl bg-slate-50/85 dark:bg-slate-800/50 border border-slate-200/75 dark:border-slate-700/60 p-2.5 sm:p-3 text-center">
+            <div className="rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 p-2.5 sm:p-3 text-center">
               <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                 {isSimulating ? "Target Score" : "Your Score"}
               </p>

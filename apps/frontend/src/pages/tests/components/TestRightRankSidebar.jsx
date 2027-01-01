@@ -64,10 +64,10 @@ export default function TestRightRankSidebar({
     <div
       data-testid="right-rank-sidebar"
       aria-label="Rank and Top Rankers"
-      className="w-full flex flex-col gap-4"
+      className="w-full flex flex-col gap-3"
     >
       {/* Live Rank Standing Card */}
-      <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white p-4 shadow-sm border border-indigo-800/40">
+      <div className="result-panel relative overflow-hidden rounded-2xl bg-indigo-950 text-white p-3.5 shadow-sm border border-indigo-700">
         <div className="flex items-center justify-between gap-2 mb-2.5">
           <span className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-300 flex items-center gap-1.5">
             <Trophy className="w-3.5 h-3.5 text-amber-400" />
@@ -115,8 +115,8 @@ export default function TestRightRankSidebar({
       </div>
 
       {/* Top Rankers Card */}
-      <div className="w-full bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200/80 dark:border-slate-800 overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-200/70 dark:border-slate-800 flex items-center justify-between bg-gradient-to-r from-amber-50/60 via-slate-50/70 to-indigo-50/50 dark:from-amber-950/20 dark:via-slate-900 dark:to-indigo-950/20">
+      <div className="w-full result-panel bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-300 dark:border-slate-700 overflow-hidden">
+        <div className="px-3 py-2.5 border-b border-slate-300 dark:border-slate-700 flex items-center justify-between bg-amber-100/85 dark:bg-amber-950/70">
           <div className="flex items-center gap-2">
             <Crown className="w-4 h-4 text-amber-500" />
             <h3 className="text-xs sm:text-sm font-extrabold uppercase tracking-wider text-slate-800 dark:text-slate-100">
@@ -176,7 +176,7 @@ export default function TestRightRankSidebar({
                       key={`slot-${rankNum}`}
                       data-testid="rank-slot-row"
                       data-slot-status="empty"
-                      className="flex items-center gap-2.5 p-2.5 rounded-xl border border-dashed border-slate-200/90 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-800/20"
+                      className="flex items-center gap-2.5 p-2.5 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70"
                     >
                       <span
                         className={`w-5 text-center text-xs font-black tabular-nums shrink-0 opacity-60 ${rankColorClass}`}
@@ -214,7 +214,7 @@ export default function TestRightRankSidebar({
                     className={`flex items-center gap-2.5 p-2.5 rounded-xl border transition-all ${
                       entry.isCurrentUser
                         ? "bg-indigo-50/90 dark:bg-indigo-950/45 border-indigo-300 dark:border-indigo-700 ring-1 ring-indigo-500/40"
-                        : "bg-slate-50/60 dark:bg-slate-800/40 border-slate-200/75 dark:border-slate-800 hover:border-indigo-200 dark:hover:border-slate-700"
+                        : "bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-600 hover:border-indigo-400 dark:hover:border-slate-700"
                     }`}
                   >
                     <span

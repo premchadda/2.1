@@ -423,6 +423,18 @@ describe("TestResult Analysis View", () => {
       screen.queryByRole("navigation", { name: "Result sections" }),
     ).not.toBeInTheDocument();
 
+    // Dense result surfaces: every main analysis section has a solid panel,
+    // a visible neutral/indigo border and no backdrop dependency.
+    const resultGrid = screen.getByTestId("result-body-grid");
+    expect(resultGrid.className).toContain("gap-3");
+    for (const id of ["score", "cutoff", "subjects", "strengths", "rank-predictor", "compare"]) {
+      const panel = resultGrid.querySelector(`[data-section-id="${id}"] .result-panel`);
+      expect(panel).toBeTruthy();
+      expect(panel.className).toContain("bg-white");
+      expect(panel.className).toContain("dark:bg-slate-900");
+      expect(panel.className).toMatch(/border-(indigo|slate)-300/);
+    }
+
     // Right column scrolls naturally with page and renders Cutoff Status BEFORE Your Rank / Top Rankers
     const rightCol = screen.getByTestId("desktop-right-column");
     const cutoffInRight = within(rightCol).getByText("Cutoff Status");

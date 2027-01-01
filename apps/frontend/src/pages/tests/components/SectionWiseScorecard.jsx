@@ -40,9 +40,9 @@ export default function SectionWiseScorecard({
       data-section-id="subjects"
       className="w-full min-w-0"
     >
-      <div className="w-full bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200/80 dark:border-slate-800 overflow-hidden">
+      <div className="w-full result-panel bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-300 dark:border-slate-700 overflow-hidden">
         {/* Soft Mixed Faded Section Header */}
-        <div className="bg-gradient-to-r from-indigo-50/80 via-violet-50/45 to-sky-50/55 dark:from-indigo-950/35 dark:via-violet-950/20 dark:to-sky-950/25 px-3.5 sm:px-5 py-3 border-b border-indigo-100/70 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+        <div className="bg-indigo-100/90 dark:bg-indigo-950 px-3 sm:px-4 py-2.5 border-b border-indigo-200 dark:border-indigo-800 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-7 h-7 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200/70 dark:border-indigo-800/50 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
               <Layers className="w-4 h-4" />
@@ -68,7 +68,7 @@ export default function SectionWiseScorecard({
 
         {/* Part / module rollup (only when section paths are nested) */}
         {sectionPathRollup?.some((row) => row.depth > 0) && (
-          <div className="px-3.5 sm:px-5 py-3 border-b border-indigo-100/70 dark:border-slate-800">
+          <div className="px-3 sm:px-4 py-2.5 border-b border-indigo-200 dark:border-indigo-800">
             <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 mb-2">
               Paper / Part rollup
             </h4>
@@ -110,7 +110,7 @@ export default function SectionWiseScorecard({
 
         {/* Combined section x subject breakdown */}
         {sectionSubjectRollup?.some((row) => row.depth > 0) && (
-          <div className="px-3.5 sm:px-5 py-3 border-b border-indigo-100/70 dark:border-slate-800">
+          <div className="px-3 sm:px-4 py-2.5 border-b border-indigo-200 dark:border-indigo-800">
             <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 mb-2">
               Section × Subject
             </h4>
@@ -164,7 +164,7 @@ export default function SectionWiseScorecard({
               <div
                 key={s.subject}
                 style={{ "--card-index": Math.min(idx, 6) }}
-                className="card-enter rounded-xl bg-slate-50/80 dark:bg-slate-800/45 border border-slate-200/80 dark:border-slate-700/65 p-3 space-y-2"
+                className="card-enter rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 p-2.5 space-y-2"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-start gap-2 min-w-0">
@@ -204,7 +204,7 @@ export default function SectionWiseScorecard({
                 {/* Single-Row Enhanced Metrics Bar on Mobile */}
                 <div
                   data-testid="mobile-scorecard-metrics-row"
-                  className="scroll-x-mobile flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl bg-white dark:bg-slate-900/80 border border-slate-200/80 dark:border-slate-700/60 text-[11px] tabular-nums whitespace-nowrap overflow-x-auto shadow-2xs"
+                  className="scroll-x-mobile flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl bg-white dark:bg-slate-900/80 border border-slate-300 dark:border-slate-600 text-[11px] tabular-nums whitespace-nowrap overflow-x-auto shadow-2xs"
                 >
                   <span className="inline-flex items-baseline gap-0.5 font-mono font-black text-indigo-600 dark:text-indigo-400 shrink-0">
                     <span>
