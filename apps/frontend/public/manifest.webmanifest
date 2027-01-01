@@ -11,7 +11,10 @@
   "start_url": "/",
   "lang": "en-IN",
   "dir": "ltr",
-  "categories": ["education", "productivity"],
+  "categories": [
+    "education",
+    "productivity"
+  ],
   "prefer_related_applications": false,
   "shortcuts": [
     {
@@ -19,57 +22,77 @@
       "short_name": "Tests",
       "description": "Explore full & sectional test series",
       "url": "/test-series",
-      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+      "icons": [
+        {
+          "src": "/icons/learner-v2-192.png",
+          "sizes": "192x192"
+        }
+      ]
     },
     {
       "name": "Live Tests",
       "short_name": "Live",
       "description": "Attempt live all-India mock tests",
       "url": "/live-tests",
-      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+      "icons": [
+        {
+          "src": "/icons/learner-v2-192.png",
+          "sizes": "192x192"
+        }
+      ]
     },
     {
       "name": "Practice Lab",
       "short_name": "Practice",
       "description": "Topic-wise practice questions",
       "url": "/practice",
-      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+      "icons": [
+        {
+          "src": "/icons/learner-v2-192.png",
+          "sizes": "192x192"
+        }
+      ]
     },
     {
       "name": "Current Affairs",
       "short_name": "GK",
       "description": "Daily news & current affairs",
       "url": "/current-affairs",
-      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+      "icons": [
+        {
+          "src": "/icons/learner-v2-192.png",
+          "sizes": "192x192"
+        }
+      ]
     }
   ],
   "icons": [
     {
-      "src": "/favicon.svg",
+      "src": "/icons/learner-v2.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any"
     },
     {
-      "src": "/icons/icon-192.png",
+      "src": "/icons/learner-v2-192.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icons/icon-512.png",
+      "src": "/icons/learner-v2-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icons/icon-192-maskable.png",
+      "src": "/icons/learner-v2-192-maskable.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "maskable"
     },
     {
-      "src": "/icons/icon-512-maskable.png",
+      "src": "/icons/learner-v2-512-maskable.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
