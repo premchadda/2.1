@@ -5,6 +5,7 @@ import { HelmetProvider } from "react-helmet-async";
 import { MemoryRouter } from "react-router-dom";
 import LiveTests from "../pages/tests/LiveTests";
 import ActualTestCard from "../shared/components/test/TestCard.jsx";
+import { mapTestToFrontend } from "../shared/types/index.js";
 
 vi.mock("../shared/providers/AuthContext", () => ({
   useAuth: () => ({ user: null }),
@@ -91,6 +92,25 @@ describe("Live Tests directory", () => {
     fireEvent.click(screen.getByRole("button", { name: /Register/i }));
     expect(register).toHaveBeenCalledTimes(1);
   });
+  it("renders the planned schedule on the Coming Soon card while leaving duration and start hidden", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2027-01-02T05:00:00Z"));
+      const dto = { id: 1036, title: "SSC CGL Tier 2 Live Mock Test 1", catalogKind: "live", isLive: true, isComingSoon: true, isPro: false, eventWindow: "announced", announcementSchedule: { startsAt: "2027-01-02T05:57:00Z", endsAt: "2027-01-02T08:12:00Z" } };
+      const register = vi.fn();
+      const view = render(<MemoryRouter><ActualTestCard test={mapTestToFrontend(dto)} user={{ id: 7 }} onRegister={register} /></MemoryRouter>);
+      expect(screen.getByText("Live Test", { exact: true })).toBeInTheDocument();
+      expect(screen.getByLabelText("Live test schedule")).toHaveTextContent(/Planned availability: 2 Jan 2027, 11:27 am to 2 Jan 2027, 01:42 pm IST/i);
+      expect(screen.queryByText(/Qs|Marks|Mins|Attempt Now/)).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Register/i })).toBeInTheDocument();
+      act(() => vi.advanceTimersByTime(192 * 60 * 1000));
+      expect(screen.getByLabelText("Live test schedule")).toHaveTextContent(/Awaiting reschedule/);
+      expect(screen.getByText("COMING SOON", { exact: true })).toBeInTheDocument();
+      expect(screen.queryByText(/Attempt Now/)).not.toBeInTheDocument();
+      view.unmount();
+    } finally { vi.useRealTimers(); }
+  });
+
   it("labels a registered future live paper Scheduled, never Attempt Now", () => {
     render(
       <MemoryRouter>

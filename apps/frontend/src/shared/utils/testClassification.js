@@ -389,6 +389,27 @@ const availabilityFormatter = new Intl.DateTimeFormat("en-IN", {
   hour12: true,
 });
 
+// Coming Soon is always pending readiness. Its published event window is
+// display-only and never used by attempt, expiry, or admission classifiers.
+export const getAnnouncementAvailabilityWindow = (test) => {
+  if (!checkIsComingSoon(test) || !(checkIsLive(test) || checkIsQuiz(test))) return null;
+  const schedule = test.announcementSchedule;
+  if (!schedule?.startsAt || !schedule?.endsAt) return null;
+  const start = new Date(schedule.startsAt).getTime();
+  const end = new Date(schedule.endsAt).getTime();
+  return Number.isFinite(start) && Number.isFinite(end) && end > start ? { start, end } : null;
+};
+
+export const formatAnnouncementSchedule = (test, now = Date.now()) => {
+  const window = getAnnouncementAvailabilityWindow(test);
+  if (!window) return null;
+  const { start, end } = window;
+  const range = `${availabilityFormatter.format(start)} to ${availabilityFormatter.format(end)} IST`;
+  return now >= end
+    ? `Planned: ${range} · Awaiting reschedule`
+    : `Planned availability: ${range}`;
+};
+
 export const formatAvailabilityWindow = (window, now = Date.now()) => {
   if (!window) return null;
   const { start, end } = window;

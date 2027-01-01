@@ -19,7 +19,7 @@ jest.unstable_mockModule("../middleware/responseCache.middleware.js", () => ({
 }));
 const { default: publicStatsRouter } = await import("../api/routes/public-stats.js");
 const { default: legacySeriesRouter } = await import("../api/routes/test-series-public.js");
-const { classifyCatalogTest, enrichPublicSeriesCounts, publicCatalogVisibility } =
+const { classifyCatalogTest, enrichPublicSeriesCounts, publicCatalogVisibility, enrichAnnouncementSchedules, toAnnouncementDTO } =
   await import("../modules/tests/publicCatalogCounts.js");
 
 const mixedCounts = {
@@ -60,6 +60,22 @@ afterAll(async () => {
 beforeEach(() => mockQuery.mockReset());
 
 describe("Public catalog count policy", () => {
+  it("uses one selected live session across announcement cards, never paper internals", async () => {
+    const announced = { id: 1036, isComingSoon: true, isLive: true, type: "live-tests", scheduledAt: "2099-01-01T00:00:00Z", duration: 135, totalMarks: 390, totalQuestions: 145 };
+    const ordinary = { id: 7, isComingSoon: true, type: "mock", scheduledAt: "2099-01-01T00:00:00Z", duration: 60 };
+    const query = jest.fn().mockResolvedValue({ rows: [{ test_id: 1036, live_test_id: 8, start_time: "2099-01-02T05:57:00Z", end_time: "2099-01-02T08:12:00Z" }] });
+    const rows = await enrichAnnouncementSchedules([announced, ordinary], query);
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining("DISTINCT ON (l.test_id)"), [[1036]]);
+    expect(toAnnouncementDTO(rows[0])).toMatchObject({ liveTestId: 8, canAttempt: false, announcementSchedule: { startsAt: "2099-01-02T05:57:00.000Z", endsAt: "2099-01-02T08:12:00.000Z" } });
+    expect(toAnnouncementDTO(rows[0])).not.toHaveProperty("duration");
+    expect(toAnnouncementDTO(rows[0])).not.toHaveProperty("totalMarks");
+    expect(toAnnouncementDTO(rows[1])).not.toHaveProperty("announcementSchedule");
+    expect(toAnnouncementDTO({ ...announced, scheduledAt: null, duration: null })).not.toHaveProperty("announcementSchedule");
+    await enrichAnnouncementSchedules([ordinary], query);
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     [{ type: "Pro", category: "Mock Tests", content_source: "json" }, "mock"],
     [{ type: "Pro", tags: ["  LIVE-TESTS "] }, "live"],

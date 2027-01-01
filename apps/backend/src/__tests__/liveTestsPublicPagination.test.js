@@ -101,7 +101,7 @@ describe("public live-test pagination", () => {
     );
   });
 
-  it("redacts every paper metric and date from a coming soon event while retaining registration identity", async () => {
+  it("exposes only the planned event window and registration identity for a coming soon event", async () => {
     readQuery.mockResolvedValue({
       rows: [
         {
@@ -131,6 +131,7 @@ describe("public live-test pagination", () => {
       canAttempt: false,
       liveTestId: 8,
       eventWindow: "announced",
+      announcementSchedule: { startsAt: "2099-01-01T05:57:00.000Z", endsAt: "2099-01-01T08:12:00.000Z" },
     });
     for (const field of [
       "totalQuestions",
@@ -143,7 +144,7 @@ describe("public live-test pagination", () => {
       "instructions",
     ])
       expect(item).not.toHaveProperty(field);
-    expect(JSON.stringify(item)).not.toContain("2099-01-01");
+    expect(Object.keys(item.announcementSchedule).sort()).toEqual(["endsAt", "startsAt"]);
   });
 
   it.each([0, 13])(
