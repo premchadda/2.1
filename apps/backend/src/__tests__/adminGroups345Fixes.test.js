@@ -479,6 +479,101 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
     );
   });
 
+  it.each([{ examId: 1 }, { examId: "1" }, { exam_id: 1 }])(
+    "creates a CGL mains live-test draft with a numeric or string exam ID: %j",
+    async (examFields) => {
+      const base = await startTestApp();
+      mockFindById.mockImplementation(async (table, id) => ({
+        id: Number(id),
+      }));
+      mockPoolQuery.mockImplementation(async (sql) =>
+        String(sql).includes("WITH RECURSIVE lineage")
+          ? {
+              rows: [
+                { stage_ids: [2], series_ids: [33], blocked_ancestry: false },
+              ],
+            }
+          : { rows: [] },
+      );
+      const response = await fetch(`${base}/api/admin/tests`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: "SSC CGL 2026 Tier 2 Live Mock Test 1",
+          slug: "ssc-cgl-2026-tier-2-live-mock-test-1",
+          testSeriesId: 33,
+          stageId: 2,
+          stageIds: [2],
+          testCategoryId: 21,
+          category: "ssc",
+          type: "live-tests",
+          duration: 60,
+          negativeMarking: 0.5,
+          status: "draft",
+          isLive: true,
+          isComingSoon: true,
+          sectionIds: [],
+          scheduledAt: "2027-01-02T06:30:00.000Z",
+          scheduledEnd: "2027-01-04T04:30:00.000Z",
+          ...examFields,
+        }),
+      });
+      expect(response.status).toBe(201);
+      expect(mockInsertOne).toHaveBeenCalledWith(
+        "tests",
+        expect.objectContaining({
+          exam_id: 1,
+          series_id: 33,
+          stage_id: 2,
+          test_category_id: 21,
+          status: "draft",
+          isLive: true,
+          end_time: "2027-01-04T04:30:00.000Z",
+        }),
+        expect.any(Object),
+      );
+    },
+  );
+
+  it.each([0, -1, 1.5, "not-an-id"])(
+    "rejects invalid exam identifiers (%j) before creating any test",
+    async (examId) => {
+      const base = await startTestApp();
+      const response = await fetch(`${base}/api/admin/tests`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: "Test draft", examId }),
+      });
+      expect(response.status).toBe(400);
+      expect((await response.json()).error.errors).toEqual(
+        expect.arrayContaining([expect.objectContaining({ field: "examId" })]),
+      );
+      expect(mockInsertOne).not.toHaveBeenCalled();
+    },
+  );
+
+  it("updates a draft with a numeric exam ID without publishing it", async () => {
+    const base = await startTestApp();
+    mockFindTestByIdentifier.mockResolvedValueOnce({
+      id: 55,
+      title: "Draft Test",
+      status: "draft",
+      stageId: 2,
+    });
+    const response = await fetch(`${base}/api/admin/tests/55`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "CGL live draft", examId: 1 }),
+    });
+    expect(response.status).toBe(200);
+    expect(mockUpdateById).toHaveBeenCalledWith(
+      "tests",
+      55,
+      expect.objectContaining({ exam_id: 1, status: "draft" }),
+      expect.any(Object),
+    );
+  });
+
   it("admin-tests: preserves draft status on PUT, keeps is_active=true on bulk draft, clones foreign sections, and invalidates caches", async () => {
     const base = await startTestApp();
 

@@ -349,8 +349,10 @@ const testSchema = createSchema()
   .field("stageId", optionalIdField)
   .field("test_category_id", optionalIdField)
   .field("testCategoryId", optionalIdField)
-  .field("exam_id", optionalShortStringField)
-  .field("examId", optionalShortStringField)
+  // Exam foreign keys are positive PostgreSQL integers (the admin series API
+  // returns numeric IDs). Accept decimal strings as well for existing clients.
+  .field("exam_id", optionalIntegerField)
+  .field("examId", optionalIntegerField)
   .field("category", optionalShortStringField)
   .field("type", optionalShortStringField)
   .field("difficulty", optionalShortStringField)

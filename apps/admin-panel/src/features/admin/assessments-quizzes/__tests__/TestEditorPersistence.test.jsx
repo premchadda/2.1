@@ -60,7 +60,7 @@ describe("Assessment editor persistence", () => {
                   {
                     id: 501,
                     title: "Target Series",
-                    examId: "target-exam",
+                    examId: 1,
                     category: "target-category",
                     stages: [43],
                   },
@@ -148,7 +148,7 @@ describe("Assessment editor persistence", () => {
       stageId: "43",
       stageIds: [43],
       testCategoryId: null,
-      examId: "target-exam",
+      examId: "1",
       category: "target-category",
     });
   });
@@ -177,6 +177,33 @@ describe("Assessment editor persistence", () => {
     ).toHaveTextContent("category: Select a category linked to this series.");
     expect(title).toHaveValue("Still in the editor");
   });
+  it("keeps the editor open with nested validation details from the API", async () => {
+    mocks.update.mockRejectedValue({
+      response: {
+        status: 400,
+        data: {
+          error: {
+            code: "VALIDATION_ERROR",
+            message: "Validation failed",
+            errors: [
+              { field: "examId", message: "examId must be a positive integer" },
+            ],
+          },
+        },
+      },
+    });
+    const editor = await openEditor();
+    const title = editor.getByPlaceholderText(
+      "e.g. SSC CGL Tier-I Full Mock Test 1",
+    );
+    fireEvent.change(title, { target: { value: "Draft retained" } });
+    fireEvent.click(editor.getByRole("button", { name: "Update Test" }));
+    expect(
+      await editor.findByRole("alert", { name: "Test save issues" }),
+    ).toHaveTextContent("examId: examId must be a positive integer");
+    expect(title).toHaveValue("Draft retained");
+  });
+
   it("prevents editing the submitted snapshot while an update is pending", async () => {
     let finish;
     mocks.update.mockReturnValue(
