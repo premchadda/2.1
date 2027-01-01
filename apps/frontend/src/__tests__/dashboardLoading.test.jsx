@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { HelmetProvider } from "react-helmet-async";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -239,6 +239,40 @@ describe("Dashboard catalog isolation", () => {
     expect(await screen.findByText("0/0 tests")).toBeInTheDocument();
     expect(screen.queryByText("300/300 tests")).not.toBeInTheDocument();
     expect(await screen.findByText("Past quiz")).toBeInTheDocument();
+  });
+
+  it("uses the exact all-page submission count rather than bounded analytics or recent history", async () => {
+    getUserAnalytics.mockResolvedValue({ totalTests: 1000, avgAccuracy: 72 });
+    userAPI.getAttempts.mockResolvedValue({ data: { total: 1208, completedAttemptTotal: 1200, data: Array.from({ length: 50 }, (_, i) => ({ ...makeAttempt(`Attempt ${i}`), id: i + 1 })) } });
+    const view = render(page());
+    const badge = await screen.findByTestId("dashboard-completed-attempts");
+    await waitFor(() => expect(badge).toHaveTextContent(/^1200$/));
+    await waitFor(() => expect(getDashboardCache(1)?.completedAttemptTotal).toBe(1200));
+    expect(userAPI.getAttempts).toHaveBeenCalledTimes(1);
+    view.unmount();
+    const response = deferred();
+    userAPI.getAttempts.mockReturnValue(response.promise);
+    render(page());
+    expect(screen.getByTestId("dashboard-completed-attempts")).toHaveTextContent(/^1200$/);
+    await act(async () => response.resolve({ data: { data: [], total: 0, completedAttemptTotal: 0 } }));
+    await waitFor(() => expect(screen.getByTestId("dashboard-completed-attempts")).toHaveTextContent(/^0$/));
+  });
+
+  it("uses authoritative zero over a stale positive profile or analytics count and never leaks the prior account total", async () => {
+    auth.user = { id: 1, name: "First Learner", testsTaken: 21 };
+    getUserAnalytics.mockResolvedValue({ totalTests: 21 });
+    userAPI.getAttempts.mockResolvedValue({ data: { data: [], total: 0, completedAttemptTotal: 0 } });
+    const view = render(page());
+    await waitFor(() => expect(screen.getByTestId("dashboard-completed-attempts")).toHaveTextContent(/^0$/));
+    await waitFor(() => expect(getDashboardCache(1)?.completedAttemptTotal).toBe(0));
+    auth.user = { id: 2, name: "Second Learner", testsTaken: 7 };
+    getUserAnalytics.mockResolvedValue({});
+    const pending = deferred();
+    userAPI.getAttempts.mockReturnValue(pending.promise);
+    view.rerender(page());
+    expect(await screen.findByTestId("dashboard-completed-attempts")).toHaveTextContent(/^7$/);
+    await act(async () => pending.resolve({ data: { data: [], total: 0 } }));
+    expect(screen.getByTestId("dashboard-completed-attempts")).toHaveTextContent(/^7$/);
   });
 
   it("immediately drops previous attempts and ignores that account's late catalog", async () => {
