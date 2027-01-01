@@ -170,6 +170,77 @@ describe("Dashboard catalog isolation", () => {
     expect(screen.getAllByText("Legacy Series").length).toBeGreaterThan(1);
   });
 
+  it("shows authoritative series inventory and permanent completion despite historical counts", async () => {
+    auth.user = {
+      id: 1,
+      name: "Learner",
+      enrolledSeries: [1, 33],
+      attemptedTests: { 1: 300, 33: 20 },
+    };
+    const catalog = [
+      {
+        id: 1,
+        slug: "cgl-tier-1",
+        examId: 99,
+        title: "CGL Tier 1",
+        permanentTests: 295,
+        totalTests: 300,
+      },
+      {
+        id: 33,
+        slug: "cgl-tier-2",
+        examId: 99,
+        title: "CGL Tier 2",
+        permanentTests: 0,
+        totalTests: 20,
+      },
+    ];
+    getTestSeries.mockResolvedValue(catalog);
+    getTests.mockResolvedValue([
+      {
+        id: 23,
+        seriesId: 1,
+        examId: 99,
+        catalogKind: "quiz",
+        status: "published",
+      },
+      {
+        id: 24,
+        seriesId: 33,
+        examId: 99,
+        catalogKind: "mock",
+        status: "draft",
+      },
+      {
+        id: 25,
+        seriesId: 1,
+        examId: 99,
+        catalogKind: "pyp",
+        status: "published",
+      },
+    ]);
+    userAPI.getEnrolledSeries.mockResolvedValueOnce({
+      data: {
+        data: [
+          { ...catalog[0], permanentCompletedTests: 2 },
+          { ...catalog[1], permanentCompletedTests: 0 },
+        ],
+      },
+    });
+    userAPI.getAttempts.mockResolvedValue({
+      data: {
+        data: [
+          { id: 81, seriesId: 1, testId: 23, type: "quiz", title: "Past quiz" },
+        ],
+      },
+    });
+    render(page());
+    expect(await screen.findByText("2/295 tests")).toBeInTheDocument();
+    expect(await screen.findByText("0/0 tests")).toBeInTheDocument();
+    expect(screen.queryByText("300/300 tests")).not.toBeInTheDocument();
+    expect(await screen.findByText("Past quiz")).toBeInTheDocument();
+  });
+
   it("immediately drops previous attempts and ignores that account's late catalog", async () => {
     const firstCatalog = deferred();
     getTests.mockReturnValueOnce(firstCatalog.promise);

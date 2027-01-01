@@ -49,7 +49,10 @@ export const questionLinkAndPlacementPatch = (payload, before, after) => {
 
 export function editorErrorMessages(error, fallback) {
   const body = error?.response?.data;
-  const items = Array.isArray(body?.errors) ? body.errors : [];
+  const items = [
+    ...(Array.isArray(body?.errors) ? body.errors : []),
+    ...(Array.isArray(body?.error?.errors) ? body.error.errors : []),
+  ];
   const details = items
     .map((issue) => {
       if (typeof issue === "string") return issue;
@@ -57,5 +60,11 @@ export function editorErrorMessages(error, fallback) {
       return issue.field ? `${issue.field}: ${issue.message}` : issue.message;
     })
     .filter(Boolean);
-  return [...new Set(details.length ? details : [body?.message || fallback])];
+  return [
+    ...new Set(
+      details.length
+        ? details
+        : [body?.message || body?.error?.message || fallback],
+    ),
+  ];
 }

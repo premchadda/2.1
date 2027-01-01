@@ -30,6 +30,13 @@ const invalidatePlacementCaches = () =>
     invalidateResponseCache(PUBLIC_PYP_CACHE_NAMESPACE),
   ]).catch(() => {});
 
+const invalidateLearnerSeriesCounts = () =>
+  Promise.allSettled([
+    "series-list-v2", "series-detail", "user-enrolled-series",
+    "public-stats-v2", "public-search-v2", "tests-tag-v2",
+    PUBLIC_PYP_CACHE_NAMESPACE,
+  ].map((namespace) => invalidateResponseCache(namespace)));
+
 const TEST_SERIES_ALLOWED_UPDATE_FIELDS = new Set([
   "name",
   "title",
@@ -228,6 +235,7 @@ router.post("/test-series/bulk-operation", async (req, res) => {
         });
     }
 
+    await invalidateLearnerSeriesCounts();
     res.json({
       success: true,
       message: `${operation} completed for ${updatedCount}/${seriesIds.length} series`,
@@ -327,6 +335,7 @@ router.post("/tests/bulk-reassign", async (req, res) => {
       invalidateResponseCache(PUBLIC_PYP_CACHE_NAMESPACE),
     ]).catch(() => {});
 
+    await invalidateLearnerSeriesCounts();
     res.json({
       success: true,
       message: `Reassigned ${updatedCount}/${testIds.length} tests`,

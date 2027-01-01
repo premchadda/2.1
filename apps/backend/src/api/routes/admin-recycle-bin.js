@@ -6,6 +6,7 @@ import {
 } from "../../infrastructure/database/postgres-helpers.js";
 import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import logger from "../../infrastructure/logger/logger.js";
+import { PUBLIC_PYP_CACHE_NAMESPACE } from "../../modules/tests/publicPypScope.js";
 import { invalidateResponseCache } from "../../middleware/responseCache.middleware.js";
 import {
   invalidateStudyCaches,
@@ -177,6 +178,15 @@ const invalidateTrashCaches = async (physicalTable = null) => {
       invalidateResponseCache("admin-tests-list"),
       invalidateResponseCache("tests-list-v2"),
       invalidateResponseCache("admin-test-series-list"),
+      invalidateResponseCache("series-list-v2"),
+      invalidateResponseCache("series-detail"),
+      invalidateResponseCache("user-enrolled-series"),
+      invalidateResponseCache("public-stats-v2"),
+      invalidateResponseCache("public-search-v2"),
+      invalidateResponseCache("tests-series-v3"),
+      invalidateResponseCache("tests-tag-v2"),
+      invalidateResponseCache("res:public:test-series:"),
+      invalidateResponseCache(PUBLIC_PYP_CACHE_NAMESPACE),
     );
   }
   if (

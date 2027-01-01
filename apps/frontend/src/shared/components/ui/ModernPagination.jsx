@@ -29,6 +29,13 @@ export default function ModernPagination({
   pageSizeOptions = [10, 15, 25, 50],
   itemName = "papers",
 }) {
+  // itemName is usually a string but may be a React node — normalize once.
+  const itemLabel = React.isValidElement(itemName) ? (
+    itemName
+  ) : (
+    <React.Fragment>{itemName}</React.Fragment>
+  );
+
   if (totalPages <= 1 && total <= limit) {
     if (total === 0) return null;
     return (
@@ -43,13 +50,6 @@ export default function ModernPagination({
 
   const startItem = total === 0 ? 0 : (page - 1) * limit + 1;
   const endItem = Math.min(page * limit, total);
-
-  // itemName is usually a string but may be a React node — normalize once.
-  const itemLabel = React.isValidElement(itemName) ? (
-    itemName
-  ) : (
-    <React.Fragment>{itemName}</React.Fragment>
-  );
 
   // Generate page numbers with smart ellipsis
   const getPageNumbers = () => {

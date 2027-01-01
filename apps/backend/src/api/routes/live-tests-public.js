@@ -5,7 +5,10 @@ import responseCache from "../../middleware/responseCache.js";
 import { readQuery } from "../../../config/database-replicas.js";
 import logger from "../../infrastructure/logger/logger.js";
 
+import { catalogKind, classifyCatalogTest, publicCatalogVisibility } from "../../modules/tests/publicCatalogCounts.js";
+
 const router = express.Router();
+const LIVE_ROSTER_KIND = catalogKind("t");
 
 // PERF-02: SQL-level filtering + read replica + cache for Live Tests & Live Quizzes.
 // @route   GET /api/live-tests
@@ -16,34 +19,14 @@ router.get(
   async (req, res) => {
     try {
       const { limit = 50, page = 1, type, difficulty } = req.query;
-      const parsedLimit = Math.min(parseInt(limit, 10) || 50, 100);
-      const offset = ((parseInt(page, 10) || 1) - 1) * parsedLimit;
+      const parsedLimit = Math.min(Math.max(parseInt(limit, 10) || 50, 1), 100);
+      const parsedPage = Math.max(parseInt(page, 10) || 1, 1);
+      const offset = Math.min(Number.MAX_SAFE_INTEGER, (parsedPage - 1) * parsedLimit);
 
       // Conditions matching live tests, live quizzes, and scheduled sessions
       const conditions = [
-        `t.is_active = true`,
-        `COALESCE(t.is_deleted, false) = false`,
-        `(t.status IN ('published', 'active', 'scheduled') OR t.status IS NULL)`,
-        `(
-        t.is_live = true 
-        OR lt.id IS NOT NULL
-        OR t.type IN ('live-tests', 'live', 'quiz', 'quizzes', 'live-quiz', 'live-quizzes') 
-        OR t.test_type IN ('live-tests', 'live', 'quiz', 'quizzes', 'live-quiz', 'live-quizzes') 
-        OR t.category ILIKE '%live%' 
-        OR t.category ILIKE '%quiz%' 
-        OR t.sub_category ILIKE '%live%' 
-        OR t.sub_category ILIKE '%quiz%' 
-        OR t.test_category_id = 20 
-        OR 'live-tests' = ANY(t.tags) 
-        OR 'live' = ANY(t.tags) 
-        OR 'quiz' = ANY(t.tags) 
-        OR 'quizzes' = ANY(t.tags) 
-        OR 'live-quiz' = ANY(t.tags) 
-        OR 'live-quizzes' = ANY(t.tags)
-        OR t.scheduled_at IS NOT NULL 
-        OR t.start_time IS NOT NULL 
-        OR t.live_schedule IS NOT NULL
-      )`,
+        publicCatalogVisibility("t", { allowLiveStatus: true, allowScheduledStatus: true, extraLiveSignal: "lt.id IS NOT NULL" }),
+        `(${LIVE_ROSTER_KIND} IN ('live', 'quiz') OR lt.id IS NOT NULL)`,
         `(
         COALESCE(lt.end_time, t.end_time) IS NULL 
         OR COALESCE(lt.end_time, t.end_time) >= NOW() - INTERVAL '7 days'
@@ -54,14 +37,9 @@ router.get(
 
       // Optional Type filter in query
       if (type === "quiz" || type === "quizzes") {
-        params.push("%quiz%");
-        conditions.push(
-          `(t.type ILIKE $${params.length} OR t.test_type ILIKE $${params.length} OR t.category ILIKE $${params.length} OR t.sub_category ILIKE $${params.length} OR 'quiz' = ANY(t.tags) OR 'quizzes' = ANY(t.tags) OR 'live-quiz' = ANY(t.tags))`,
-        );
+        conditions.push(`${LIVE_ROSTER_KIND} = 'quiz'`);
       } else if (type === "test" || type === "tests" || type === "mock") {
-        conditions.push(
-          `(t.type NOT ILIKE '%quiz%' AND (t.test_type IS NULL OR t.test_type NOT ILIKE '%quiz%') AND (t.category IS NULL OR t.category NOT ILIKE '%quiz%') AND NOT ('quiz' = ANY(t.tags)))`,
-        );
+        conditions.push(`${LIVE_ROSTER_KIND} <> 'quiz'`);
       }
 
       if (difficulty && difficulty !== "all") {
@@ -85,7 +63,21 @@ router.get(
             END AS sort_priority,
             COALESCE(lt.start_time, t.scheduled_at, t.start_time, t.created_at) AS sort_date
           FROM tests t
-          LEFT JOIN live_tests lt ON lt.test_id = t.id AND COALESCE(lt.is_deleted, false) = false AND lt.is_active = true
+          LEFT JOIN LATERAL (
+            SELECT l.id, l.start_time, l.end_time FROM live_tests l
+            WHERE l.test_id = t.id AND l.is_active = true
+              AND NOT COALESCE(l.is_deleted, false) AND NOT COALESCE(l.is_archived, false)
+              AND (l.status IS NULL OR LOWER(BTRIM(l.status)) IN
+                ('scheduled', 'live', 'active', 'published', 'completed', 'ended', 'expired'))
+              AND l.end_time >= NOW() - INTERVAL '7 days'
+            -- A test may have many scheduled instances. Choose exactly one:
+            -- running first, nearest future second, most recent past last.
+            ORDER BY CASE WHEN l.start_time <= NOW() AND l.end_time >= NOW() THEN 0
+                          WHEN l.start_time > NOW() THEN 1 ELSE 2 END,
+                     CASE WHEN l.start_time > NOW() THEN l.start_time END ASC NULLS LAST,
+                     l.start_time DESC, l.id DESC
+            LIMIT 1
+          ) lt ON true
           ${WHERE_CLAUSE}
         ), page_matches AS (
           SELECT test_id, live_test_id, sort_priority, sort_date
@@ -136,20 +128,7 @@ router.get(
             ...item
           } = row;
           const camel = dbHelpers.toCamel(item);
-          const isQuiz = Boolean(
-            camel.type === "quiz" ||
-            camel.type === "quizzes" ||
-            camel.testType === "quiz" ||
-            camel.testType === "quizzes" ||
-            String(camel.category || "")
-              .toLowerCase()
-              .includes("quiz") ||
-            String(camel.subCategory || "")
-              .toLowerCase()
-              .includes("quiz") ||
-            (Array.isArray(camel.tags) &&
-              camel.tags.some((t) => String(t).toLowerCase().includes("quiz"))),
-          );
+          const isQuiz = classifyCatalogTest(camel) === "quiz";
 
           const realParticipants = Number(row.participants_count) || 0;
 
@@ -168,7 +147,7 @@ router.get(
         count: liveItems.length,
         total,
         pagination: {
-          page: parseInt(page, 10) || 1,
+          page: parsedPage,
           limit: parsedLimit,
           total,
           totalPages: Math.ceil(total / parsedLimit),

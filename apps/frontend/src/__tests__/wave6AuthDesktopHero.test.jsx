@@ -56,6 +56,10 @@ describe("desktop-only auth marketing hero", () => {
       });
       expect(await screen.findByTestId("auth-hero")).toBeInTheDocument();
       await waitFor(() => expect(stats).toHaveBeenCalledTimes(1));
+      if (Page === Signup) {
+        expect(await screen.findByText("45 Mock Tests")).toBeInTheDocument();
+        expect(screen.queryByText(/Free Mock Tests/i)).not.toBeInTheDocument();
+      }
       act(() => {
         desktop = false;
         listeners.forEach((fn) => fn());

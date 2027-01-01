@@ -179,7 +179,7 @@ export default function ExamCategory() {
           .map((k) => stats?.examTotals?.[k])
           .find(Boolean);
         if (totals) {
-          testCounts[id] = totals.tests;
+          testCounts[id] = totals.permanentTests ?? null;
           seriesCounts[id] = totals.series;
         }
       }

@@ -377,10 +377,19 @@ const LiveTestInterface = () => {
 
     if (triggerIfExpired()) return undefined;
 
-    // Single-shot expiry timer + visibilitychange resync avoid 1 Hz root
-    // re-renders while still firing reliably after background-tab throttling.
-    const delayMs = Math.max(0, endTimeMs - Date.now());
-    const timeoutId = setTimeout(triggerIfExpired, delayMs);
+    // Keep the root free of 1 Hz renders, but a timeout can fire before the
+    // wall clock reaches the deadline (timer rounding or a clock adjustment).
+    // Re-arm until the authoritative local deadline is actually reached.
+    let timeoutId = null;
+    const scheduleDeadlineCheck = () => {
+      if (triggerIfExpired()) return;
+      const delayMs = Math.min(
+        2_147_483_647,
+        Math.max(1, endTimeMs - Date.now()),
+      );
+      timeoutId = setTimeout(scheduleDeadlineCheck, delayMs);
+    };
+    scheduleDeadlineCheck();
     const handleVisibility = () => {
       if (!document.hidden) {
         triggerIfExpired();

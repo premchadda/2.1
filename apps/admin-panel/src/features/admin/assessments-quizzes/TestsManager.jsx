@@ -2373,7 +2373,7 @@ function TestsManager() {
       const examId =
         getSeriesExamId(currentSeries ?? {}) ||
         (!editingId ? activeExamId : null);
-      if (changes.series && examId) payload.examId = examId;
+      if (changes.series && examId) payload.examId = String(examId);
 
       // Remove undefined and null values for optional ID and string fields to avoid validation errors
       // Preserve explicit null on edit for clearable relational fields (testCategoryId, subCategory, stageId, scheduledEnd)

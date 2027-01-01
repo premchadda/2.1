@@ -142,6 +142,55 @@ describe("Audit Fixes Verification Suite", () => {
     });
   });
 
+  it("stores future local study PDF links as first-party paths", async () => {
+    mockInsertOne.mockResolvedValueOnce({
+      id: 21,
+      pdfUrl: "/uploads/pdfs/new.pdf",
+    });
+    const response = await fetch(`${baseUrl}/admin/subject-pdfs`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        studyMaterialId: 2,
+        title: "PDF fixture",
+        pdfUrl: "http://localhost:5001/uploads/pdfs/new.pdf",
+      }),
+    });
+    expect(response.status).toBe(201);
+    expect(mockInsertOne).toHaveBeenCalledWith(
+      "subjectPdfs",
+      expect.objectContaining({
+        pdfUrl: "/uploads/pdfs/new.pdf",
+      }),
+    );
+    mockUpdateById.mockResolvedValueOnce({
+      id: 21,
+      pdfUrl: "/storage/notes/new.pdf",
+    });
+    const edited = await fetch(`${baseUrl}/admin/subject-pdfs/21`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        pdfUrl: "https://[::1]:5001/storage/notes/new.pdf",
+      }),
+    });
+    expect(edited.status).toBe(200);
+    expect(mockUpdateById).toHaveBeenCalledWith(
+      "subjectPdfs",
+      "21",
+      expect.objectContaining({
+        pdfUrl: "/storage/notes/new.pdf",
+      }),
+    );
+    const rejected = await fetch(`${baseUrl}/admin/subject-pdfs/21`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pdfUrl: "http://localhost:5001/api/private.pdf" }),
+    });
+    expect(rejected.status).toBe(400);
+    expect(mockUpdateById).toHaveBeenCalledTimes(1);
+  });
+
   describe("Fix 2: Admin Curriculum Topic Test Reordering", () => {
     it("handles PUT /topic-tests/:id/reorder with displayOrder and sortOrder", async () => {
       mockUpdateById.mockResolvedValueOnce({

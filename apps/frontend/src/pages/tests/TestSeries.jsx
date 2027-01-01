@@ -39,8 +39,16 @@ import {
   isSeriesEnrolled,
 } from "../../shared/lib/enrollment.js";
 import { getTestAccessType } from "../../shared/utils/entitlement";
-import { checkIsLiveExpired } from "../../shared/utils/testClassification";
-import { getSeriesTestStats } from "../../shared/lib/testSeriesStats.js";
+import {
+  checkIsLiveExpired,
+  checkIsQuiz,
+  isPublishedCatalogTest,
+} from "../../shared/utils/testClassification";
+import {
+  getSeriesCompletedCount,
+  getSeriesTestStats,
+  seriesMatches,
+} from "../../shared/lib/testSeriesStats.js";
 import { getErrorMessage } from "../../shared/lib/apiClient.js";
 import AttemptedTestsCarouselSection from "./components/AttemptedTestsCarouselSection";
 
@@ -155,7 +163,12 @@ function TestSeries() {
       const res = await testsAPI.getByTag("live-tests");
       const raw = res.data?.data || res.data || [];
       return (Array.isArray(raw) ? raw : []).filter(
-        (t) => !t.isDeleted && t.isPublic !== false && !checkIsLiveExpired(t),
+        (t) =>
+          isPublishedCatalogTest(t, { allowScheduled: true }) &&
+          t.isPublic !== false &&
+          t.is_public !== false &&
+          !checkIsQuiz(t) &&
+          !checkIsLiveExpired(t),
       );
     },
     staleTime: 1000 * 60 * 3,
@@ -167,7 +180,11 @@ function TestSeries() {
       const res = await testsAPI.getByTag("quizzes");
       const raw = res.data?.data || res.data || [];
       return (Array.isArray(raw) ? raw : []).filter(
-        (t) => !t.isDeleted && t.isPublic !== false && !checkIsLiveExpired(t),
+        (t) =>
+          isPublishedCatalogTest(t, { allowScheduled: true }) &&
+          t.isPublic !== false &&
+          t.is_public !== false &&
+          !checkIsLiveExpired(t),
       );
     },
     staleTime: 1000 * 60 * 3,
@@ -384,24 +401,13 @@ function TestSeries() {
     );
 
     // Also include any series objects from userEnrolledSeries that might not be in seriesWithStats
-    const knownKeys = new Set(
-      enrolledFromAll.flatMap((s) =>
-        [s.id, s._id, s.dbId, s.slug].filter(Boolean).map(String),
-      ),
-    );
-
     const additionalEnrolled = (
       Array.isArray(userEnrolledSeries) ? userEnrolledSeries : []
     )
-      .filter((s) => {
-        const keys = [s.id, s._id, s.dbId, s.slug].filter(Boolean).map(String);
-        return !keys.some((k) => knownKeys.has(k));
-      })
-      .map((series) => ({
-        ...series,
-        totalTests: Number(series.totalTests || series.total_tests || 0),
-        freeTests: Number(series.freeTests || series.free_tests || 0),
-      }));
+      .filter(
+        (series) => !enrolledFromAll.some((row) => seriesMatches(row, series)),
+      )
+      .map((series) => getSeriesTestStats(series));
 
     return [...enrolledFromAll, ...additionalEnrolled];
   }, [user, seriesWithStats, userEnrolledSeries, isEnrolled]);
@@ -458,9 +464,7 @@ function TestSeries() {
 
     // Filter: free tests only
     if (freeOnly) {
-      result = result.filter(
-        (s) => (s.freeTests || 0) > 0 || s.isPro === false,
-      );
+      result = result.filter((series) => series.freeTests > 0);
     }
 
     // Filter: Hindi language series
@@ -809,8 +813,22 @@ function TestSeries() {
                         }`}
                       >
                         {enrolledSeries.map((series, idx) => {
-                          const userAttemptedTests =
-                            getSeriesAttemptCount(series);
+                          const enrolledStats = userEnrolledSeries.find((row) =>
+                            seriesMatches(row, series),
+                          );
+                          const userAttemptedTests = Math.min(
+                            series.totalTests,
+                            getSeriesCompletedCount(
+                              {
+                                ...series,
+                                permanentCompletedTests:
+                                  enrolledStats?.permanentCompletedTests ??
+                                  enrolledStats?.permanent_completed_tests ??
+                                  series.permanentCompletedTests,
+                              },
+                              attemptRows,
+                            ),
+                          );
                           const progress =
                             series.totalTests > 0
                               ? Math.round(

@@ -284,13 +284,15 @@ router.get("/exams/:examSlug", async (req, res) => {
         OR t.test_category_id IN (
           WITH RECURSIVE cat_tree AS (
             SELECT id FROM test_categories WHERE id = $${paramIndex}
-            UNION ALL
+              AND COALESCE(is_active, true) AND NOT COALESCE(is_deleted, false)
+            UNION
             SELECT tc.id FROM test_categories tc
             JOIN cat_tree ct ON tc.parent_id = ct.id
+            WHERE COALESCE(tc.is_active, true) AND NOT COALESCE(tc.is_deleted, false)
           )
           SELECT id FROM cat_tree WHERE id != $${paramIndex}
         )
-        OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(t.category_path_ids) AS elem WHERE elem::int = $${paramIndex})
+        OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(t.category_path_ids) = 'array' THEN t.category_path_ids ELSE '[]'::jsonb END) AS elem WHERE elem = $${paramIndex}::text)
       )`);
       params.push(catId);
       paramIndex++;
@@ -308,7 +310,7 @@ router.get("/exams/:examSlug", async (req, res) => {
 
     // Total count
     const countRes = await pool.query(
-      `SELECT COUNT(*) as total FROM tests t WHERE ${whereClause}`,
+      `SELECT COUNT(*) as total, COALESCE(SUM(t.attempt_count), 0) AS total_attempts FROM tests t WHERE ${whereClause}`,
       params,
     );
     const total = parseInt(countRes.rows[0].total, 10) || 0;
@@ -406,19 +408,25 @@ router.get("/exams/:examSlug", async (req, res) => {
       `
       WITH RECURSIVE pyp_tree AS (
         -- Find the PYPs root category (slug = 'pyps')
-        SELECT id, name, slug, parent_id, 0 AS depth FROM test_categories WHERE slug = 'pyps' AND (is_active = true OR is_active IS NULL)
+        SELECT id, name, slug, parent_id, 0 AS depth, ARRAY[id] AS visited FROM test_categories WHERE slug = 'pyps' AND COALESCE(is_active, true) AND NOT COALESCE(is_deleted, false)
         UNION ALL
-        SELECT tc.id, tc.name, tc.slug, tc.parent_id, pt.depth + 1
+        SELECT tc.id, tc.name, tc.slug, tc.parent_id, pt.depth + 1, pt.visited || tc.id
         FROM test_categories tc
         JOIN pyp_tree pt ON tc.parent_id = pt.id
-        WHERE tc.is_active = true OR tc.is_active IS NULL
+        WHERE COALESCE(tc.is_active, true) AND NOT COALESCE(tc.is_deleted, false)
+          AND NOT tc.id = ANY(pt.visited)
+      ), category_closure AS (
+        SELECT id AS ancestor_id, id AS descendant_id FROM pyp_tree
+        UNION
+        SELECT cc.ancestor_id, child.id FROM category_closure cc
+        JOIN pyp_tree child ON child.parent_id = cc.descendant_id
       )
       SELECT pt.id, pt.name, pt.slug, pt.parent_id, pt.depth,
              COUNT(t.id) AS test_count
       FROM pyp_tree pt
       LEFT JOIN tests t ON (t.test_category_id = pt.id
-        OR t.test_category_id IN (SELECT id FROM pyp_tree WHERE parent_id = pt.id)
-        OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(t.category_path_ids) AS elem WHERE elem::int = pt.id)
+        OR t.test_category_id IN (SELECT descendant_id FROM category_closure WHERE ancestor_id = pt.id)
+        OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(t.category_path_ids) = 'array' THEN t.category_path_ids ELSE '[]'::jsonb END) AS elem WHERE elem = pt.id::text)
       )
         AND ${testCatWhereClause}
       GROUP BY pt.id, pt.name, pt.slug, pt.parent_id, pt.depth
@@ -490,9 +498,8 @@ router.get("/exams/:examSlug", async (req, res) => {
         availableTiers,
         availableTestCategories,
         total,
-        totalFormatted: formatAttemptCount(
-          papers.reduce((s, p) => s + (p.attemptCount || 0), 0),
-        ),
+        totalAttempts: Number(countRes.rows[0].total_attempts) || 0,
+        totalFormatted: formatAttemptCount(countRes.rows[0].total_attempts),
       },
       pagination: {
         page: parseInt(page, 10) || 1,

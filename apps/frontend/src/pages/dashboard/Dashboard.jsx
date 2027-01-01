@@ -20,14 +20,21 @@ import {
   isSeriesEnrolled,
   getNormalizedEnrolledSeries,
 } from "../../shared/lib/enrollment";
-import { getSeriesTestStats } from "../../shared/lib/testSeriesStats";
+import {
+  getSeriesCompletedCount,
+  getSeriesTestStats,
+  seriesMatches,
+} from "../../shared/lib/testSeriesStats";
 import { handleAvatarError } from "../../shared/utils/avatarFallback.js";
+import { getTestAccessType } from "../../shared/utils/entitlement.js";
 import RecentActivity from "./RecentActivity";
 import { historyAttemptId } from "../../shared/utils/resultNavigation.js";
 import TopPerformers from "./TopPerformers";
 import {
   checkIsLiveExpired,
   checkIsQuiz,
+  checkIsLive,
+  isPublishedCatalogTest,
   formatDateRange,
   getTestStartDate,
   getTestEndDate,
@@ -224,20 +231,21 @@ function DashboardContent({ user, currentUserId }) {
           let liveData =
             liveTestsRes.value?.data?.data || liveTestsRes.value || [];
           if (!Array.isArray(liveData) || liveData.length === 0) {
-            liveData = (await catalogPromise).filter(
-              (t) =>
-                t.is_live ||
-                t.isLive ||
-                t.type === "live-tests" ||
-                (t.tags && t.tags.includes("live-tests")),
-            );
+            liveData = (await catalogPromise).filter((t) => checkIsLive(t));
           }
           const allSeries = fromResponse(
             await seriesPromise,
             previousCache?.allSeries,
           );
           const mappedLive = (Array.isArray(liveData) ? liveData : [])
-            .filter((test) => !checkIsLiveExpired(test))
+            .filter(
+              (test) =>
+                isPublishedCatalogTest(test, { allowScheduled: true }) &&
+                test.isPublic !== false &&
+                test.is_public !== false &&
+                !checkIsQuiz(test) &&
+                !checkIsLiveExpired(test),
+            )
             .slice(0, 3)
             .map((test) => {
               const series = allSeries.find(
@@ -262,7 +270,7 @@ function DashboardContent({ user, currentUserId }) {
                 duration: test.duration ? `${test.duration} mins` : "60 mins",
                 participants: test.participants || 0,
                 type: "Live",
-                tag: test.isPro ? "PRO" : "FREE",
+                tag: getTestAccessType(test),
                 series,
               };
             });
@@ -293,7 +301,10 @@ function DashboardContent({ user, currentUserId }) {
           const mappedQuizzes = (Array.isArray(quizzesData) ? quizzesData : [])
             .filter(
               (test) =>
-                (!test.isPro || test.type === "Free" || test.type === "quiz") &&
+                isPublishedCatalogTest(test, { allowScheduled: true }) &&
+                test.isPublic !== false &&
+                test.is_public !== false &&
+                getTestAccessType(test) === "FREE" &&
                 !checkIsLiveExpired(test),
             )
             .slice(0, 3)
@@ -583,41 +594,27 @@ function DashboardContent({ user, currentUserId }) {
     });
 
     return seriesWithAttempts.map((series) => {
-      const attemptCountFromUser =
-        user?.attemptedTests?.[series.dbId] ??
-        user?.attemptedTests?.[series._id] ??
-        user?.attemptedTests?.[series.id] ??
-        user?.attemptedTests?.[String(series.dbId)] ??
-        user?.attemptedTests?.[String(series._id)] ??
-        user?.attemptedTests?.[String(series.id)] ??
-        user?.attemptedTests?.[series.slug] ??
-        user?.attemptedTests?.[series.public_id] ??
-        0;
-
-      const attemptCountFromRows = [
-        series.dbId,
-        series._id,
-        series.id,
-        String(series.dbId),
-        String(series._id),
-        String(series.id),
-        series.slug,
-        series.public_id,
-      ]
-        .filter(Boolean)
-        .reduce(
-          (max, key) =>
-            Math.max(max, attemptCountBySeries.get(String(key))?.size || 0),
-          0,
-        );
-
-      const attemptedCount = Math.max(
-        attemptCountFromUser,
-        attemptCountFromRows,
-      );
-
       const stats = getSeriesTestStats(series, _tests);
-      const total = Math.max(stats.totalTests || 0, attemptedCount);
+      const total = stats.totalTests;
+      const enrolledStats = userEnrolledSeries.find((row) =>
+        seriesMatches(row, series),
+      );
+      // A historical attempt count includes retired papers and quizzes; it
+      // must never increase the current catalog total.
+      const attemptedCount = Math.min(
+        total,
+        getSeriesCompletedCount(
+          {
+            ...series,
+            permanentCompletedTests:
+              enrolledStats?.permanentCompletedTests ??
+              enrolledStats?.permanent_completed_tests ??
+              series.permanentCompletedTests,
+          },
+          attemptRows,
+          _tests,
+        ),
+      );
 
       const rawCat = String(
         series.categoryName || series.category || "",
@@ -1326,9 +1323,7 @@ function DashboardContent({ user, currentUserId }) {
                             <div className="mb-3">
                               <div className="flex justify-between text-[11px] text-slate-500 dark:text-slate-400 mb-1.5 tabular-nums">
                                 <span className="truncate font-medium">
-                                  {total > 0
-                                    ? `${attempted}/${total} tests`
-                                    : `${attempted} tests`}
+                                  {attempted}/{total} tests
                                 </span>
                                 <span className="shrink-0 text-[10px] font-medium">
                                   {progress >= 70
@@ -1966,12 +1961,8 @@ function DashboardContent({ user, currentUserId }) {
                     const enrolled =
                       isSeriesEnrolled(user, series) ||
                       isSeriesEnrolled(userEnrolledSeries, series);
-                    const totalCount = Number(
-                      series.totalTests || series.total_tests || 0,
-                    );
-                    const freeCount = Number(
-                      series.freeTests || series.free_tests || 0,
-                    );
+                    const { totalTests: totalCount, freeTests: freeCount } =
+                      getSeriesTestStats(series);
                     const isProSeries = Boolean(
                       series.isPro ||
                       series.is_pro ||
@@ -2014,9 +2005,7 @@ function DashboardContent({ user, currentUserId }) {
                           <div className="flex items-center gap-2 mt-1 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                             <span className="flex items-center gap-1 font-medium">
                               <BookOpen className="w-3 h-3 text-slate-400 dark:text-slate-500" />
-                              {totalCount > 0
-                                ? `${totalCount} Tests`
-                                : "Full Series"}
+                              {totalCount} Tests
                             </span>
                             {freeCount > 0 && (
                               <span className="text-emerald-600 dark:text-emerald-400 font-semibold text-[10px]">

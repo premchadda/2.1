@@ -5,7 +5,12 @@ import { HelmetProvider } from "react-helmet-async";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import TestSeries from "../pages/tests/TestSeries";
 import AttemptedTestsCarouselSection from "../pages/tests/components/AttemptedTestsCarouselSection";
-import { getTests, testsAPI, userAPI } from "../shared/lib/dataService";
+import {
+  getTestSeries,
+  getTests,
+  testsAPI,
+  userAPI,
+} from "../shared/lib/dataService";
 import { ROUTER_FUTURE_FLAGS } from "../test/routerFutureFlags";
 
 const mockAuthState = vi.hoisted(() => ({
@@ -133,11 +138,20 @@ it("uses the existing live and quiz directories without fetching the general cat
   mockGetAttempts.mockResolvedValueOnce({ data: { data: [] } });
   testsAPI.getByTag.mockImplementation(async (tag) => ({
     data: {
-      data: Array.from({ length: tag === "live-tests" ? 5 : 4 }, (_, i) => ({
-        id: `${tag}-${i}`,
-        title: `${tag} ${i}`,
-        accessType: "FREE",
-      })),
+      data: [
+        ...Array.from({ length: tag === "live-tests" ? 5 : 4 }, (_, i) => ({
+          id: `${tag}-${i}`,
+          title: `${tag} ${i}`,
+          accessType: "FREE",
+        })),
+        { id: "draft", status: "draft" },
+        { id: "inactive", is_active: false },
+        { id: "deleted", is_deleted: true },
+        { id: "archived", status: "archived" },
+        ...(tag === "live-tests"
+          ? [{ id: "live-quiz", catalogKind: "quiz", isLive: true }]
+          : []),
+      ],
     },
   }));
 
@@ -198,6 +212,55 @@ describe("TestSeries Attempted Tests horizontal section", () => {
       name: /Go to Attempted Tests page/i,
     });
     expect(attemptedPageLink).toHaveAttribute("href", "/attempted-tests");
+  });
+
+  it("keeps current permanent progress separate from legacy all-time attempts", async () => {
+    mockAuthState.user = {
+      id: "user-1",
+      name: "Candidate",
+      enrolledSeries: ["series-1", "series-2"],
+      attemptedTests: { "series-1": 301, "series-2": 10 },
+    };
+    const series = [
+      {
+        id: "series-1",
+        _id: "series-1",
+        slug: "tier1",
+        title: "CGL Tier 1",
+        examId: 99,
+        category: "SSC",
+        permanentTests: 295,
+        totalTests: 300,
+        freeTests: 0,
+      },
+      {
+        id: "series-2",
+        _id: "series-2",
+        slug: "tier2",
+        title: "CGL Tier 2",
+        examId: 99,
+        category: "SSC",
+        permanentTests: 0,
+        totalTests: 10,
+        freeTests: 0,
+      },
+    ];
+    getTestSeries.mockResolvedValueOnce(series);
+    userAPI.getEnrolledSeries.mockResolvedValueOnce({
+      data: {
+        data: [
+          { ...series[0], permanentCompletedTests: 2 },
+          { ...series[1], permanentCompletedTests: 0 },
+        ],
+      },
+    });
+    renderWithProviders(<TestSeries />);
+    expect(await screen.findByText("2/295 completed")).toBeInTheDocument();
+    expect(await screen.findByText("0/0 completed")).toBeInTheDocument();
+    expect(screen.queryByText("301/300 completed")).not.toBeInTheDocument();
+    expect(
+      (await screen.findAllByText("Daily Reasoning Quiz 05")).length,
+    ).toBeGreaterThan(0);
   });
 
   it("hides Attempted Tests section for guest users", async () => {

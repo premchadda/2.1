@@ -3,7 +3,7 @@ import { logger } from "@trstprep/shared-config";
 import { useParams, Link } from "react-router-dom";
 import { Search, Users, Sparkles, ChevronRight, RotateCcw } from "lucide-react";
 import { useAuth } from "../../shared/providers/AuthContext";
-import { apiClient } from "../../shared/lib/dataService";
+import { getPypCatalogResponse } from "../../shared/lib/pypAPI.js";
 import Breadcrumb from "../../shared/components/common/Breadcrumb";
 import { AnimatedHero } from "../../shared/components";
 import SEO from "../../shared/components/SEO";
@@ -43,6 +43,9 @@ function PypsExam({ examSlug: examSlugOverride } = {}) {
   const [insights, setInsights] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [requestError, setRequestError] = useState(false);
+  const [loadedPath, setLoadedPath] = useState(null);
+  const [requestRun, setRequestRun] = useState(0);
 
   // Filter states
   const [selectedTier, setSelectedTier] = useState("all");
@@ -69,46 +72,60 @@ function PypsExam({ examSlug: examSlugOverride } = {}) {
     return () => clearTimeout(timer);
   }, [searchInput]);
 
+  // Keep the result identity separate from the active filters. An old
+  // response cannot label a new filter's rows/count as if they were current.
+  const requestPath = useMemo(() => {
+    const params = new URLSearchParams();
+    if (selectedTier !== "all") params.set("tier", selectedTier);
+    if (selectedSubCat !== "all") {
+      params.set("testCategoryId", selectedSubCat);
+    } else if (selectedCategory !== "all") {
+      params.set("testCategoryId", selectedCategory);
+    }
+    if (debouncedSearch.trim()) params.set("q", debouncedSearch.trim());
+    params.set("page", String(page));
+    params.set("limit", String(pageSize));
+    return `/api/pyps/exams/${encodeURIComponent(examSlug)}?${params.toString()}`;
+  }, [
+    examSlug,
+    selectedTier,
+    selectedCategory,
+    selectedSubCat,
+    debouncedSearch,
+    page,
+    pageSize,
+  ]);
+
   // Fetch Exam PYPs data
   const fetchData = useCallback(
     async (signal) => {
       const isFirst = firstLoad.current;
       if (isFirst) setLoading(true);
       else setRefreshing(true);
+      setRequestError(false);
 
       try {
-        const params = new URLSearchParams();
-        if (selectedTier !== "all") params.set("tier", selectedTier);
-
-        // Subcategory takes precedence over category; if none selected, category filters all descendants
-        if (selectedSubCat !== "all") {
-          params.set("testCategoryId", selectedSubCat);
-        } else if (selectedCategory !== "all") {
-          params.set("testCategoryId", selectedCategory);
-        }
-
-        if (debouncedSearch.trim()) {
-          params.set("q", debouncedSearch.trim());
-        }
-
-        params.set("page", String(page));
-        params.set("limit", String(pageSize));
-
-        const pypsRes = await apiClient.get(
-          `/api/pyps/exams/${examSlug}?${params.toString()}`,
-          { signal },
-        );
+        const pypsRes = await getPypCatalogResponse(requestPath, { signal });
         if (signal?.aborted) return;
 
-        const pd = pypsRes.data?.data || {};
+        const pd = pypsRes.data?.data;
         const pagination = pypsRes.data?.pagination || {};
+        if (
+          pypsRes.data?.success === false ||
+          !Number.isSafeInteger(pd?.total) ||
+          pd.total < 0 ||
+          !Array.isArray(pd.yearGroups)
+        ) {
+          throw new Error("Invalid PYP exam response");
+        }
 
         setData(pd);
+        setLoadedPath(requestPath);
         setTotalPages(
-          pagination.totalPages || Math.ceil((pd.total || 0) / pageSize) || 1,
+          Math.max(1, pagination.totalPages ?? Math.ceil(pd.total / pageSize)),
         );
 
-        // Apply intelligent defaults on first load
+        // Apply intelligent defaults on first successful load
         if (!defaultApplied.current) {
           defaultApplied.current = true;
           const defaultTier = chooseDefaultTier(pd.availableTiers || []);
@@ -126,6 +143,7 @@ function PypsExam({ examSlug: examSlugOverride } = {}) {
       } catch (error) {
         if (error.name === "AbortError" || signal?.aborted) return;
         logger.error("PYP exam fetch error:", error);
+        setRequestError(true);
       } finally {
         if (!signal?.aborted) {
           if (isFirst) {
@@ -137,31 +155,25 @@ function PypsExam({ examSlug: examSlugOverride } = {}) {
         }
       }
     },
-    [
-      examSlug,
-      selectedTier,
-      selectedCategory,
-      selectedSubCat,
-      debouncedSearch,
-      page,
-      pageSize,
-    ],
+    [requestPath, pageSize, selectedTier, selectedCategory],
   );
 
   useEffect(() => {
     const controller = new AbortController();
     fetchData(controller.signal);
     return () => controller.abort();
-  }, [fetchData]);
+  }, [fetchData, requestRun]);
 
   // Fetch insights once per exam (independent of tier/category/search/page filters)
   useEffect(() => {
     if (!examSlug) return;
     const controller = new AbortController();
-    apiClient
-      .get(`/api/pyps/exams/${examSlug}/insights`, {
+    getPypCatalogResponse(
+      `/api/pyps/exams/${encodeURIComponent(examSlug)}/insights`,
+      {
         signal: controller.signal,
-      })
+      },
+    )
       .then((res) => {
         if (!controller.signal.aborted) {
           setInsights(res.data?.data || null);
@@ -234,22 +246,30 @@ function PypsExam({ examSlug: examSlugOverride } = {}) {
     selectedSubCat !== "all" ? byId[String(selectedSubCat)] || null : null;
 
   const exam = data?.exam;
-  const yearGroups = data?.yearGroups || [];
-  const availableYears = data?.availableYears || [];
+  const hasCurrentResults =
+    loadedPath === requestPath &&
+    !requestError &&
+    !refreshing &&
+    searchInput.trim() === debouncedSearch.trim();
+  const yearGroups = hasCurrentResults ? (data?.yearGroups ?? []) : [];
+  const availableYears = hasCurrentResults ? (data?.availableYears ?? []) : [];
   const availableTiers = data?.availableTiers || [];
-  const totalPapers = data?.total || 0;
-  const totalAttemptsFormatted = data?.totalFormatted || "0";
+  const totalPapers = hasCurrentResults ? (data?.total ?? null) : null;
+  const totalAttemptsFormatted = hasCurrentResults
+    ? (data?.totalFormatted ?? "—")
+    : "—";
 
-  // Map of total paper counts per year from available categories
-  const yearTotalCounts = useMemo(() => {
-    const map = {};
-    (data?.availableTestCategories || []).forEach((c) => {
-      if ((c.depth || 0) === 2 && /^\d{4}$/.test(String(c.name).trim())) {
-        map[String(c.name).trim()] = c.testCount || 0;
-      }
-    });
-    return map;
-  }, [data?.availableTestCategories]);
+  // Facet names remain usable during a request, but prior-scope counts must
+  // not masquerade as counts for the newly selected stage/search.
+  const visibleCategories = hasCurrentResults
+    ? depth1Categories
+    : depth1Categories.map((category) => ({ ...category, testCount: null }));
+  const visibleSubcategories = hasCurrentResults
+    ? currentSubcategories
+    : currentSubcategories.map((category) => ({
+        ...category,
+        testCount: null,
+      }));
 
   // Filter actions
   const handleSelectTier = (tierId) => {
@@ -303,7 +323,7 @@ function PypsExam({ examSlug: examSlugOverride } = {}) {
     setPage(1);
   };
 
-  if (loading && !data) {
+  if ((loading || refreshing) && !data) {
     return (
       <div
         className="min-h-screen bg-gray-50 dark:bg-gray-900"
@@ -414,6 +434,28 @@ function PypsExam({ examSlug: examSlugOverride } = {}) {
     );
   }
 
+  if (requestError && !data) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gray-50">
+        <div
+          role="alert"
+          className="text-center p-8 bg-white rounded-2xl border border-gray-200 max-w-md mx-4"
+        >
+          <h1 className="text-lg font-bold">
+            Previous year papers could not be loaded
+          </h1>
+          <button
+            type="button"
+            onClick={() => setRequestRun((run) => run + 1)}
+            className="mt-4 px-5 py-2.5 rounded-xl text-sm font-semibold bg-indigo-600 text-white"
+          >
+            Retry
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (!exam && totalPapers === 0) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50">
@@ -441,11 +483,16 @@ function PypsExam({ examSlug: examSlugOverride } = {}) {
   const heroTitle = exam?.title
     ? `${exam.icon || "📋"} ${exam.title} Previous Year Papers`
     : "📋 Previous Year Papers";
-  const heroSubtitle = `${totalPapers} ${totalPapers === 1 ? "paper" : "papers"}${
-    availableYears.length > 0
-      ? ` · ${availableYears[availableYears.length - 1]}–${availableYears[0]}`
-      : ""
-  }`;
+  const heroSubtitle =
+    totalPapers === null
+      ? requestError
+        ? "Paper count unavailable"
+        : "Updating papers…"
+      : `${totalPapers} ${totalPapers === 1 ? "paper" : "papers"}${
+          availableYears.length > 0
+            ? ` · ${availableYears[availableYears.length - 1]}–${availableYears[0]}`
+            : ""
+        }`;
 
   return (
     <div className="min-h-screen bg-gray-50 page-transition fade-in">
@@ -478,7 +525,8 @@ function PypsExam({ examSlug: examSlugOverride } = {}) {
       >
         <div className="flex flex-wrap gap-2 mt-2">
           <div className="flex items-center gap-1.5 bg-white/20 backdrop-blur-md px-3 py-1.5 rounded-lg text-white text-xs font-bold">
-            {totalPapers} Papers
+            {totalPapers === null ? "—" : totalPapers}{" "}
+            {totalPapers === 1 ? "Paper" : "Papers"}
           </div>
           {availableYears.length > 0 && (
             <div className="flex items-center gap-1.5 bg-cyan-400/30 backdrop-blur-md px-3 py-1.5 rounded-lg text-white text-xs font-bold">
@@ -500,10 +548,10 @@ function PypsExam({ examSlug: examSlugOverride } = {}) {
           tiers={availableTiers}
           selectedTier={selectedTier}
           onSelectTier={handleSelectTier}
-          categories={depth1Categories}
+          categories={visibleCategories}
           selectedCategory={selectedCategory}
           onSelectCategory={handleSelectCategory}
-          subcategories={currentSubcategories}
+          subcategories={visibleSubcategories}
           selectedSubCat={selectedSubCat}
           onSelectSubCat={handleSelectSubCat}
           activeCategory={activeCategory}
@@ -514,6 +562,7 @@ function PypsExam({ examSlug: examSlugOverride } = {}) {
           onClearSearch={handleClearSearch}
           onClearAll={handleClearAll}
           totalCount={totalPapers}
+          countUnavailable={requestError}
         />
 
         {/* TWO-SIDE LAYOUT: Left (Papers + Pagination), Right (Subcategory Collection) */}
@@ -524,7 +573,7 @@ function PypsExam({ examSlug: examSlugOverride } = {}) {
           {/* LEFT: Papers + Pagination */}
           <main className="flex-1 min-w-0 w-full space-y-4">
             {/* Refreshing indicator */}
-            {refreshing && (
+            {!hasCurrentResults && !requestError && (
               <div
                 className="bg-white dark:bg-gray-800 rounded-xl border border-indigo-100 dark:border-indigo-900/50 p-3 space-y-2"
                 role="status"
@@ -544,18 +593,30 @@ function PypsExam({ examSlug: examSlugOverride } = {}) {
             )}
 
             {/* Year-Grouped Papers */}
-            {yearGroups.length > 0 ? (
+            {requestError ? (
+              <div
+                role="alert"
+                className="p-6 text-center bg-white rounded-xl border border-gray-200"
+              >
+                <p className="font-bold">
+                  Previous year papers could not be loaded
+                </p>
+                <button
+                  type="button"
+                  className="mt-3 px-4 py-2 rounded-lg bg-indigo-600 text-white text-sm font-semibold"
+                  onClick={() => setRequestRun((run) => run + 1)}
+                >
+                  Retry
+                </button>
+              </div>
+            ) : !hasCurrentResults ? null : yearGroups.length > 0 ? (
               <div className="space-y-4">
                 {yearGroups.map((group, idx) => {
                   const totalCount =
-                    group.total ||
-                    group.count ||
-                    yearTotalCounts[String(group.year)] ||
-                    group.papers?.length ||
-                    0;
+                    group.total ?? group.count ?? group.papers?.length ?? 0;
                   return (
                     <YearGroupSection
-                      key={`${group.year}-${idx}`}
+                      key={`${requestPath}-${group.year}-${idx}`}
                       group={{ ...group, total: totalCount, count: totalCount }}
                       user={user}
                       examSlug={examSlug}
@@ -613,13 +674,15 @@ function PypsExam({ examSlug: examSlugOverride } = {}) {
 
           {/* RIGHT: Subcategory Collection Panel (Desktop only; on mobile accessible via top dropdown) */}
           <div className="hidden lg:block lg:w-80 flex-shrink-0 w-full">
-            <PypSubcategoryCollection
-              subcategories={currentSubcategories}
-              selectedSubCat={selectedSubCat}
-              onSelectSubCat={handleSelectSubCat}
-              activeCategory={activeCategory}
-              totalCategoryPapers={activeCategory?.testCount || totalPapers}
-            />
+            {hasCurrentResults && (
+              <PypSubcategoryCollection
+                subcategories={currentSubcategories}
+                selectedSubCat={selectedSubCat}
+                onSelectSubCat={handleSelectSubCat}
+                activeCategory={activeCategory}
+                totalCategoryPapers={activeCategory?.testCount ?? totalPapers}
+              />
+            )}
           </div>
         </div>
 

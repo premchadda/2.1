@@ -17,6 +17,7 @@ jest.unstable_mockModule(
       findById: async () => savedUser,
       find,
       pool: { query },
+      withTransaction: async (callback) => callback({ query }),
       toCamel: (row) => Object.fromEntries(Object.entries(row).map(([key, value]) => [key.replace(/(?!^)_([a-z])/g, (_, c) => c.toUpperCase()), value])),
       toApi: (record) => ({ ...record, id: record.publicId ?? record.id }),
       updateById,

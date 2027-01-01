@@ -348,64 +348,93 @@ describe("LiveTestInterface timing, reconnect & canonical question rendering", (
     expect(screen.queryByText("Test not found")).toBeNull();
   });
 
-  it("auto-submits exactly once when server deadline expires", async () => {
-    const now = Date.now();
-    mocks.apiGet.mockImplementation(async (url) => {
-      if (url === "/api/live-tests/42") {
-        return {
-          data: {
-            data: { id: 42, test_id: 99, title: "Quick Live", duration: 60 },
-          },
-        };
-      }
-      throw Object.assign(new Error("Not found"), { status: 404 });
-    });
-
-    mocks.apiPost.mockImplementation(async (url) => {
-      if (url === "/api/live-tests/42/start") {
-        return {
-          data: {
+  it.each([false, true])(
+    "auto-submits exactly once at the server deadline (early wake=%s)",
+    async (earlyWake) => {
+      vi.useFakeTimers();
+      let shortened = false;
+      const fakeSetTimeout = globalThis.setTimeout.bind(globalThis);
+      const timerSpy = vi
+        .spyOn(globalThis, "setTimeout")
+        .mockImplementation((callback, delay, ...args) => {
+          if (earlyWake && !shortened && delay === 1000) {
+            shortened = true;
+            return fakeSetTimeout(callback, 999, ...args);
+          }
+          return fakeSetTimeout(callback, delay, ...args);
+        });
+      const now = Date.now();
+      mocks.apiGet.mockImplementation(async (url) => {
+        if (url === "/api/live-tests/42") {
+          return {
             data: {
-              attemptId: 502,
-              duration: 60,
-              serverTime: new Date(now).toISOString(),
-              deadlineAt: new Date(now + 1000).toISOString(),
-              questions: [
-                {
-                  id: 1,
-                  attemptQuestionId: "live:502:0",
-                  optionIds: ["uuid-a", "uuid-b"],
-                  text: "Q1",
-                  type: "mcq",
-                  options: ["A", "B"],
-                },
-              ],
+              data: { id: 42, test_id: 99, title: "Quick Live", duration: 60 },
             },
-          },
-        };
+          };
+        }
+        throw Object.assign(new Error("Not found"), { status: 404 });
+      });
+
+      mocks.apiPost.mockImplementation(async (url) => {
+        if (url === "/api/live-tests/42/start") {
+          return {
+            data: {
+              data: {
+                attemptId: 502,
+                duration: 60,
+                serverTime: new Date(now).toISOString(),
+                deadlineAt: new Date(now + 1000).toISOString(),
+                questions: [
+                  {
+                    id: 1,
+                    attemptQuestionId: "live:502:0",
+                    optionIds: ["uuid-a", "uuid-b"],
+                    text: "Q1",
+                    type: "mcq",
+                    options: ["A", "B"],
+                  },
+                ],
+              },
+            },
+          };
+        }
+        if (url === "/api/live-tests/42/attempt") {
+          return {
+            data: { success: true, data: { attemptId: 502, score: 2 } },
+          };
+        }
+        return { data: {} };
+      });
+
+      const submitCalls = () =>
+        mocks.apiPost.mock.calls.filter(
+          ([url]) => url === "/api/live-tests/42/attempt",
+        );
+      let view;
+      try {
+        await act(async () => {
+          view = renderLiveInterface("42");
+        });
+        expect(screen.getByText("Quick Live")).toBeTruthy();
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(999);
+        });
+        expect(submitCalls()).toHaveLength(0);
+        if (earlyWake) expect(shortened).toBe(true);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1);
+        });
+        expect(screen.getByTestId("live-results-page")).toBeTruthy();
+        expect(submitCalls()).toHaveLength(1);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1000);
+        });
+        expect(submitCalls()).toHaveLength(1);
+      } finally {
+        view?.unmount();
+        timerSpy.mockRestore();
+        vi.useRealTimers();
       }
-      if (url === "/api/live-tests/42/attempt") {
-        return { data: { success: true, data: { attemptId: 502, score: 2 } } };
-      }
-      return { data: {} };
-    });
-
-    renderLiveInterface("42");
-
-    await waitFor(() => {
-      expect(screen.getByText("Quick Live")).toBeTruthy();
-    });
-
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 1200));
-    });
-
-    await waitFor(() => {
-      expect(screen.getByTestId("live-results-page")).toBeTruthy();
-    });
-    const submitCalls = mocks.apiPost.mock.calls.filter(
-      ([url]) => url === "/api/live-tests/42/attempt",
-    );
-    expect(submitCalls).toHaveLength(1);
-  });
+    },
+  );
 });

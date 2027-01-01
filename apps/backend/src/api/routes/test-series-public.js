@@ -5,6 +5,8 @@ import responseCache from "../../middleware/responseCache.js";
 import { readQuery } from "../../../config/database-replicas.js";
 import logger from "../../infrastructure/logger/logger.js";
 
+import { enrichPublicSeriesCounts, publicSeriesVisibility } from "../../modules/tests/publicCatalogCounts.js";
+
 const router = express.Router();
 
 // @route   GET /api/test-series — paginated, cached, read-replica, projected fields
@@ -23,8 +25,7 @@ router.get(
       const offset = (parsedPage - 1) * parsedLimit;
 
       const conditions = [
-        "is_active = true",
-        "COALESCE(is_deleted, false) = false",
+        publicSeriesVisibility(),
       ];
       const filterParams = [];
       if (isPro === "true" || isPro === "false") {
@@ -41,12 +42,15 @@ router.get(
       const total = parseInt(countRes.rows[0].total, 10) || 0;
 
       const seriesRes = await readQuery(
-        `SELECT id, title, slug, description, is_pro, is_active, price, exam_category_id, created_at, updated_at, banner_asset_id, total_tests
+        `SELECT id, title, slug, description, is_pro, is_active, price, exam_category_id, created_at, updated_at, banner_asset_id
        FROM test_series ${whereClause}
        ORDER BY created_at DESC LIMIT $${filterParams.length + 1} OFFSET $${filterParams.length + 2}`,
         [...filterParams, parsedLimit, offset],
       );
-      const series = seriesRes.rows.map((row) => dbHelpers.toCamel(row));
+      const series = await enrichPublicSeriesCounts(
+        seriesRes.rows.map((row) => dbHelpers.toCamel(row)),
+        readQuery,
+      );
 
       res.json({
         success: true,

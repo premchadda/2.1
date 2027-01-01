@@ -64,6 +64,7 @@ export default function SeriesWorkspaceModal({
   getCategoryLabel,
   workspaceTests = [],
   selectedTest = null,
+  jsonFilePreview,
   setSelectedTest,
   openCreateTestForm,
   openEditTestForm,
@@ -667,6 +668,7 @@ export default function SeriesWorkspaceModal({
           <TestQuestionsModal
             isOpen={!!selectedTest}
             selectedTest={selectedTest}
+            jsonFilePreview={jsonFilePreview}
             handleBackToTests={handleBackToTests}
             selectedSection={selectedSection}
             setSelectedSection={setSelectedSection}
@@ -722,6 +724,7 @@ SeriesWorkspaceModal.propTypes = {
   getCategoryLabel: PropTypes.func,
   workspaceTests: PropTypes.array,
   selectedTest: PropTypes.object,
+  jsonFilePreview: PropTypes.object,
   setSelectedTest: PropTypes.func,
   openCreateTestForm: PropTypes.func,
   openEditTestForm: PropTypes.func,

@@ -39,6 +39,7 @@ export default function PypTopFilterBar({
   onClearSearch,
   onClearAll,
   totalCount = 0,
+  countUnavailable = false,
 }) {
   const activeTierObj = tiers.find(
     (t) => String(t.id) === String(selectedTier),
@@ -366,8 +367,18 @@ export default function PypTopFilterBar({
         <div className="flex items-center gap-1.5 text-xs text-gray-500 font-medium ml-auto flex-shrink-0">
           <FileText className="w-3.5 h-3.5 text-indigo-500" />
           <span>
-            <strong className="text-gray-900">{totalCount}</strong>{" "}
-            {totalCount === 1 ? "paper found" : "papers found"}
+            {totalCount == null ? (
+              countUnavailable ? (
+                "Count unavailable"
+              ) : (
+                "Updating count…"
+              )
+            ) : (
+              <>
+                <strong className="text-gray-900">{totalCount}</strong>{" "}
+                {totalCount === 1 ? "paper found" : "papers found"}
+              </>
+            )}
           </span>
         </div>
       </div>

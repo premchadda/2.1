@@ -26,6 +26,11 @@ const mockClearCache = jest.fn();
 const mockFindTestByIdentifier = jest.fn();
 const mockFindSeriesByIdentifier = jest.fn();
 const mockFindQuestionById = jest.fn();
+const mockReadQuestionFile = jest.fn();
+jest.unstable_mockModule("../services/import/testContentStorage.js", () => ({
+  readTestContentByPath: (...args) => mockReadQuestionFile(...args),
+  saveVersionedTestContent: jest.fn(),
+}));
 
 jest.unstable_mockModule(
   "../infrastructure/database/postgres-helpers.js",
@@ -190,6 +195,7 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
     mockFindTestByIdentifier.mockReset();
     mockFindSeriesByIdentifier.mockReset();
     mockFindQuestionById.mockReset();
+    mockReadQuestionFile.mockReset();
     mockPoolQuery.mockResolvedValue({ rows: [], rowCount: 0 });
     mockPoolConnect.mockResolvedValue({
       query: (...args) => mockPoolQuery(...args),
@@ -476,6 +482,238 @@ describe("Backend Admin Groups 3, 4, 5 Fixes", () => {
     expect(mockPoolQuery).toHaveBeenCalledTimes(1);
     expect(mockPoolQuery.mock.calls[0][0]).toMatch(
       /is_active = true AND COALESCE\(is_deleted, false\) = false/,
+    );
+  });
+
+  it("previews JSON-backed questions without inserting DB rows, using the authoritative stored path", async () => {
+    const base = await startTestApp();
+    mockFindTestByIdentifier.mockResolvedValue({
+      id: 981,
+      content_source: "json-file",
+      content_path: "storage/tests/981.json",
+      total_questions: 3,
+    });
+    mockReadQuestionFile.mockResolvedValue({
+      testId: 981,
+      sections: [
+        {
+          name: "Maths",
+          questions: [
+            {
+              id: 123,
+              questionText: "Test question A",
+              questionTextHi: "प्रश्न अ",
+              options: ["A", "B"],
+              optionsHi: ["अ", "ब"],
+              optionIds: ["a", "b"],
+              correctOptionIds: ["b"],
+              correctOption: 1,
+              explanation: "Solution",
+              questionNumber: 1,
+            },
+            { id: 123, questionText: "Test question B", questionNumber: 2 },
+          ],
+        },
+        {
+          name: "English",
+          questions: [
+            { id: 123, questionText: "Test question C", questionNumber: 3 },
+          ],
+        },
+      ],
+    });
+    const response = await fetch(
+      `${base}/api/admin/questions/file-preview/981?page=1&limit=1&section=Maths&contentPath=attacker`,
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    const body = await response.json();
+    expect(body).toMatchObject({
+      success: true,
+      totalQuestions: 3,
+      declaredQuestions: 3,
+      sections: [
+        { name: "Maths", count: 2 },
+        { name: "English", count: 1 },
+      ],
+      pagination: { page: 1, limit: 1, totalCount: 2, totalPages: 2 },
+      data: [
+        {
+          previewKey: "file:1",
+          readOnly: true,
+          contentSource: "json-file",
+          questionText: "Test question A",
+          questionTextHi: "प्रश्न अ",
+          correctOptionIds: ["b"],
+          explanation: "Solution",
+        },
+      ],
+    });
+    expect(body.data[0]).not.toHaveProperty("id");
+    expect(JSON.stringify(body)).not.toContain("storage/tests/");
+    expect(mockReadQuestionFile).toHaveBeenCalledWith(
+      "storage/tests/981.json",
+      981,
+    );
+    const next = await (
+      await fetch(
+        `${base}/api/admin/questions/file-preview/981?page=2&limit=1&section=Maths`,
+      )
+    ).json();
+    expect(next.data[0]).toMatchObject({
+      previewKey: "file:2",
+      questionText: "Test question B",
+    });
+    expect(mockInsertOne).not.toHaveBeenCalled();
+    expect(mockUpdateById).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes unreadable, missing and database-backed tests from a valid empty file", async () => {
+    const base = await startTestApp();
+    mockFindTestByIdentifier.mockResolvedValueOnce({
+      id: 981,
+      content_source: "database",
+    });
+    expect(
+      (await fetch(`${base}/api/admin/questions/file-preview/981`)).status,
+    ).toBe(409);
+    expect(mockReadQuestionFile).not.toHaveBeenCalled();
+    mockFindTestByIdentifier.mockResolvedValueOnce(null);
+    expect(
+      (await fetch(`${base}/api/admin/questions/file-preview/981`)).status,
+    ).toBe(404);
+    mockFindTestByIdentifier.mockResolvedValueOnce({
+      id: 981,
+      content_source: "json-file",
+      content_path: "storage/tests/982.json",
+      total_questions: 10,
+    });
+    expect(
+      (await fetch(`${base}/api/admin/questions/file-preview/981`)).status,
+    ).toBe(503);
+    expect(mockReadQuestionFile).not.toHaveBeenCalled();
+    mockFindTestByIdentifier.mockResolvedValue({
+      id: 981,
+      content_source: "json-file",
+      content_path: "storage/tests/981.json",
+      total_questions: 10,
+    });
+    mockReadQuestionFile.mockRejectedValueOnce(new Error("secret-path"));
+    const failed = await fetch(`${base}/api/admin/questions/file-preview/981`);
+    expect(failed.status).toBe(503);
+    expect(JSON.stringify(await failed.json())).not.toContain("secret-path");
+    mockReadQuestionFile.mockResolvedValueOnce({ sections: [] });
+    expect(
+      (await fetch(`${base}/api/admin/questions/file-preview/981`)).status,
+    ).toBe(503);
+    mockFindTestByIdentifier.mockResolvedValueOnce({
+      id: 981,
+      content_source: "json-file",
+      content_path: "storage/tests/981.json",
+      total_questions: 0,
+    });
+    mockReadQuestionFile.mockResolvedValueOnce({ sections: [] });
+    const empty = await fetch(`${base}/api/admin/questions/file-preview/981`);
+    expect(empty.status).toBe(200);
+    expect(await empty.json()).toMatchObject({
+      success: true,
+      data: [],
+      totalQuestions: 0,
+    });
+  });
+
+  it.each([{ examId: 1 }, { examId: "1" }, { exam_id: 1 }])(
+    "creates a CGL mains live-test draft with a numeric or string exam ID: %j",
+    async (examFields) => {
+      const base = await startTestApp();
+      mockFindById.mockImplementation(async (table, id) => ({
+        id: Number(id),
+      }));
+      mockPoolQuery.mockImplementation(async (sql) =>
+        String(sql).includes("WITH RECURSIVE lineage")
+          ? {
+              rows: [
+                { stage_ids: [2], series_ids: [33], blocked_ancestry: false },
+              ],
+            }
+          : { rows: [] },
+      );
+      const response = await fetch(`${base}/api/admin/tests`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: "SSC CGL 2026 Tier 2 Live Mock Test 1",
+          slug: "ssc-cgl-2026-tier-2-live-mock-test-1",
+          testSeriesId: 33,
+          stageId: 2,
+          stageIds: [2],
+          testCategoryId: 21,
+          category: "ssc",
+          type: "live-tests",
+          duration: 60,
+          negativeMarking: 0.5,
+          status: "draft",
+          isLive: true,
+          isComingSoon: true,
+          sectionIds: [],
+          scheduledAt: "2027-01-02T06:30:00.000Z",
+          scheduledEnd: "2027-01-04T04:30:00.000Z",
+          ...examFields,
+        }),
+      });
+      expect(response.status).toBe(201);
+      expect(mockInsertOne).toHaveBeenCalledWith(
+        "tests",
+        expect.objectContaining({
+          exam_id: 1,
+          series_id: 33,
+          stage_id: 2,
+          test_category_id: 21,
+          status: "draft",
+          isLive: true,
+          end_time: "2027-01-04T04:30:00.000Z",
+        }),
+        expect.any(Object),
+      );
+    },
+  );
+
+  it.each([0, -1, 1.5, "not-an-id"])(
+    "rejects invalid exam identifiers (%j) before creating any test",
+    async (examId) => {
+      const base = await startTestApp();
+      const response = await fetch(`${base}/api/admin/tests`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: "Test draft", examId }),
+      });
+      expect(response.status).toBe(400);
+      expect((await response.json()).error.errors).toEqual(
+        expect.arrayContaining([expect.objectContaining({ field: "examId" })]),
+      );
+      expect(mockInsertOne).not.toHaveBeenCalled();
+    },
+  );
+
+  it("updates a draft with a numeric exam ID without publishing it", async () => {
+    const base = await startTestApp();
+    mockFindTestByIdentifier.mockResolvedValueOnce({
+      id: 55,
+      title: "Draft Test",
+      status: "draft",
+      stageId: 2,
+    });
+    const response = await fetch(`${base}/api/admin/tests/55`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "CGL live draft", examId: 1 }),
+    });
+    expect(response.status).toBe(200);
+    expect(mockUpdateById).toHaveBeenCalledWith(
+      "tests",
+      55,
+      expect.objectContaining({ exam_id: 1, status: "draft" }),
+      expect.any(Object),
     );
   });
 

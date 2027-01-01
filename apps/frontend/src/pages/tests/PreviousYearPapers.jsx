@@ -1,4 +1,6 @@
 import { useState, useMemo } from "react";
+import { getPypCatalogResponse } from "../../shared/lib/pypAPI.js";
+import ModernPagination from "../../shared/components/ui/ModernPagination.jsx";
 import { logger } from "@trstprep/shared-config";
 import {
   FileText,
@@ -19,17 +21,20 @@ import { getPublicStats } from "../../shared/lib/dataService";
 import { useEffect } from "react";
 
 export default function PreviousYearPapers() {
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const navigate = useNavigate();
   const [searchTerm, setSearchTerm] = useState("");
   const [examFilter, setExamFilter] = useState("all");
   const [yearFilter, setYearFilter] = useState("all");
+  const [page, setPage] = useState(1);
+  const pageSize = 20;
   const [platformStats, setPlatformStats] = useState({
-    mockTests: 0,
-    examsCovered: 0,
+    mockTests: null,
+    examsCovered: null,
   });
 
   useEffect(() => {
+    if (authLoading) return;
     const controller = new AbortController();
     const fetchStats = async () => {
       try {
@@ -37,8 +42,8 @@ export default function PreviousYearPapers() {
         if (controller.signal.aborted) return;
         if (stats) {
           setPlatformStats({
-            mockTests: stats.mockTests || 0,
-            examsCovered: stats.examsCovered || 0,
+            mockTests: stats.mockTests ?? null,
+            examsCovered: stats.examsCovered ?? null,
           });
         }
       } catch (error) {
@@ -48,7 +53,7 @@ export default function PreviousYearPapers() {
     };
     fetchStats();
     return () => controller.abort();
-  }, []);
+  }, [authLoading]);
 
   const hasDownloadAccess =
     checkFeatureAccess("pdf_downloads", user?.passType || "free") ||
@@ -62,19 +67,40 @@ export default function PreviousYearPapers() {
       return response.data?.data || [];
     },
     staleTime: 1000 * 60 * 60,
+    enabled: !authLoading,
   });
 
   // Fetch Papers from Real API
-  const { data: papers = [], isLoading } = useQuery({
-    queryKey: ["previous-year-papers", examFilter, yearFilter],
+  const {
+    data: paperData,
+    isLoading,
+    isError,
+    refetch,
+  } = useQuery({
+    queryKey: ["previous-year-papers", examFilter, yearFilter, page],
+    enabled: !authLoading,
     queryFn: async ({ signal }) => {
       const params = new URLSearchParams();
       if (examFilter !== "all") params.append("exam", examFilter);
       if (yearFilter !== "all") params.append("year", yearFilter);
-      const response = await api.get(`/api/previous-year-papers?${params}`, {
-        signal,
-      });
-      return response.data?.data || [];
+      params.set("page", String(page));
+      params.set("limit", String(pageSize));
+      const response = await getPypCatalogResponse(
+        `/api/previous-year-papers?${params}`,
+        { signal },
+        api,
+      );
+      const dto = response.data;
+      if (dto?.success === false || !Array.isArray(dto?.data)) {
+        throw new Error("Invalid PYP archive response");
+      }
+      // Server totals, not the length of the first 20-row page.
+      return {
+        papers: dto.data,
+        total: dto.total ?? null,
+        availableYears: dto.availableYears ?? [],
+        totalPages: dto.pagination?.totalPages ?? null,
+      };
     },
     staleTime: 1000 * 60,
     refetchOnWindowFocus: "always",
@@ -82,6 +108,9 @@ export default function PreviousYearPapers() {
     refetchInterval: 1000 * 60,
     refetchIntervalInBackground: false,
   });
+  const papers = useMemo(() => paperData?.papers ?? [], [paperData]);
+  const total = paperData?.total ?? null;
+  const totalPages = paperData?.totalPages ?? 1;
 
   // Derived filters
   const examsList = useMemo(() => {
@@ -102,12 +131,16 @@ export default function PreviousYearPapers() {
     for (let y = currentYear; y >= currentYear - 5; y--) {
       list.push(String(y));
     }
+    // Prefer all available years from the server, not just the current page.
+    (paperData?.availableYears ?? []).forEach((year) => {
+      if (!list.includes(String(year))) list.push(String(year));
+    });
     // Add years from actual papers
     papers.forEach((p) => {
       if (p.year && !list.includes(String(p.year))) list.push(String(p.year));
     });
     return list.sort((a, b) => b - a);
-  }, [papers]);
+  }, [papers, paperData]);
 
   const filteredPapers = useMemo(() => {
     return papers.filter(
@@ -118,13 +151,17 @@ export default function PreviousYearPapers() {
   }, [papers, searchTerm]);
 
   const yearsDepthLabel = useMemo(() => {
-    const numericYears = papers
-      .map((p) => Number(p.year))
+    const numericYears = (
+      paperData?.availableYears?.length
+        ? paperData.availableYears
+        : papers.map((p) => p.year)
+    )
+      .map(Number)
       .filter((y) => Number.isFinite(y) && y > 1900);
     if (numericYears.length === 0) return "—";
     const span = Math.max(...numericYears) - Math.min(...numericYears) + 1;
     return String(span);
-  }, [papers]);
+  }, [papers, paperData]);
 
   return (
     <div className="min-h-screen bg-[#f8fafc]">
@@ -173,7 +210,10 @@ export default function PreviousYearPapers() {
             <select
               aria-label="Exam filter"
               value={examFilter}
-              onChange={(e) => setExamFilter(e.target.value)}
+              onChange={(e) => {
+                setExamFilter(e.target.value);
+                setPage(1);
+              }}
               className="px-2 py-1.5 text-xs border border-gray-200 rounded-md bg-white focus:ring-1 focus:ring-brand-start flex-shrink-0"
             >
               {examsList.map((exam) => (
@@ -187,7 +227,10 @@ export default function PreviousYearPapers() {
             <select
               aria-label="Year filter"
               value={yearFilter}
-              onChange={(e) => setYearFilter(e.target.value)}
+              onChange={(e) => {
+                setYearFilter(e.target.value);
+                setPage(1);
+              }}
               className="px-2 py-1.5 text-xs border border-gray-200 rounded-md bg-white focus:ring-1 focus:ring-brand-start flex-shrink-0 hidden sm:block"
             >
               {yearsList.map((year) => (
@@ -199,7 +242,15 @@ export default function PreviousYearPapers() {
 
             {/* Results Count */}
             <span className="text-xs text-gray-500 flex-shrink-0 hidden md:inline">
-              {filteredPapers.length} found
+              {authLoading || isLoading
+                ? "Loading count…"
+                : isError
+                  ? "Count unavailable"
+                  : searchTerm
+                    ? `${filteredPapers.length} matches on this page`
+                    : total === null
+                      ? `${papers.length} shown`
+                      : `${total} found`}
             </span>
 
             {/* Clear Button */}
@@ -209,6 +260,7 @@ export default function PreviousYearPapers() {
                   setExamFilter("all");
                   setYearFilter("all");
                   setSearchTerm("");
+                  setPage(1);
                 }}
                 className="text-xs text-brand-start font-medium hover:underline flex-shrink-0"
               >
@@ -219,7 +271,7 @@ export default function PreviousYearPapers() {
         </div>
 
         {/* content */}
-        {isLoading ? (
+        {authLoading || isLoading ? (
           <div
             role="status"
             aria-busy="true"
@@ -303,6 +355,22 @@ export default function PreviousYearPapers() {
                 </div>
               ))}
             </div>
+          </div>
+        ) : isError ? (
+          <div
+            role="alert"
+            className="text-center bg-white rounded-xl border border-gray-200 p-6"
+          >
+            <p className="font-semibold">
+              Previous year papers could not be loaded
+            </p>
+            <button
+              type="button"
+              onClick={() => refetch()}
+              className="mt-3 px-4 py-2 rounded-lg bg-indigo-600 text-white"
+            >
+              Retry
+            </button>
           </div>
         ) : filteredPapers.length > 0 ? (
           <div className="grid gap-6">
@@ -394,14 +462,16 @@ export default function PreviousYearPapers() {
               No Papers Found
             </h3>
             <p className="text-gray-500 font-medium max-w-xs mx-auto mb-8 text-sm">
-              We couldn't find any papers matching your current filters. Try
-              resetting them.
+              {searchTerm
+                ? "No papers match your search on this page."
+                : "We couldn't find any papers matching your current filters. Try resetting them."}
             </p>
             <button
               onClick={() => {
                 setExamFilter("all");
                 setYearFilter("all");
                 setSearchTerm("");
+                setPage(1);
               }}
               className="px-8 py-3 bg-indigo-600 text-white rounded-2xl font-black text-sm hover:bg-indigo-700 transition-all shadow-xl shadow-indigo-100"
             >
@@ -410,13 +480,28 @@ export default function PreviousYearPapers() {
           </div>
         )}
 
+        {!authLoading &&
+          !isLoading &&
+          !isError &&
+          total !== null &&
+          totalPages > 1 && (
+            <ModernPagination
+              page={page}
+              totalPages={totalPages}
+              total={total}
+              limit={pageSize}
+              onPageChange={setPage}
+              itemName="papers"
+            />
+          )}
+
         {/* Global Stats Footer */}
         <div className="mt-20 bg-gray-900 dark:bg-slate-800 rounded-[3rem] p-4 md:p-6 text-white dark:text-slate-100 relative overflow-hidden">
           <div className="absolute top-0 right-0 w-64 h-64 bg-indigo-500/10 rounded-full blur-[100px]" />
           <div className="relative z-10 grid grid-cols-2 md:grid-cols-4 gap-6 sm:gap-8 text-center">
             <div>
               <p className="text-xl sm:text-2xl md:text-3xl lg:text-5xl font-black mb-1">
-                {platformStats.mockTests}
+                {platformStats.mockTests ?? "—"}
               </p>
               <p className="text-[11px] md:text-xs font-black text-indigo-300 uppercase tracking-[0.2em]">
                 Mock Tests
@@ -424,7 +509,7 @@ export default function PreviousYearPapers() {
             </div>
             <div>
               <p className="text-xl sm:text-2xl md:text-3xl lg:text-5xl font-black mb-1">
-                {platformStats.examsCovered}
+                {platformStats.examsCovered ?? "—"}
               </p>
               <p className="text-[11px] md:text-xs font-black text-indigo-300 uppercase tracking-[0.2em]">
                 Exams Covered

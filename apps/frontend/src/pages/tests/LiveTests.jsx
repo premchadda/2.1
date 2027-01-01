@@ -30,6 +30,7 @@ import {
   checkIsUpcoming,
   checkIsLive,
   checkIsQuiz,
+  isPublishedCatalogTest,
   getTestId as getTestIdShared,
   formatDateRange as formatDateRangeShared,
 } from "../../shared/utils/testClassification";
@@ -45,6 +46,19 @@ const normalizeExamFilter = (value) =>
     .trim();
 
 const VALID_FORMATS = new Set(["tests", "quizzes"]);
+
+// The raw live roster carries both numeric and UUID fields; the quiz DTO may
+// carry only the numeric ID or a prefixed public ID. Use the stable internal
+// identity where present, and namespace standalone quizzes (a different table).
+const rosterIdentity = (test) => {
+  const internal = [test?.dbId, test?._id, test?.id, test?.test_id].find((id) =>
+    /^\d+$/.test(String(id ?? "")),
+  );
+  const id = internal ?? getTestIdShared(test);
+  return id === "" || id == null
+    ? null
+    : `${test?.sourceTable === "quizzes" ? "quiz" : "test"}:${id}`;
+};
 
 export default function LiveTests({ defaultFormat = "tests" }) {
   const { user } = useAuth();
@@ -96,7 +110,16 @@ export default function LiveTests({ defaultFormat = "tests" }) {
     queryKey: ["live-tests"],
     queryFn: async () => {
       const response = await api.get("/api/live-tests?limit=50");
-      return response.data?.data || [];
+      const first = response.data?.data || [];
+      const pages = Number(response.data?.pagination?.totalPages || 1);
+      if (pages <= 1) return first;
+      const roster = [...first];
+      // Counts refer to the complete current catalog, not just the first page.
+      for (let page = 2; page <= pages; page++) {
+        const next = await api.get(`/api/live-tests?limit=50&page=${page}`);
+        roster.push(...(next.data?.data || []));
+      }
+      return roster;
     },
     staleTime: 1000 * 60 * 2, // 2 mins
     refetchInterval: 1000 * 30, // 30s
@@ -296,17 +319,27 @@ export default function LiveTests({ defaultFormat = "tests" }) {
 
   // Helper to determine if an item is a Quiz vs Full Test
   const isQuiz = useCallback((test) => {
-    return (
-      checkIsQuiz(test) || test.itemType === "quiz" || test.item_type === "quiz"
-    );
+    return checkIsQuiz(test) || test.sourceTable === "quizzes";
   }, []);
+
+  // One visible, deduplicated roster feeds both counts and cards.
+  const directoryItems = useMemo(() => {
+    const seen = new Set();
+    return [...allTests, ...catalogQuizzes.filter(isQuiz)].filter((test) => {
+      if (!isPublishedCatalogTest(test, { allowScheduled: true })) return false;
+      const id = rosterIdentity(test);
+      if (!id || seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+  }, [allTests, catalogQuizzes, isQuiz]);
 
   // Reclassify the roster only when a scheduled boundary is crossed, not
   // every second. Countdown text updates independently in the visible cards.
   useEffect(() => {
     const now = Date.now();
     let next = Infinity;
-    for (const test of allTests) {
+    for (const test of directoryItems) {
       const start = getTestStartDate(test);
       const end = getEffectiveTestEndDate(test)?.getTime();
       const boundaries = [
@@ -324,7 +357,7 @@ export default function LiveTests({ defaultFormat = "tests" }) {
       Math.min(next - now, 2_147_483_647),
     );
     return () => clearTimeout(timeout);
-  }, [allTests, scheduleRevision]);
+  }, [directoryItems, scheduleRevision]);
 
   // Split and categorize tests & quizzes
   const { liveTests, upcomingTests, pastTests } = useMemo(() => {
@@ -333,14 +366,7 @@ export default function LiveTests({ defaultFormat = "tests" }) {
     const upcoming = [];
     const past = [];
 
-    allTests.forEach((t) => {
-      const isTestActive =
-        t.isActive !== false &&
-        t.is_active !== false &&
-        t.status !== "archived" &&
-        t.status !== "draft";
-      if (!isTestActive) return;
-
+    directoryItems.forEach((t) => {
       const isExpired = checkIsLiveExpired(t);
       const isArchived = checkIsArchivedLive(t);
       const dateVal = getTestStartDate(t);
@@ -363,7 +389,7 @@ export default function LiveTests({ defaultFormat = "tests" }) {
       upcomingTests: upcoming,
       pastTests: past,
     };
-  }, [allTests, scheduleRevision]);
+  }, [directoryItems, scheduleRevision]);
 
   // Count tests vs quizzes for the currently selected active tab
   const formatCounts = useMemo(() => {
@@ -389,35 +415,6 @@ export default function LiveTests({ defaultFormat = "tests" }) {
     if (activeTab === "active") list = liveTests;
     else if (activeTab === "upcoming") list = upcomingTests;
     else if (activeTab === "past") list = pastTests;
-
-    // On the Quizzes tab, include non-archived daily/practice catalog quizzes
-    // (deduped by id) matching the current status window — never leak expired
-    // or future-scheduled quizzes into "Live Now".
-    if (formatFilter === "quizzes" && catalogQuizzes.length > 0) {
-      const seen = new Set(list.map((t) => String(getTestIdShared(t))));
-      const extraQuizzes = catalogQuizzes.filter((q) => {
-        const active =
-          q.isActive !== false &&
-          q.is_active !== false &&
-          q.status !== "archived" &&
-          q.status !== "draft";
-        if (!active || checkIsArchivedLive(q)) return false;
-        const isExpired = checkIsLiveExpired(q);
-        const isUpcoming = checkIsUpcoming(q);
-        const matchesTab =
-          activeTab === "active"
-            ? !isExpired && !isUpcoming
-            : activeTab === "upcoming"
-              ? isUpcoming && !isExpired
-              : isExpired;
-        if (!matchesTab) return false;
-        const id = String(getTestIdShared(q));
-        if (!id || seen.has(id)) return false;
-        seen.add(id);
-        return true;
-      });
-      list = [...list, ...extraQuizzes];
-    }
 
     const selectedExamLabel = normalizeExamFilter(
       examOptions.find(({ id }) => id === selectedExam)?.label,
@@ -517,7 +514,6 @@ export default function LiveTests({ defaultFormat = "tests" }) {
     liveTests,
     upcomingTests,
     pastTests,
-    catalogQuizzes,
     searchQuery,
     selectedExam,
     examOptions,
@@ -601,53 +597,8 @@ export default function LiveTests({ defaultFormat = "tests" }) {
     }
   };
 
-  // Unified count for Quizzes tab (live quizzes + non-archived catalog quizzes in current tab)
-  const mergedQuizCount = useMemo(() => {
-    if (catalogQuizzes.length === 0) {
-      return formatCounts.quizzes;
-    }
-    const baseList =
-      activeTab === "active"
-        ? liveTests
-        : activeTab === "upcoming"
-          ? upcomingTests
-          : pastTests;
-    const seen = new Set(
-      baseList.filter((t) => isQuiz(t)).map((t) => String(getTestIdShared(t))),
-    );
-    let extra = 0;
-    catalogQuizzes.forEach((q) => {
-      const active =
-        q.isActive !== false &&
-        q.is_active !== false &&
-        q.status !== "archived" &&
-        q.status !== "draft";
-      if (!active || checkIsArchivedLive(q)) return;
-      const isExpired = checkIsLiveExpired(q);
-      const isUpcoming = checkIsUpcoming(q);
-      const matchesTab =
-        activeTab === "active"
-          ? !isExpired && !isUpcoming
-          : activeTab === "upcoming"
-            ? isUpcoming && !isExpired
-            : isExpired;
-      if (!matchesTab) return;
-      const id = String(getTestIdShared(q));
-      if (id && !seen.has(id)) {
-        seen.add(id);
-        extra++;
-      }
-    });
-    return formatCounts.quizzes + extra;
-  }, [
-    activeTab,
-    catalogQuizzes,
-    formatCounts.quizzes,
-    liveTests,
-    upcomingTests,
-    pastTests,
-    isQuiz,
-  ]);
+  const countForFormat = (rows) =>
+    rows.filter((test) => isQuiz(test) === (formatFilter === "quizzes")).length;
 
   const hasActiveFilters =
     Boolean(searchQuery.trim()) ||
@@ -801,20 +752,20 @@ export default function LiveTests({ defaultFormat = "tests" }) {
                 {
                   id: "active",
                   label: "Live Now",
-                  count: liveTests.length,
+                  count: countForFormat(liveTests),
                   icon: Radio,
                   isLive: true,
                 },
                 {
                   id: "upcoming",
                   label: "Upcoming",
-                  count: upcomingTests.length,
+                  count: countForFormat(upcomingTests),
                   icon: Calendar,
                 },
                 {
                   id: "past",
                   label: "Past Tests",
-                  count: pastTests.length,
+                  count: countForFormat(pastTests),
                   icon: Trophy,
                 },
               ].map((tab) => {
@@ -908,7 +859,7 @@ export default function LiveTests({ defaultFormat = "tests" }) {
                 />
                 <span>Quizzes</span>
                 <span className="text-[10px] font-mono tabular-nums font-bold px-1.5 rounded bg-slate-200/70 dark:bg-slate-700/70">
-                  {mergedQuizCount}
+                  {formatCounts.quizzes}
                 </span>
               </button>
             </div>

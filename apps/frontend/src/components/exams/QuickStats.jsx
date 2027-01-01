@@ -13,7 +13,7 @@ export default function QuickStats({ stats: initialStats }) {
           const data = await getPublicStats();
           if (data) {
             setStats({
-              tests: data.mockTests || 0,
+              tests: data.permanentTests ?? null,
               questions: data.practiceQuestions || 0,
               users: data.activeLearners || 0,
               averageScore: null,
@@ -27,7 +27,7 @@ export default function QuickStats({ stats: initialStats }) {
     }
   }, [initialStats]);
   const defaultStats = {
-    tests: 0,
+    tests: null,
     questions: 0,
     users: 0,
     averageScore: null,

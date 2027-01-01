@@ -91,6 +91,7 @@ import {
   buildResultPayload,
   toPublicTestDTO,
 } from "./test.helpers.js";
+import { publicCatalogVisibility, publicSeriesVisibility, catalogKind, isPublicSeries } from "./publicCatalogCounts.js";
 import { PUBLIC_ID_PATTERNS } from "../../infrastructure/database/db/constants.js";
 import logger from "../../infrastructure/logger/logger.js";
 
@@ -270,8 +271,7 @@ router.get("/", responseCache("tests-list-v2", 60), async (req, res) => {
   try {
     const { category, seriesId, page, limit, search } = req.query;
     const conditions = [
-      "is_active = true",
-      "(status = 'published' OR status = 'active' OR status IS NULL)",
+      publicCatalogVisibility(),
     ];
     const params = [];
     const addParam = (value) => {
@@ -348,13 +348,13 @@ router.get("/", responseCache("tests-list-v2", 60), async (req, res) => {
 // follow the legacy lookup below, including its case-insensitive fallback.
 const EXACT_SERIES_LOOKUP_SQL = `
     SELECT id FROM test_series
-    WHERE ($1::int IS NOT NULL AND id = $1)
+    WHERE ${publicSeriesVisibility()} AND (
+          ($1::int IS NOT NULL AND id = $1)
        OR ($2::text IS NOT NULL AND public_id = $2)
-       OR ($3::text IS NOT NULL AND slug = $3 AND is_active = true)
+       OR ($3::text IS NOT NULL AND slug = $3))
     ORDER BY id ASC LIMIT 1
 `;
-const PUBLIC_SERIES_TESTS = `is_active = true
-  AND (status = 'published' OR status = 'active' OR status IS NULL)`;
+const PUBLIC_SERIES_TESTS = publicCatalogVisibility();
 
 // Count and bounded page share the statement snapshot. The outer preserved
 // row carries the count even when the requested page is out of range.
@@ -443,6 +443,9 @@ router.get(
       let result = await readExactSeriesTests(seriesId, pagination);
       if (result === null) {
         const series = await findSeriesByIdentifier(seriesId);
+        if (series && !isPublicSeries(series)) {
+          return res.status(404).json({ success: false, message: "Test series not found" });
+        }
         const resolvedSeriesId = getInternalId(series) ?? seriesId;
         const numSeriesId = Number.parseInt(resolvedSeriesId, 10);
         let predicate;
@@ -493,8 +496,7 @@ router.get(
     try {
       const { tag } = req.params;
       const conditions = [
-        "is_active = true",
-        "(status = 'published' OR status = 'active' OR status IS NULL OR (is_live = true AND status = 'live'))",
+        publicCatalogVisibility("", { allowLiveStatus: true }),
       ];
       const params = [];
       const addParam = (value) => {
@@ -512,25 +514,15 @@ router.get(
             WHERE LOWER(tag_value) = 'speed-drill')`,
         );
       } else if (isPypSlug(tag)) {
-        conditions.push("is_pyq = true");
+        conditions.push(`${catalogKind()} = 'pyp'`);
       } else {
         switch (tag) {
           case "quizzes":
           case "quiz":
-            conditions.push(`(
-            LOWER(COALESCE(test_type, '')) IN ('quiz', 'quizzes')
-            OR EXISTS (
-              SELECT 1 FROM unnest(COALESCE(tags, ARRAY[]::text[])) tag_value
-              WHERE LOWER(tag_value) IN ('quiz', 'quizzes')
-            )
-          )`);
+            conditions.push(`${catalogKind()} = 'quiz'`);
             break;
           case "live-tests":
-            conditions.push(`(
-            (is_live = true
-              OR LOWER(COALESCE(test_type, '')) IN ('live-tests', 'live'))
-            AND LOWER(COALESCE(test_type, '')) NOT IN ('quiz', 'quizzes')
-          )`);
+            conditions.push(`${catalogKind()} = 'live'`);
             break;
           case "practice":
             conditions.push(`(
@@ -4442,6 +4434,7 @@ router.put("/:testId/submit", traceSubmit, protect, async (req, res) => {
       invalidateResponseCache("test-result"),
       invalidateResponseCache("test-result-attempt"),
       invalidateResponseCache("user-attempts"),
+      invalidateResponseCache("user-enrolled-series"),
       invalidateResponseCache("user-incomplete-attempts"),
       invalidateResponseCache("intelligence-top-performers"),
       invalidateResponseCache("intelligence-weak-topics"),

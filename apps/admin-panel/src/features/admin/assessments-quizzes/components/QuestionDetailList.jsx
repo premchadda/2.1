@@ -13,6 +13,7 @@ import { QuestionCardListSkeleton } from "./LoadingSpinner";
 import Badge from "../../../../shared/components/ui/Badge";
 import EmptyState from "../../../../shared/components/ui/EmptyState";
 import MathRenderer from "../../../../shared/components/MathRenderer";
+import JsonTestQuestionPreview from "./JsonTestQuestionPreview.jsx";
 import { DIFFICULTY_LEVELS } from "../../../../shared/config/difficultyConfig.js";
 import {
   QUESTION_TYPES,
@@ -48,7 +49,15 @@ export default function QuestionDetailList({
   onDeleteQuestion,
   onAddQuestion,
   selectedTest = null,
+  jsonFilePreview,
 }) {
+  if (jsonFilePreview?.enabled)
+    return (
+      <JsonTestQuestionPreview
+        preview={jsonFilePreview}
+        onQuestionPreview={onQuestionPreview}
+      />
+    );
   return (
     <div>
       {/* Section Tabs */}
@@ -493,4 +502,5 @@ QuestionDetailList.propTypes = {
   onDeleteQuestion: PropTypes.func,
   onAddQuestion: PropTypes.func,
   selectedTest: PropTypes.object,
+  jsonFilePreview: PropTypes.object,
 };

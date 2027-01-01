@@ -469,3 +469,72 @@ it("passes only the selected video subject to the hierarchy query and still reda
     videoUrl: null,
   });
 });
+
+it("returns canonical same-origin PDF links while retaining Pro redaction", async () => {
+  mockFindById.mockImplementation(async (collection, id) =>
+    collection === "subjects" && Number(id) === 5
+      ? { id: 5, name: "Reasoning", slug: "reasoning", isActive: true }
+      : null,
+  );
+  mockPoolQuery.mockImplementation(async (sql) => ({
+    rows: sql.includes("FROM subject_pdfs WHERE is_active")
+      ? [
+          {
+            id: 71,
+            studyMaterialId: 5,
+            isPro: false,
+            pdf_url:
+              "http://localhost:5001/uploads/pdfs/fixture%20notes.pdf?v=1#page=2",
+          },
+          {
+            id: 72,
+            studyMaterialId: 5,
+            isPro: true,
+            pdfUrl: "http://127.0.0.1:5001/uploads/pdfs/paid.pdf",
+          },
+          {
+            id: 73,
+            studyMaterialId: 5,
+            isPro: false,
+            pdfUrl: "https://cdn.example.test/notes.pdf?sig=unchanged",
+          },
+          {
+            id: 74,
+            studyMaterialId: 5,
+            isPro: false,
+            pdfUrl: "http://localhost:5001/api/private.pdf",
+          },
+          {
+            id: 75,
+            studyMaterialId: 5,
+            isPro: false,
+            pdf_url: "http://localhost:5001/uploads/pdfs/%2e%2e/private.pdf",
+          },
+        ]
+      : [],
+  }));
+  const response = await fetch(`${base}/5`);
+  expect(response.status).toBe(200);
+  const body = await response.json();
+  const byId = Object.fromEntries(
+    body.data.pdfsList.map((pdf) => [pdf.id, pdf]),
+  );
+  const normalized = "/uploads/pdfs/fixture%20notes.pdf?v=1#page=2";
+  expect(byId[71]).toMatchObject({
+    pdfUrl: normalized,
+    pdf_url: normalized,
+    url: normalized,
+    isLocked: false,
+  });
+  expect(byId[72]).toMatchObject({
+    pdfUrl: null,
+    pdf_url: null,
+    url: null,
+    isLocked: true,
+  });
+  expect(byId[73].pdfUrl).toBe(
+    "https://cdn.example.test/notes.pdf?sig=unchanged",
+  );
+  expect(byId[74].pdfUrl).toBe("");
+  expect(byId[75].pdfUrl).toBe("");
+});

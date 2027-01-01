@@ -53,6 +53,7 @@ import {
   checkIsLiveExpired,
   checkIsQuiz,
   checkIsPermanentTest,
+  isPublishedCatalogTest,
 } from "../../shared/utils/testClassification";
 import {
   buildCategoryTree,
@@ -66,6 +67,10 @@ import {
   resolveSelectedNode,
 } from "../../shared/utils/testCategoryMembership";
 import { getTestAccessType } from "../../shared/utils/entitlement";
+import {
+  getSeriesCompletedCount,
+  seriesMatches,
+} from "../../shared/lib/testSeriesStats.js";
 import {
   getErrorMessage,
   getErrorDetails,
@@ -444,24 +449,9 @@ function TestDetailsContent() {
   // First, filter tests by stage only (this will be used for category computation)
   // Only show published/active tests to users (never draft/archived)
   const visibleTests = useMemo(() => {
-    return tests.filter((t) => {
-      if (!t) return false;
-      const status = String(t.status || "").toLowerCase();
-      if (
-        status === "draft" ||
-        status === "archived" ||
-        status === "disabled" ||
-        status === "inactive"
-      )
-        return false;
-      if (checkIsArchivedLive(t)) return false; // Fully archived live test (> 7 days past expiry)
-      return (
-        status === "published" ||
-        status === "active" ||
-        status === "" ||
-        t.isActive !== false
-      );
-    });
+    return tests.filter(
+      (test) => isPublishedCatalogTest(test) && !checkIsArchivedLive(test),
+    );
   }, [tests]);
 
   const stageFilteredTests = useMemo(() => {
@@ -583,33 +573,46 @@ function TestDetailsContent() {
   }, [visibleTests]);
 
   const liveTestsCount = useMemo(() => {
-    return visibleTests.filter((t) => !checkIsPermanentTest(t)).length;
+    return visibleTests.filter((t) => !checkIsQuiz(t) && checkIsLive(t)).length;
+  }, [visibleTests]);
+  const quizzesCount = useMemo(() => {
+    return visibleTests.filter(checkIsQuiz).length;
   }, [visibleTests]);
 
-  // Resolved through getTestAccessType so the count agrees with the PRO/FREE
-  // badge the card renders. Reading `t.type === "Free" || !t.isPro` instead
-  // labelled every `type: "Pro"` row free whenever tests.is_pro was stale,
-  // which is how a fully-pro series ended up advertising "179 Free Tests".
-  const permanentFreeTestsCount = useMemo(() => {
-    return permanentTests.filter((t) => getTestAccessType(t) === "FREE").length;
-  }, [permanentTests]);
-
+  // The full series list is loaded before rendering; server aggregate is
+  // authoritative for the permanent count (including zero or > list cap).
   const totalPermanentTests =
-    permanentTests.length ||
-    Number(series?.total_tests ?? series?.totalTests ?? 0);
+    series?.permanentTests ??
+    series?.totalTests ??
+    series?.total_tests ??
+    permanentTests.length;
+  const permanentFreeTestsCount =
+    series?.freeTests ??
+    series?.free_tests ??
+    permanentTests.filter((t) => getTestAccessType(t) === "FREE").length;
 
-  // Calculate dynamic progress percentage for this series (against permanent tests)
+  // Count only completed, still-public permanent papers in this series,
+  // rather than historical attempts on quizzes, live tests or retired papers.
   const progressPercentage = useMemo(() => {
-    if (!series || !user) return 0;
-    const sid = series._id || series.id;
-    const done =
-      user.attemptedTests?.[sid] ||
-      user.attemptedTests?.[String(sid)] ||
-      user.attemptedTests?.[series.slug] ||
-      0;
-    const total = totalPermanentTests || series.totalTests || 0;
-    return total > 0 ? Math.round((done / total) * 100) : 0;
-  }, [series, user, totalPermanentTests]);
+    if (!series || !user || totalPermanentTests <= 0) return 0;
+    const enrolled = (
+      Array.isArray(user.enrolledSeries) ? user.enrolledSeries : []
+    ).find(
+      (row) => row && typeof row === "object" && seriesMatches(row, series),
+    );
+    const done = getSeriesCompletedCount(
+      {
+        ...series,
+        permanentCompletedTests:
+          enrolled?.permanentCompletedTests ??
+          enrolled?.permanent_completed_tests ??
+          series.permanentCompletedTests,
+      },
+      attemptRows,
+      permanentTests,
+    );
+    return Math.min(100, Math.round((done / totalPermanentTests) * 100));
+  }, [series, user, totalPermanentTests, attemptRows, permanentTests]);
 
   // Category tree for the active series.
   //
@@ -1484,16 +1487,15 @@ function TestDetailsContent() {
     );
   }
 
-  // Show Coming Soon banner only when the series is explicitly flagged OR when
-  // both the live tests array AND the server-stored totalTests count are zero.
-  // Guarding against totalTests prevents a slow/failed API response from
-  // falsely triggering Coming Soon on a series that already has tests.
+  // A series with only published quizzes/live tests is not empty.
   const storedTotalTests = Number(
-    series?.total_tests ?? series?.totalTests ?? 0,
+    series?.allPublishedItems ??
+      totalPermanentTests + liveTestsCount + quizzesCount,
   );
   const showComingSoonBanner =
     series &&
-    (series.isComingSoon || (tests.length === 0 && storedTotalTests === 0));
+    (series.isComingSoon ||
+      (visibleTests.length === 0 && storedTotalTests === 0));
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
@@ -1625,7 +1627,11 @@ function TestDetailsContent() {
               </div>
 
               {/* Second Row: Stats Bar in One Row on Mobile with Subtle Back Effect */}
-              <div className="inline-flex sm:flex items-center gap-3 sm:gap-4 max-w-full overflow-x-auto no-scrollbar py-1.5 px-3 mb-3 bg-white/60 dark:bg-white/[0.04] backdrop-blur-xs border border-indigo-100/80 dark:border-white/10 rounded-xl sm:rounded-2xl shadow-2xs text-xs sm:text-sm text-slate-600 dark:text-indigo-200/80 whitespace-nowrap">
+              <div
+                role="group"
+                aria-label="Published series counts"
+                className="inline-flex sm:flex items-center gap-3 sm:gap-4 max-w-full overflow-x-auto no-scrollbar py-1.5 px-3 mb-3 bg-white/60 dark:bg-white/[0.04] backdrop-blur-xs border border-indigo-100/80 dark:border-white/10 rounded-xl sm:rounded-2xl shadow-2xs text-xs sm:text-sm text-slate-600 dark:text-indigo-200/80 whitespace-nowrap"
+              >
                 <div className="flex items-center gap-1.5 shrink-0">
                   <FileText className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-indigo-500 dark:text-indigo-400" />
                   <span className="font-bold text-slate-900 dark:text-white">
@@ -1640,6 +1646,15 @@ function TestDetailsContent() {
                       {liveTestsCount}
                     </span>{" "}
                     <span>Live Tests</span>
+                  </div>
+                )}
+                {quizzesCount > 0 && (
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <Flame className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-500" />
+                    <span className="font-bold text-slate-900 dark:text-white">
+                      {quizzesCount}
+                    </span>
+                    <span>Quizzes</span>
                   </div>
                 )}
                 <div className="flex items-center gap-1.5 shrink-0">
@@ -1663,10 +1678,7 @@ function TestDetailsContent() {
                   </div>
                 )}
                 <span className="bg-emerald-100 dark:bg-emerald-900/30 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-500/30 px-2 sm:px-2.5 py-0.5 rounded-full text-[11px] sm:text-xs font-semibold shrink-0">
-                  {tests.length > 0
-                    ? permanentFreeTestsCount
-                    : (series.free_tests ?? series.freeTests ?? 0)}{" "}
-                  Free Tests
+                  {permanentFreeTestsCount} Free Tests
                 </span>
               </div>
 
@@ -2321,6 +2333,7 @@ function TestDetailsContent() {
             suggestedSeries={suggestedSeries}
             totalPermanentTests={totalPermanentTests}
             liveTestsCount={liveTestsCount}
+            quizzesCount={quizzesCount}
             permanentFreeTestsCount={permanentFreeTestsCount}
             series={series}
             permanentTests={permanentTests}

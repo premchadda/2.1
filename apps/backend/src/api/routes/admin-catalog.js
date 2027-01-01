@@ -85,6 +85,7 @@ const invalidateQuizCaches = async () => {
   await Promise.allSettled([
     invalidateResponseCache("tests-tag-v2"),
     invalidateResponseCache("public-quizzes"),
+    invalidateResponseCache("public-stats-v2"),
     invalidateResponseCache("tests-list-v2"),
     invalidateResponseCache("public-search-v2"),
   ]).catch(() => {});

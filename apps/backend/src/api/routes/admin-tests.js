@@ -64,6 +64,7 @@ const invalidateTestCaches = async () => {
     invalidateResponseCache("res:public:test-series:"),
     invalidateResponseCache("series-list-v2"),
     invalidateResponseCache("series-detail"),
+    invalidateResponseCache("user-enrolled-series"),
     invalidateResponseCache("tests-series-v3"),
     invalidateResponseCache("public-stats-v2"),
     invalidateResponseCache("public-search-v2"),
@@ -349,8 +350,10 @@ const testSchema = createSchema()
   .field("stageId", optionalIdField)
   .field("test_category_id", optionalIdField)
   .field("testCategoryId", optionalIdField)
-  .field("exam_id", optionalShortStringField)
-  .field("examId", optionalShortStringField)
+  // Exam foreign keys are positive PostgreSQL integers (the admin series API
+  // returns numeric IDs). Accept decimal strings as well for existing clients.
+  .field("exam_id", optionalIntegerField)
+  .field("examId", optionalIntegerField)
   .field("category", optionalShortStringField)
   .field("type", optionalShortStringField)
   .field("difficulty", optionalShortStringField)

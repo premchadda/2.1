@@ -1,6 +1,6 @@
 import { useAccessibleDialog } from "@trstprep/shared-hooks/useAccessibleDialog.js";
 import { createPortal } from "react-dom";
-import { X, Download, ExternalLink } from "lucide-react";
+import { X, Download, ExternalLink, FileText } from "lucide-react";
 
 function isSafeUrl(url) {
   if (!url || typeof url !== "string") return false;
@@ -27,29 +27,69 @@ function isSafeUrl(url) {
   }
 }
 
+function isGuardedLocalPdfPath(pathname) {
+  return /^\/(uploads|storage)\/.+\.pdf$/i.test(pathname);
+}
+
 function getEmbedUrl(url) {
   if (!isSafeUrl(url)) return null;
-  const driveMatch = url.match(/drive\.google\.com\/file\/d\/([^/]+)/);
-  if (driveMatch)
-    return `https://drive.google.com/file/d/${driveMatch[1]}/preview`;
-  // Convert absolute localhost URLs to relative paths so the Vite proxy serves them
+  const trimmed = url.trim();
+  // First-party files use the Vercel (or Vite) proxy and our session cookie.
+  // The old implementation fixed localhost only in development and left the
+  // deployed learner pointing at their own machine.
   try {
     const parsed = new URL(
-      url,
+      trimmed,
       typeof window !== "undefined"
         ? window.location.origin
         : "http://localhost",
     );
+    const absolute = /^[a-z][a-z\d+.-]*:/i.test(trimmed);
+    const host = parsed.hostname.toLowerCase();
     if (
-      import.meta.env.DEV &&
-      (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")
+      absolute &&
+      (host === "localhost" ||
+        host === "localhost." ||
+        host === "[::1]" ||
+        /^127(?:\.\d{1,3}){3}$/.test(host))
     ) {
+      const raw = trimmed.split(/[?#]/, 1)[0];
+      if (
+        !["http:", "https:"].includes(parsed.protocol) ||
+        parsed.username ||
+        parsed.password ||
+        raw.includes("\\") ||
+        [...raw].some((ch) => ch.charCodeAt(0) < 32) ||
+        /%2f|%5c|%2e|\/\.{1,2}(?:\/|$)/i.test(raw) ||
+        !isGuardedLocalPdfPath(parsed.pathname)
+      ) {
+        return null;
+      }
       return parsed.pathname + parsed.search + parsed.hash;
     }
+    if (host === "drive.google.com") {
+      const match = parsed.pathname.match(/^\/file\/d\/([^/]+)/);
+      if (match) return `https://drive.google.com/file/d/${match[1]}/preview`;
+    }
+    // Keep a first-party path relative even during client-side rendering.
+    if (!absolute && isGuardedLocalPdfPath(parsed.pathname))
+      return parsed.pathname + parsed.search + parsed.hash;
     return parsed.href;
   } catch {
-    // Not an absolute URL — already relative, use as-is if safe
-    return url.startsWith("/") || url.startsWith("./") ? url : null;
+    return null;
+  }
+}
+
+function isProtectedLocalPdf(url) {
+  if (!url || typeof window === "undefined") return false;
+  try {
+    const parsed = new URL(url, window.location.origin);
+    return (
+      parsed.origin === window.location.origin &&
+      isGuardedLocalPdfPath(parsed.pathname)
+    );
+  } catch {
+    return false;
   }
 }
 
@@ -60,7 +100,8 @@ export default function PDFViewer({ isOpen, onClose, pdfData }) {
 
   const rawUrl = pdfData?.url || null;
   const src = rawUrl ? getEmbedUrl(rawUrl) : null;
-  const safeHref = src || (isSafeUrl(rawUrl) ? rawUrl : null);
+  const safeHref = src;
+  const protectedLocalPdf = isProtectedLocalPdf(src);
 
   const handleDownload = () => {
     if (safeHref) {
@@ -135,7 +176,26 @@ export default function PDFViewer({ isOpen, onClose, pdfData }) {
 
       {/* PDF Viewer — native browser (Edge/Chrome) PDF renderer */}
       <div className="flex-1 bg-gray-800">
-        {src && /^(https?:|blob:|\/|\.)/i.test(src) ? (
+        {protectedLocalPdf ? (
+          <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-white/80">
+            <FileText className="h-10 w-10" aria-hidden="true" />
+            <p className="text-sm font-semibold">
+              Open this PDF in your browser
+            </p>
+            <p className="max-w-sm text-xs">
+              This file uses a protected download route and cannot be embedded.
+              Sign in if needed, then open or download it.
+            </p>
+            <a
+              href={safeHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white"
+            >
+              Open PDF in new tab
+            </a>
+          </div>
+        ) : src && /^(https?:|blob:|\/|\.)/i.test(src) ? (
           <iframe
             src={src}
             className="w-full h-full border-0"

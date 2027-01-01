@@ -309,8 +309,10 @@ function Home() {
   const testSeriesWithStats = useMemo(() => {
     return testSeries.map((series) => ({
       ...series,
-      totalTests: Number(series.totalTests || series.total_tests || 0),
-      freeTests: Number(series.freeTests || series.free_tests || 0),
+      totalTests: Number(
+        series.permanentTests ?? series.totalTests ?? series.total_tests ?? 0,
+      ),
+      freeTests: Number(series.freeTests ?? series.free_tests ?? 0),
     }));
   }, [testSeries]);
 

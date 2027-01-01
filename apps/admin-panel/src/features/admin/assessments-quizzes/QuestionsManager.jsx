@@ -54,6 +54,10 @@ import ExamHierarchyFilters from "./components/ExamHierarchyFilters";
 import SeriesDrillGrid from "./components/SeriesDrillGrid";
 import TestListingDrill from "./components/TestListingDrill";
 import QuestionDetailList from "./components/QuestionDetailList";
+import JsonTestQuestionPreview, {
+  isJsonFileTest,
+  useJsonTestQuestionPreview,
+} from "./components/JsonTestQuestionPreview.jsx";
 import SeriesWorkspaceModal from "./components/SeriesWorkspaceModal";
 import AuditQuestionsView from "./components/AuditQuestionsView";
 import ImportHistoryModal from "./components/ImportHistoryModal";
@@ -180,6 +184,7 @@ function QuestionsManager() {
   const [testsList, setTestsList] = useState([]);
   const [selectedSeries, setSelectedSeries] = useState(null);
   const [selectedTest, setSelectedTest] = useState(null);
+  const jsonFilePreview = useJsonTestQuestionPreview(selectedTest);
   const [selectedTestSubCategoryId, setSelectedTestSubCategoryId] =
     useState("all");
   const [subCategoryPath, setSubCategoryPath] = useState([]);
@@ -537,7 +542,7 @@ function QuestionsManager() {
 
   const reloadSelectedTestQuestions = useCallback(
     async (testOverride = selectedTest) => {
-      if (!testOverride) return;
+      if (!testOverride || isJsonFileTest(testOverride)) return;
       const testId =
         getTestId(testOverride) || testOverride.id || testOverride._id;
       const res = await questionsAPI.getAll({
@@ -561,7 +566,7 @@ function QuestionsManager() {
 
   // Load questions for selected test on demand
   useEffect(() => {
-    if (!selectedTest) return;
+    if (!selectedTest || isJsonFileTest(selectedTest)) return;
 
     let isMounted = true;
     const loadTestQuestions = async () => {
@@ -1346,6 +1351,7 @@ function QuestionsManager() {
 
   // Handlers
   const handleEdit = (question) => {
+    if (question?.readOnly && question.contentSource === "json-file") return;
     const normalizedQ = normalizeQuestion(question);
     const questionOptions = Array.isArray(normalizedQ.options)
       ? normalizedQ.options
@@ -1820,6 +1826,12 @@ function QuestionsManager() {
 
   // Bulk Import handler
   const handleBulkImport = async (file) => {
+    if (isJsonFileTest(selectedTest)) {
+      toast.error(
+        "This test uses a saved JSON file. Replace the file through the test import workflow.",
+      );
+      return;
+    }
     try {
       const formData = new FormData();
       formData.append("file", file);
@@ -2330,7 +2342,12 @@ function QuestionsManager() {
         {/* Audit Mode Inspector */}
         {!showTrash && activeViewMode === "audit" && (
           <div className="mb-6">
-            {testQuestionsLoading ? (
+            {jsonFilePreview.enabled ? (
+              <JsonTestQuestionPreview
+                preview={jsonFilePreview}
+                onQuestionPreview={handleQuestionPreview}
+              />
+            ) : testQuestionsLoading ? (
               <AuditViewSkeleton />
             ) : (
               <AuditQuestionsView
@@ -2383,6 +2400,7 @@ function QuestionsManager() {
         {/* ===== LEVEL 3: Question Detail Cards ===== */}
         {activeViewMode === "questions" && drillLevel === "questions" && (
           <QuestionDetailList
+            jsonFilePreview={jsonFilePreview}
             testQuestions={testQuestions}
             filteredTestQuestions={filteredTestQuestions}
             paginatedQuestions={paginatedQuestions}
@@ -2439,6 +2457,7 @@ function QuestionsManager() {
           getCategoryTestCount={getCategoryTestCount}
           getCategoryLabel={getCategoryLabel}
           workspaceTests={workspaceTests}
+          jsonFilePreview={jsonFilePreview}
           selectedTest={selectedTest}
           setSelectedTest={setSelectedTest}
           openCreateTestForm={openCreateTestForm}
