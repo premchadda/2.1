@@ -907,8 +907,8 @@ export default function TestFormModal({
                     {formData.isComingSoon && (
                       <p className="mt-2 text-xs text-amber-700 dark:text-amber-300">
                         Published Coming Soon announcements hide questions,
-                        marks, duration and dates. Live registrations can open
-                        early. Untick Coming Soon and save only when the paper
+                        marks and exam duration. Live event dates are visible,
+                        and registrations can open early. Untick Coming Soon and save only when the paper
                         is ready.
                       </p>
                     )}

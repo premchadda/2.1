@@ -27,6 +27,8 @@ import {
   checkIsSolutionExpired,
   getTestId as getTestIdShared,
   formatAvailabilityWindow,
+  formatAnnouncementSchedule,
+  getAnnouncementAvailabilityWindow,
   getLiveAvailabilityWindow,
   getTestStartDate,
   getTimeUntil,
@@ -307,8 +309,9 @@ function TestCard({
   const comingSoon = checkIsComingSoon(test);
   const availabilityWindow = getLiveAvailabilityWindow(test);
   const [scheduleRevision, setScheduleRevision] = useState(0);
-  const windowStart = availabilityWindow?.start;
-  const windowEnd = availabilityWindow?.end;
+  const displayWindow = comingSoon ? getAnnouncementAvailabilityWindow(test) : availabilityWindow;
+  const windowStart = displayWindow?.start;
+  const windowEnd = displayWindow?.end;
   // A memoized card must still change badge/CTA at the contest boundaries.
   useEffect(() => {
     const now = Date.now();
@@ -379,7 +382,7 @@ function TestCard({
   // Date range
   const isLiveTest = isLiveArena || checkIsLive(test) || isUpcoming || (isQuizItem && !!availabilityWindow);
   const startTimeVal = getTestStartDate(test);
-  const dateRange = isLiveTest ? formatAvailabilityWindow(availabilityWindow) : null;
+  const dateRange = comingSoon ? formatAnnouncementSchedule(test) : isLiveTest ? formatAvailabilityWindow(availabilityWindow) : null;
 
   // Pass-matrix cross-check: surfaces the catalog feature level for this card's
   // test type alongside entitlement, via checkFeatureAccess in pass-helpers.
@@ -709,6 +712,12 @@ function TestCard({
         {/* Badges and Category Row */}
         <div className="flex flex-wrap items-center justify-between gap-1.5 mb-2">
           <div className="flex flex-wrap items-center gap-1.5">
+            {isLiveTest && (comingSoon || isUpcoming) && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800">
+                <Radio className="w-3 h-3" aria-hidden="true" />
+                {isQuizItem ? "Live Quiz" : "Live Test"}
+              </span>
+            )}
             {(comingSoon ? ["COMING SOON"] : badges).map((badge) => {
               const config = badgeConfig[badge] || {
                 bg: "bg-gray-200 dark:bg-slate-800",
@@ -959,9 +968,15 @@ function TestCard({
             )}
           </div>
         </div>
+        {dateRange && (
+          <div aria-label="Live test schedule" className="mt-3 flex items-start gap-2 rounded-lg border border-indigo-100 dark:border-indigo-900/70 bg-indigo-50/70 dark:bg-indigo-950/30 px-2.5 py-2 text-[11px] sm:text-xs font-medium text-indigo-900 dark:text-indigo-200">
+            <Calendar className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+            <span className="min-w-0 break-words">{dateRange}{comingSoon && <span className="block text-slate-500 dark:text-slate-400 mt-0.5">Start Test unavailable until the paper is ready</span>}</span>
+          </div>
+        )}
       </div>
 
-      {/* Announcements have no paper language, syllabus or schedule metadata. */}
+      {/* Announcements have no paper language, syllabus or solutions metadata. */}
       {!comingSoon && <div className="bg-slate-50/70 dark:bg-slate-850/80 border-t border-slate-100 dark:border-slate-800/80 px-3 sm:px-3.5 py-2">
         <div className="flex flex-wrap justify-between items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
           {/* Left: Languages + Syllabus */}
@@ -1009,11 +1024,6 @@ function TestCard({
                   </Link>
                 )}
               </div>
-            ) : !comingSoon && dateRange ? (
-              <span className="flex items-center gap-1 font-medium text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 px-2 py-0.5 rounded-md text-[10px] sm:text-[11px] border border-amber-200/70 dark:border-amber-800/50">
-                <Calendar className="w-3 h-3 text-amber-600 dark:text-amber-400" />
-                <span>{dateRange}</span>
-              </span>
             ) : null}
           </div>
         </div>

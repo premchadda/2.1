@@ -91,7 +91,7 @@ import {
   buildResultPayload,
   toPublicTestDTO,
 } from "./test.helpers.js";
-import { isComingSoonAnnouncement, publicCatalogVisibility, publicSeriesVisibility, catalogKind, isPublicSeries } from "./publicCatalogCounts.js";
+import { isComingSoonAnnouncement, publicCatalogVisibility, publicSeriesVisibility, catalogKind, isPublicSeries, enrichAnnouncementSchedules } from "./publicCatalogCounts.js";
 import { PUBLIC_ID_PATTERNS } from "../../infrastructure/database/db/constants.js";
 import logger from "../../infrastructure/logger/logger.js";
 
@@ -467,7 +467,8 @@ router.get(
       const allTests = result.rows.map((row) => dbHelpers.toCamel(row));
       const totalCount = result.total;
 
-      const enrichedTests = await enrichTestsWithBannerAssets(allTests);
+      const scheduledTests = await enrichAnnouncementSchedules(allTests, (sql, params) => dbHelpers.pool.query(sql, params));
+      const enrichedTests = await enrichTestsWithBannerAssets(scheduledTests);
       const publicTests = enrichedTests.map(toPublicTestDTO);
 
       res.json({

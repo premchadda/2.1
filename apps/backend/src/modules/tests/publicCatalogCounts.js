@@ -6,30 +6,54 @@ export const isComingSoonAnnouncement = (test) =>
   test?.is_coming_soon === true ||
   test?.test_is_coming_soon === true;
 
-// An announcement intentionally omits all numeric and temporal paper metadata.
-export function announcementEventWindow(test) {
+// A Coming Soon notice exposes only the advertised event window, never
+// paper duration, question counts, marks, instructions, or attempt deadlines.
+function getAnnouncementSchedule(test) {
   const raw =
-    test.scheduledAt ??
-    test.scheduled_at ??
-    test.startTime ??
-    test.start_time ??
-    test.liveSchedule ??
-    test.live_schedule;
+    test.startTime ?? test.start_time ?? test.scheduledAt ??
+    test.scheduled_at ?? test.liveSchedule ?? test.live_schedule;
   const start = raw ? new Date(raw).getTime() : NaN;
   const rawEnd =
-    test.endTime ??
-    test.end_time ??
-    test.scheduledEnd ??
-    test.scheduled_end ??
-    test.availability?.scheduledEnd;
+    test.endTime ?? test.end_time ?? test.scheduledEnd ??
+    test.scheduled_end ?? test.availability?.scheduledEnd;
+  const duration = Number(test.duration ?? test.duration_minutes ?? test.durationMinutes);
   const end = rawEnd
     ? new Date(rawEnd).getTime()
-    : start +
-      Number(test.duration ?? test.duration_minutes ?? test.durationMinutes) *
-        60000;
+    : Number.isFinite(duration) && duration > 0 ? start + duration * 60_000 : NaN;
   return Number.isFinite(start) && Number.isFinite(end) && end > start
-    ? "announced"
-    : "unavailable";
+    ? { startsAt: new Date(start).toISOString(), endsAt: new Date(end).toISOString() }
+    : null;
+}
+
+export function announcementEventWindow(test) {
+  return getAnnouncementSchedule(test) ? "announced" : "unavailable";
+}
+
+// Resolve the same selected session as the live roster for series cards.
+// Only announcements with live intent need this additional bounded lookup;
+// ordinary test series retain their existing single catalog query.
+export async function enrichAnnouncementSchedules(tests, query) {
+  const ids = [...new Set(tests.filter((test) =>
+    isComingSoonAnnouncement(test) && ["live", "quiz"].includes(classifyCatalogTest(test)),
+  ).map((test) => Number(test.id ?? test._id)).filter((id) => Number.isSafeInteger(id) && id > 0))];
+  if (ids.length === 0) return tests;
+  const { rows } = await query(`SELECT DISTINCT ON (l.test_id)
+    l.test_id, l.id AS live_test_id, l.start_time, l.end_time
+    FROM live_tests l WHERE l.test_id = ANY($1::int[]) AND l.is_active = true
+      AND NOT COALESCE(l.is_deleted,false) AND NOT COALESCE(l.is_archived,false)
+      AND (l.status IS NULL OR LOWER(BTRIM(l.status)) IN
+        ('scheduled','live','active','published','completed','ended','expired'))
+    ORDER BY l.test_id,
+      CASE WHEN l.start_time <= NOW() AND l.end_time >= NOW() THEN 0
+           WHEN l.start_time > NOW() THEN 1 ELSE 2 END,
+      CASE WHEN l.start_time > NOW() THEN l.start_time END ASC NULLS LAST,
+      l.start_time DESC, l.id DESC`, [ids]);
+  const sessions = new Map(rows.map((row) => [Number(row.test_id), row]));
+  return tests.map((test) => {
+    if (!isComingSoonAnnouncement(test)) return test;
+    const session = sessions.get(Number(test.id ?? test._id));
+    return session ? { ...test, startTime: session.start_time, endTime: session.end_time, liveTestId: session.live_test_id } : test;
+  });
 }
 
 const col = (alias, field) => (alias ? `${alias}.${field}` : field);
@@ -243,6 +267,8 @@ export const isPublicSeries = (series) =>
 
 export function toAnnouncementDTO(test) {
   const internalId = test.id ?? test._id;
+  const kind = classifyCatalogTest(test);
+  const schedule = ["live", "quiz"].includes(kind) ? getAnnouncementSchedule(test) : null;
   return {
     id: internalId,
     _id: test._id ?? test.id,
@@ -268,7 +294,8 @@ export function toAnnouncementDTO(test) {
     isPro: Boolean(test.isPro ?? test.is_pro),
     canAttempt: false,
     canPrepareRevision: false,
-    eventWindow: announcementEventWindow(test),
+    eventWindow: schedule ? "announced" : "unavailable",
+    ...(schedule ? { announcementSchedule: schedule } : {}),
     liveTestId: test.liveTestId ?? test.live_test_id ?? null,
   };
 }

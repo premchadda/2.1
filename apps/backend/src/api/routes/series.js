@@ -14,7 +14,7 @@ import { toPublicTestDTO } from "../../modules/tests/test.routes.js";
 import { isPypSlug } from "../../utils/slug-helpers.js";
 import logger from "../../infrastructure/logger/logger.js";
 
-import { catalogKind, catalogFree, publicCatalogVisibility, isPublicSeries } from "../../modules/tests/publicCatalogCounts.js";
+import { catalogKind, catalogFree, publicCatalogVisibility, isPublicSeries, enrichAnnouncementSchedules } from "../../modules/tests/publicCatalogCounts.js";
 
 const router = express.Router();
 
@@ -480,7 +480,8 @@ router.get("/:slug/tests", optionalAuth, async (req, res) => {
       tests = tests.slice((p - 1) * l, p * l);
     }
 
-    const publicTests = tests.map(toPublicTestDTO);
+    const scheduledTests = await enrichAnnouncementSchedules(tests, (sql, params) => dbHelpers.pool.query(sql, params));
+    const publicTests = scheduledTests.map(toPublicTestDTO);
 
     res.json({
       success: true,
