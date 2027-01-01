@@ -225,10 +225,11 @@ describe("Backend hot-path response-time optimizations", () => {
       examName: "SSC CGL",
       testCounts: {
         "Previous Year Papers (2022 - 2025)": 12,
-        "Live Tests": 7,
-        "Speed & Topic Quizzes": 3,
       },
     });
+    // A series's visible category breakdown never exposes period-only items.
+    expect(first.body.data.testTypes).toEqual(["Previous Year Papers (2022 - 2025)"]);
+    expect(Object.values(first.body.data.testCounts).reduce((a, b) => a + b, 0)).toBe(first.body.data.permanentTests);
     const metadataQueries = sqlLog.filter((q) =>
       /FROM (stages|exams|exam_categories)/i.test(q.sql),
     );

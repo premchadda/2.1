@@ -3,6 +3,7 @@ import { ChevronRight, Plus, Crown, Users } from "lucide-react";
 import { useState } from "react";
 import { isSeriesEnrolled } from "../../lib/enrollment.js";
 import { parseLanguageList } from "../../lib/language.js";
+import { isTransientCatalogLabel } from "../../utils/testClassification.js";
 import { getCategoryEmoji } from "../../../assets/config/emoji.js";
 import Card from "../ui/Card.jsx";
 import Badge from "../ui/Badge.jsx";
@@ -105,7 +106,10 @@ function TestSeriesCard({
       : Object.keys(testCounts || {});
   const categoryRows = categoryLabels
     .map((type) => ({ label: type, count: Number(testCounts?.[type] || 0) }))
-    .filter((row) => row.label && row.count > 0)
+    .filter(
+      (row) =>
+        row.label && row.count > 0 && !isTransientCatalogLabel(row.label),
+    )
     .sort((a, b) => b.count - a.count);
   const isShortTitle = title?.length < 25;
   const categoriesToShow = isShortTitle ? 4 : 3;

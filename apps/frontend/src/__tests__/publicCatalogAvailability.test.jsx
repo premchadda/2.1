@@ -328,7 +328,7 @@ describe("published catalog presentation", () => {
     expect(catalog.getTestsBySeriesId).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps permanent, live and quiz counts separate and hides non-public rows", async () => {
+  it("hides temporary live and quiz categories, their descendants, and non-public rows", async () => {
     api.get.mockResolvedValue({ data: { data: [] } });
     catalog.getTestSeries.mockResolvedValue([]);
     catalog.getTopPerformers.mockResolvedValue([]);
@@ -346,6 +346,13 @@ describe("published catalog presentation", () => {
       { id: 12, name: "Mock Tests", slug: "mock-tests", isActive: true },
       { id: 13, name: "Quizzes", slug: "quizzes", isActive: true },
       { id: 20, name: "Live Tests", slug: "live-tests", isActive: true },
+      {
+        id: 21,
+        parentId: 20,
+        name: "Daily Event",
+        slug: "daily-event",
+        isActive: true,
+      },
     ]);
     catalog.getTestsBySeriesId.mockResolvedValue([
       {
@@ -401,13 +408,21 @@ describe("published catalog presentation", () => {
       counts.getByText("Tests", { exact: true }).parentElement,
     ).toHaveTextContent(/^0\s*Tests$/);
     expect(
-      counts.getByText("Live Tests", { exact: true, selector: "span" })
-        .parentElement,
-    ).toHaveTextContent(/^1\s*Live Tests$/);
+      counts.queryByText("Live Tests", { exact: true }),
+    ).not.toBeInTheDocument();
     expect(
-      counts.getByText("Quizzes", { exact: true, selector: "span" })
-        .parentElement,
-    ).toHaveTextContent(/^1\s*Quizzes$/);
+      counts.queryByText("Quizzes", { exact: true }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Live Tests|Quizzes|Daily Event/i }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Published timed quiz")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("Scheduled public live test"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText("No permanent tests published yet"),
+    ).toBeInTheDocument();
     expect(
       screen.queryByText(/Hidden (draft|inactive|deleted|unknown)/),
     ).not.toBeInTheDocument();

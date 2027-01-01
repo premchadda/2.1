@@ -1,6 +1,6 @@
 import {
   checkIsPermanentTest,
-  checkIsQuiz,
+  isTransientCatalogLabel,
   isPublishedCatalogTest,
 } from "../utils/testClassification.js";
 import { getTestAccessType } from "../utils/entitlement.js";
@@ -74,12 +74,11 @@ const prettifyLabel = (value) => {
 export const categorizeTestsList = (tests = []) => {
   const pypYears = [];
   let pypCount = 0;
-  let liveCount = 0;
   let fullMockCount = 0;
-  let quizCount = 0;
   const otherCounts = {};
 
   tests.forEach((t) => {
+    if (!checkIsPermanentTest(t)) return;
     const cat = String(t.categoryName || t.category_name || t.category || "");
     const sub = String(
       t.testCategoryName ||
@@ -105,11 +104,7 @@ export const categorizeTestsList = (tests = []) => {
     const rawYear = t.pyqYear ?? t.pyq_year ?? t.year ?? null;
     const year = Number.isFinite(Number(rawYear)) ? Number(rawYear) : null;
 
-    if (checkIsQuiz(t)) {
-      quizCount++;
-    } else if (!checkIsPermanentTest(t)) {
-      liveCount++;
-    } else if (isPyq) {
+    if (isPyq) {
       pypCount++;
       if (year && !isNaN(year)) pypYears.push(year);
     } else if (
@@ -138,9 +133,7 @@ export const categorizeTestsList = (tests = []) => {
     }
   }
 
-  if (liveCount > 0) testTypesMap["Live Tests"] = liveCount;
   if (fullMockCount > 0) testTypesMap["Full Mock Tests"] = fullMockCount;
-  if (quizCount > 0) testTypesMap["Speed & Topic Quizzes"] = quizCount;
   Object.entries(otherCounts).forEach(([k, v]) => {
     testTypesMap[k] = v;
   });
@@ -217,15 +210,13 @@ const uniqueCatalogRows = (tests, series) => {
   });
 };
 
-const isTransientLabel = (label) => /live|quiz/i.test(label);
-
 const toCountObject = (counts = {}) => {
   if (!counts || typeof counts !== "object" || Array.isArray(counts)) return {};
 
   return Object.entries(counts).reduce((acc, [key, value]) => {
     const label = key;
     const count = Number(value) || 0;
-    if (label && count > 0) {
+    if (label && count > 0 && !isTransientCatalogLabel(label)) {
       acc[label] = count;
     }
     return acc;
@@ -237,23 +228,25 @@ export const getSeriesTestStats = (series = {}, tests = series.tests) => {
   const permanentRows = publishedRows.filter(checkIsPermanentTest);
   const serverCounts = series.testCounts ?? series.test_counts;
 
-  // Category aggregates are also authoritative, even when explicitly empty.
-  // They include separate live/quiz buckets but never add those buckets to
-  // the permanent total used by the series card.
+  // Category aggregates are authoritative even when empty, but older cached
+  // aggregates also included temporary live/quiz labels. Never display them
+  // in the permanent series catalog.
   const testCounts =
     serverCounts &&
     typeof serverCounts === "object" &&
     !Array.isArray(serverCounts)
       ? toCountObject(serverCounts)
-      : categorizeTestsList(publishedRows);
+      : categorizeTestsList(permanentRows);
   const countedTypes = Object.keys(testCounts);
   const configuredTypes = Array.isArray(series.testTypes || series.test_types)
-    ? (series.testTypes || series.test_types).filter(Boolean)
+    ? (series.testTypes || series.test_types).filter(
+        (label) => label && !isTransientCatalogLabel(label),
+      )
     : [];
   const testTypes = countedTypes.length > 0 ? countedTypes : configuredTypes;
 
   const totalFromCategories = Object.entries(testCounts).reduce(
-    (sum, [label, count]) => sum + (isTransientLabel(label) ? 0 : count),
+    (sum, [, count]) => sum + count,
     0,
   );
   const totalTests =

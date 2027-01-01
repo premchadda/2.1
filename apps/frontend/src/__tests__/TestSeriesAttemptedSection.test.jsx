@@ -143,6 +143,7 @@ it("uses the existing live and quiz directories without fetching the general cat
           id: `${tag}-${i}`,
           title: `${tag} ${i}`,
           accessType: "FREE",
+          catalogKind: tag === "live-tests" ? "live" : "quiz",
         })),
         { id: "draft", status: "draft" },
         { id: "inactive", is_active: false },
@@ -158,10 +159,10 @@ it("uses the existing live and quiz directories without fetching the general cat
   renderWithProviders(<TestSeries />);
 
   await waitFor(() => {
-    expect(screen.getByText(/quizzes in directory/)).toHaveTextContent(
-      /5 live • 4 quizzes in directory/,
-    );
+    expect(screen.getByText("live-tests 0")).toBeInTheDocument();
+    expect(screen.getByText("quizzes 0")).toBeInTheDocument();
   });
+  expect(screen.queryByText(/quizzes in directory/)).not.toBeInTheDocument();
   expect(getTests).not.toHaveBeenCalled();
   expect(testsAPI.getByTag.mock.calls.map(([tag]) => tag).sort()).toEqual([
     "live-tests",

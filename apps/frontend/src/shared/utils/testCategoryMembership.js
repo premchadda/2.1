@@ -34,6 +34,11 @@
  * database, so every walker in the UI shares one cap instead of assuming a
  * fixed number of levels.
  */
+import {
+  isTransientCatalogLabel,
+  LIVE_CATEGORY_IDS,
+} from "./testClassification.js";
+
 export const MAX_CATEGORY_DEPTH = 10;
 
 const asId = (value) => {
@@ -99,6 +104,29 @@ export function getAncestorChain(index, categoryId) {
     current = getCategoryParentId(cat);
   }
   return chain;
+}
+
+// Keep empty permanent categories (including empty PYP years), but hide an
+// entire temporary branch from the permanent catalog, including descendants
+// with non-obvious names such as "Full Mock Tests" or "Daily".
+export function permanentCatalogCategories(categories) {
+  const index = buildCategoryIndex(categories);
+  const temporary = new Set(
+    [...index.byId]
+      .filter(
+        ([id, cat]) =>
+          LIVE_CATEGORY_IDS.has(id) ||
+          isTransientCatalogLabel(cat.slug) ||
+          isTransientCatalogLabel(cat.name),
+      )
+      .map(([id]) => id),
+  );
+  return [...index.byId.values()].filter(
+    (cat) =>
+      !getAncestorChain(index, getCategoryId(cat)).some((id) =>
+        temporary.has(id),
+      ),
+  );
 }
 
 /** Every category id at or below `categoryId`, cycle-safe. */
@@ -309,12 +337,19 @@ const isYearFolderKey = (key) => /^(?:19|20)\d{2}$/.test(key ?? "");
 // The legacy slug is a stable route key, not a displayed category name.
 // Explicit year children also allow newly configured full-paper folders.
 export const isFullPaperPypCategory = (node) =>
-  Boolean(node && (node.key === "year-based" ||
-    node.children?.some((child) => !child.isSynthetic && isYearFolderKey(child.key))));
+  Boolean(
+    node &&
+    (node.key === "year-based" ||
+      node.children?.some(
+        (child) => !child.isSynthetic && isYearFolderKey(child.key),
+      )),
+  );
 
 export const canFilterPypYear = (root, branch) =>
-  root?.key === "pyps" && Boolean(branch) &&
-  !branch.isSynthetic && !isFullPaperPypCategory(branch);
+  root?.key === "pyps" &&
+  Boolean(branch) &&
+  !branch.isSynthetic &&
+  !isFullPaperPypCategory(branch);
 
 export function getPypRecruitmentYear(test) {
   // This explicit year is separate from the generic year and sitting date.
