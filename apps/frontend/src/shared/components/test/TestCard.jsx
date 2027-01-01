@@ -304,6 +304,7 @@ function TestCard({
   const location = useLocation();
   const [isHovered, setIsHovered] = useState(false);
 
+  const comingSoon = checkIsComingSoon(test);
   // Determine if item is a Quiz or Full Test
   const isQuizItem =
     checkIsQuiz(test) ||
@@ -482,6 +483,44 @@ function TestCard({
   // Deterministic Priority CTA Resolution:
   // Coming Soon → Expired → Attempted/Completed → Unauthenticated (Login / Login to Unlock) → Locked → Live (Not Reg: Join Now / Reg: Attempt Now) → Upcoming (Not Reg: Register / Reg: Registered) → Start Now
   const resolvedCta = useMemo(() => {
+    if (comingSoon) {
+      if (isLiveTest || isQuizItem) {
+        if (!user)
+          return {
+            type: "login",
+            label: "Log in to register",
+            isLink: true,
+            to: "/login",
+            state: { from: "/live-tests?when=upcoming" },
+          };
+        if (isUserRegistered)
+          return {
+            type: "registered",
+            label: "Registered",
+            isStatusPill: true,
+          };
+        if (isLocked)
+          return {
+            type: "unlock",
+            label: "Get Pro Pass",
+            isLink: true,
+            to: "/pass",
+          };
+        if (onRegister)
+          return {
+            type: "register",
+            label: "Register",
+            isRegisterAction: true,
+          };
+        return {
+          type: "register",
+          label: "Register",
+          isLink: true,
+          to: "/live-tests?when=upcoming",
+        };
+      }
+      return { type: "coming_soon", label: "Coming Soon", isDisabled: true };
+    }
     // 1. Coming Soon (or no questions on non-live tests)
     if (checkIsComingSoon(test) || (noQuestions && !isLiveTest)) {
       return {
@@ -593,6 +632,8 @@ function TestCard({
     };
   }, [
     test,
+    comingSoon,
+    onRegister,
     noQuestions,
     isLiveTest,
     isExpired,
@@ -655,7 +696,7 @@ function TestCard({
         {/* Badges and Category Row */}
         <div className="flex flex-wrap items-center justify-between gap-1.5 mb-2">
           <div className="flex flex-wrap items-center gap-1.5">
-            {badges.map((badge) => {
+            {(comingSoon ? ["COMING SOON"] : badges).map((badge) => {
               const config = badgeConfig[badge] || {
                 bg: "bg-gray-200 dark:bg-slate-800",
                 color: "text-gray-700 dark:text-slate-300",
@@ -723,7 +764,7 @@ function TestCard({
               >
                 {test.title}
               </h3>
-              {test.description && (
+              {!comingSoon && test.description && (
                 <p
                   className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-1"
                   title={test.description}
@@ -737,85 +778,87 @@ function TestCard({
                 Single row on all screens: flex-nowrap + whitespace-nowrap so
                 Qs/Marks/Mins never stack on mobile; gaps, padding and font
                 size tighten on small screens so the three stats fit. */}
-            <div className="inline-flex flex-nowrap items-center gap-x-1.5 sm:gap-x-2.5 px-2 py-1 sm:px-2.5 sm:py-1.5 bg-slate-50/90 dark:bg-slate-800/60 rounded-xl border border-slate-100/90 dark:border-slate-800 text-[10px] sm:text-xs text-slate-600 dark:text-slate-300 font-medium max-w-full overflow-hidden whitespace-nowrap">
-              <span className="flex items-center gap-1 shrink-0">
-                <span className="text-xs">❓</span>
-                <>
-                  {displayQuestions} Qs
-                  {noQuestions && (
-                    <span className="ml-1 inline-flex items-center gap-0.5 text-amber-600">
-                      <Construction className="w-3 h-3" />
-                      <span className="text-[9px]">Updating</span>
+            {!comingSoon && (
+              <div className="inline-flex flex-nowrap items-center gap-x-1.5 sm:gap-x-2.5 px-2 py-1 sm:px-2.5 sm:py-1.5 bg-slate-50/90 dark:bg-slate-800/60 rounded-xl border border-slate-100/90 dark:border-slate-800 text-[10px] sm:text-xs text-slate-600 dark:text-slate-300 font-medium max-w-full overflow-hidden whitespace-nowrap">
+                <span className="flex items-center gap-1 shrink-0">
+                  <span className="text-xs">❓</span>
+                  <>
+                    {displayQuestions} Qs
+                    {noQuestions && (
+                      <span className="ml-1 inline-flex items-center gap-0.5 text-amber-600">
+                        <Construction className="w-3 h-3" />
+                        <span className="text-[9px]">Updating</span>
+                      </span>
+                    )}
+                  </>
+                </span>
+                {marks !== null && marks !== undefined && (
+                  <>
+                    <span className="text-slate-300 dark:text-slate-700 shrink-0">
+                      |
                     </span>
-                  )}
-                </>
-              </span>
-              {marks !== null && marks !== undefined && (
-                <>
-                  <span className="text-slate-300 dark:text-slate-700 shrink-0">
-                    |
-                  </span>
-                  <span className="flex items-center gap-1 shrink-0">
-                    <span className="text-xs">📄</span>
-                    {marks} Marks
-                  </span>
-                </>
-              )}
-              {duration !== null && duration !== undefined && (
-                <>
-                  <span className="text-slate-300 dark:text-slate-700 shrink-0">
-                    |
-                  </span>
-                  <span className="flex items-center gap-1 shrink-0">
-                    <span className="text-xs">🕒</span>
-                    {duration} Mins
-                  </span>
-                </>
-              )}
-
-              {/* Countdown for Upcoming items */}
-              {isUpcoming && startTimeVal && (
-                <>
-                  <span className="text-slate-300 dark:text-slate-700 shrink-0">
-                    |
-                  </span>
-                  <span className="flex items-center gap-1 shrink-0 text-indigo-600 dark:text-indigo-400 font-bold">
-                    <Clock className="w-3 h-3" />
-                    <span>Starts in {getTimeUntil(startTimeVal)}</span>
-                  </span>
-                </>
-              )}
-
-              {/* Reminder affordance for live/upcoming tests */}
-              {(isLive || isUpcoming) && !isExpired && onRegister && (
-                <>
-                  <span className="text-slate-300 dark:text-slate-700 shrink-0">
-                    |
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onRegister(test)}
-                    disabled={isRegistering || isUserRegistered}
-                    aria-label={
-                      isUserRegistered
-                        ? "Reminder set for this test"
-                        : "Remind me about this test"
-                    }
-                    title={isUserRegistered ? "Reminder set" : "Remind me"}
-                    className="flex items-center gap-1 shrink-0 text-indigo-600 dark:text-indigo-400 font-bold disabled:opacity-70 disabled:cursor-default"
-                  >
-                    <Bell className="w-3 h-3" aria-hidden="true" />
-                    <span>
-                      {isRegistering
-                        ? "…"
-                        : isUserRegistered
-                          ? "Reminder set"
-                          : "Remind me"}
+                    <span className="flex items-center gap-1 shrink-0">
+                      <span className="text-xs">📄</span>
+                      {marks} Marks
                     </span>
-                  </button>
-                </>
-              )}
-            </div>
+                  </>
+                )}
+                {duration !== null && duration !== undefined && (
+                  <>
+                    <span className="text-slate-300 dark:text-slate-700 shrink-0">
+                      |
+                    </span>
+                    <span className="flex items-center gap-1 shrink-0">
+                      <span className="text-xs">🕒</span>
+                      {duration} Mins
+                    </span>
+                  </>
+                )}
+
+                {/* Countdown for Upcoming items */}
+                {isUpcoming && startTimeVal && (
+                  <>
+                    <span className="text-slate-300 dark:text-slate-700 shrink-0">
+                      |
+                    </span>
+                    <span className="flex items-center gap-1 shrink-0 text-indigo-600 dark:text-indigo-400 font-bold">
+                      <Clock className="w-3 h-3" />
+                      <span>Starts in {getTimeUntil(startTimeVal)}</span>
+                    </span>
+                  </>
+                )}
+
+                {/* Reminder affordance for live/upcoming tests */}
+                {(isLive || isUpcoming) && !isExpired && onRegister && (
+                  <>
+                    <span className="text-slate-300 dark:text-slate-700 shrink-0">
+                      |
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onRegister(test)}
+                      disabled={isRegistering || isUserRegistered}
+                      aria-label={
+                        isUserRegistered
+                          ? "Reminder set for this test"
+                          : "Remind me about this test"
+                      }
+                      title={isUserRegistered ? "Reminder set" : "Remind me"}
+                      className="flex items-center gap-1 shrink-0 text-indigo-600 dark:text-indigo-400 font-bold disabled:opacity-70 disabled:cursor-default"
+                    >
+                      <Bell className="w-3 h-3" aria-hidden="true" />
+                      <span>
+                        {isRegistering
+                          ? "…"
+                          : isUserRegistered
+                            ? "Reminder set"
+                            : "Remind me"}
+                      </span>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Right Column: Merged CTA Action (Vertically Centered across Row 2 & 3) */}
@@ -926,7 +969,7 @@ function TestCard({
 
           {/* Right: Available Date Range or Leaderboard / Review Links */}
           <div className="flex items-center gap-1.5 flex-wrap ml-auto">
-            {showLeaderboardAndReview || isExpired ? (
+            {!comingSoon && (showLeaderboardAndReview || isExpired) ? (
               <div className="flex items-center gap-1.5">
                 <Link
                   to={leaderboardUrl}
@@ -953,7 +996,7 @@ function TestCard({
                   </Link>
                 )}
               </div>
-            ) : dateRange ? (
+            ) : !comingSoon && dateRange ? (
               <span className="flex items-center gap-1 font-medium text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 px-2 py-0.5 rounded-md text-[10px] sm:text-[11px] border border-amber-200/70 dark:border-amber-800/50">
                 <Calendar className="w-3 h-3 text-amber-600 dark:text-amber-400" />
                 <span>{dateRange}</span>

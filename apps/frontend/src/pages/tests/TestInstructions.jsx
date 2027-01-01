@@ -258,7 +258,9 @@ function TestInstructions() {
             loaded.exact &&
             loaded.canPrepare &&
             viewerId &&
-            currentTest.status === "published"
+            currentTest.status === "published" &&
+            !currentTest.isComingSoon &&
+            !currentTest.is_coming_soon
           ) {
             void apiClient
               .post(
@@ -299,7 +301,8 @@ function TestInstructions() {
           );
           setActualQuestionCount(qCount);
           setQuestionsLoading(false);
-          if (qCount === 0 && currentTest.isComingSoon) setNoQuestions(true);
+          if (currentTest.isComingSoon || currentTest.is_coming_soon)
+            setNoQuestions(true);
 
           // Series heading/enrichment should not hold up the test instructions.
           const parentId =
@@ -339,6 +342,7 @@ function TestInstructions() {
   const prefetchPromiseRef = useRef(null);
 
   const handleStartTest = () => {
+    if (test?.isComingSoon || test?.is_coming_soon) return;
     if (prefetchPromiseRef.current) return;
     if (
       test?.sourceTable === "quizzes" ||
@@ -983,6 +987,26 @@ function TestInstructions() {
     );
   }
 
+  if (test.isComingSoon || test.is_coming_soon) {
+    return (
+      <main className="min-h-screen grid place-items-center p-6">
+        <section className="text-center">
+          <h1 className="text-xl font-bold">{test.title}</h1>
+          <p className="my-3">Coming Soon</p>
+          <Link
+            to={
+              test.isLive || test.is_live
+                ? "/live-tests?when=upcoming"
+                : "/test-series"
+            }
+            className="text-indigo-600 font-semibold"
+          >
+            Back to tests
+          </Link>
+        </section>
+      </main>
+    );
+  }
   const _isQuestionsReady = !noQuestions && actualQuestionCount > 0;
 
   return (

@@ -3,7 +3,7 @@ import { logger } from "@trstprep/shared-config";
 
 import { useState, useEffect, useRef, useMemo, memo } from "react";
 import { Helmet } from "react-helmet-async";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Star,
   Users,
@@ -49,9 +49,9 @@ import {
 import {
   checkIsLive,
   checkIsLiveExpired,
-  checkIsUpcoming,
   checkIsQuiz,
   checkIsPermanentTest,
+  checkIsComingSoon,
   getPublicScheduledEventEnd,
   LIVE_CATEGORY_IDS,
   isPublishedCatalogTest,
@@ -632,9 +632,62 @@ function TestDetailsContent() {
   );
   const showingEvents =
     stageEvents.length > 0 && requestedCategoryPath[0] === SCHEDULED_EVENT_TAB;
+  const queryClient = useQueryClient();
+  const [registeringEvent, setRegisteringEvent] = useState(null);
+  const { data: eventRegistrations = [] } = useQuery({
+    queryKey: ["live-registrations", user?.id],
+    queryFn: async () => {
+      const response = await api.get("/api/live-tests/registrations");
+      return response.data?.data || [];
+    },
+    enabled: Boolean(user) && stageEvents.length > 0,
+    staleTime: 60_000,
+  });
+  const eventRegistered = (test) =>
+    eventRegistrations.some((row) => {
+      const sessionId = test.liveTestId ?? test.live_test_id;
+      if (sessionId)
+        return (
+          String(row.live_session_id ?? row.liveSessionId) === String(sessionId)
+        );
+      return hasMatchingIdentifier(
+        [row.id, row.public_id, row.slug, row.test_id],
+        [test.id, test._id, test.public_id, test.slug],
+      );
+    });
+  const registerForEvent = async (test) => {
+    if (!user) {
+      navigate("/login", { state: { from: location.pathname } });
+      return;
+    }
+    const id =
+      test.liveTestId ??
+      test.live_test_id ??
+      test.public_id ??
+      test.id ??
+      test._id;
+    if (!id || registeringEvent !== null) return;
+    setRegisteringEvent(String(id));
+    try {
+      await api.post(
+        `/api/live-tests/${encodeURIComponent(String(id))}/register`,
+      );
+      await queryClient.invalidateQueries({
+        queryKey: ["live-registrations", user.id],
+      });
+      toast.success("Registration confirmed");
+    } catch (error) {
+      toast.error(getErrorMessage(error) || "Could not register");
+    } finally {
+      setRegisteringEvent(null);
+    }
+  };
 
   // All permanent catalog rows use the same visibility boundary.
-  const permanentTests = visibleTests;
+  const permanentTests = useMemo(
+    () => visibleTests.filter((test) => !checkIsComingSoon(test)),
+    [visibleTests],
+  );
 
   // The full series list is loaded before rendering; server aggregate is
   // authoritative for the permanent count (including zero or > list cap).
@@ -685,7 +738,7 @@ function TestDetailsContent() {
     if (!allTestCategories.length) return { roots: [], index: null };
     return buildCategoryTree({
       categories: permanentCatalogCategories(allTestCategories),
-      tests: stageFilteredTests,
+      tests: stageFilteredTests.filter((test) => !checkIsComingSoon(test)),
       isFreeTest: (t) => getTestAccessType(t) === "FREE",
     });
   }, [stageFilteredTests, allTestCategories]);
@@ -2259,10 +2312,17 @@ function TestDetailsContent() {
                         seriesId={series.slug || series._id || seriesId}
                         series={series}
                         user={user}
-                        onRegister={() =>
-                          navigate(
-                            `/live-tests?tab=${checkIsQuiz(test) ? "quizzes" : "tests"}&when=${checkIsUpcoming(test) ? "upcoming" : "active"}`,
-                          )
+                        onRegister={() => registerForEvent(test)}
+                        isRegistered={eventRegistered(test)}
+                        isRegistering={
+                          registeringEvent !== null &&
+                          String(
+                            test.liveTestId ??
+                              test.live_test_id ??
+                              test.public_id ??
+                              test.id ??
+                              test._id,
+                          ) === registeringEvent
                         }
                       />
                     ))}

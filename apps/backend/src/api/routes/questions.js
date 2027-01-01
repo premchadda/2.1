@@ -65,6 +65,9 @@ router.get("/test/:testId", optionalAuth, async (req, res) => {
       });
     }
 
+    if (test.isComingSoon === true || test.is_coming_soon === true)
+      return res.status(409).json({ success: false, code: "TEST_COMING_SOON", message: "This test is coming soon" });
+
     const status = String(test.status ?? "")
       .trim()
       .toLowerCase();

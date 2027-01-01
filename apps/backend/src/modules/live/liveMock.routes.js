@@ -12,7 +12,23 @@ import { sanitizeErrorMessage } from "../../utils/sanitizeError.js";
 import { dbHelpers } from "../../infrastructure/database/postgres-helpers.js";
 import { EntitlementService } from "../../services/EntitlementService.js";
 
+import {
+  isComingSoonAnnouncement,
+  toAnnouncementDTO,
+} from "../tests/publicCatalogCounts.js";
 const router = express.Router();
+const livePublicDTO = (session) =>
+  isComingSoonAnnouncement(session)
+    ? toAnnouncementDTO({
+        ...session,
+        isComingSoon: true,
+        isLive: true,
+        type: "live-tests",
+        status: session.test_status ?? session.status,
+        liveTestId: session.id,
+      })
+    : session;
+
 const liveTestLimiter = createRateLimiter("moderate");
 
 const requireLiveTestEntitlement = async (req, res) => {
@@ -45,7 +61,7 @@ router.get("/", async (req, res) => {
   try {
     const { limit } = req.query;
     const tests = await liveMockService.getUpcoming(parseInt(limit) || 20);
-    res.json({ success: true, data: tests });
+    res.json({ success: true, data: tests.map(livePublicDTO) });
   } catch (error) {
     res
       .status(500)
@@ -57,7 +73,7 @@ router.get("/upcoming", async (req, res) => {
   try {
     const { limit } = req.query;
     const tests = await liveMockService.getUpcoming(parseInt(limit) || 20);
-    res.json({ success: true, data: tests });
+    res.json({ success: true, data: tests.map(livePublicDTO) });
   } catch (error) {
     res
       .status(500)
@@ -68,7 +84,26 @@ router.get("/upcoming", async (req, res) => {
 router.get("/active", async (req, res) => {
   try {
     const test = await liveMockService.getActive();
-    res.json({ success: true, data: test });
+    res.json({ success: true, data: test ? livePublicDTO(test) : null });
+  } catch (error) {
+    res
+      .status(500)
+      .json({ success: false, message: sanitizeErrorMessage(error) });
+  }
+});
+
+router.get("/registrations", protect, async (req, res) => {
+  try {
+    const { rows } = await dbHelpers.pool.query(
+      `SELECT DISTINCT t.id, t.public_id, t.slug, a.metadata->>'liveSessionId' AS live_session_id
+        FROM attempts a JOIN tests t ON t.id=a.test_id
+        WHERE a.user_id=$1 AND a.is_active=true AND NOT COALESCE(a.is_deleted,false)
+          AND a.metadata->>'liveSessionId' IS NOT NULL
+          AND LOWER(COALESCE(a.status,'')) NOT IN ('abandoned','revoked')`,
+      [req.user.id],
+    );
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json({ success: true, data: rows });
   } catch (error) {
     res
       .status(500)
@@ -84,7 +119,18 @@ router.get("/:id", async (req, res) => {
         .status(404)
         .json({ success: false, message: "Live test not found" });
     }
-    res.json({ success: true, data: test });
+    if (
+      test.test_is_active === false ||
+      (test.test_status &&
+        !["published", "active", "scheduled", "live"].includes(
+          test.test_status,
+        ))
+    ) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Live test not found" });
+    }
+    res.json({ success: true, data: livePublicDTO(test) });
   } catch (error) {
     res
       .status(500)

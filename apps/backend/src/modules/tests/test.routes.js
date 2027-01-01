@@ -91,7 +91,7 @@ import {
   buildResultPayload,
   toPublicTestDTO,
 } from "./test.helpers.js";
-import { publicCatalogVisibility, publicSeriesVisibility, catalogKind, isPublicSeries } from "./publicCatalogCounts.js";
+import { isComingSoonAnnouncement, publicCatalogVisibility, publicSeriesVisibility, catalogKind, isPublicSeries } from "./publicCatalogCounts.js";
 import { PUBLIC_ID_PATTERNS } from "../../infrastructure/database/db/constants.js";
 import logger from "../../infrastructure/logger/logger.js";
 
@@ -703,6 +703,13 @@ router.get("/:testId/policy", optionalAuth, async (req, res) => {
       });
     }
 
+    if (isComingSoonAnnouncement(test)) {
+      if (!["published","active","scheduled"].includes(String(test.status || "").toLowerCase()) ||
+          test.isActive === false || test.is_active === false || test.isDeleted || test.is_deleted) {
+        return res.status(404).json({ success: false, message: "Test not available" });
+      }
+      return res.json({ success: true, data: { canStart: false, canAttempt: false, canViewInstructions: false, code: "TEST_COMING_SOON" } });
+    }
     const context = await getInstructionAttemptContext(req.user, test);
     const policy = TestPolicyEngine.resolveTestAccess(req.user, test, context);
 
@@ -763,6 +770,14 @@ router.get("/:testId", optionalAuth, async (req, res) => {
           message: "This test is no longer available.",
         });
       }
+    }
+
+    if (isComingSoonAnnouncement(test)) {
+      if (!["published", "active", "scheduled"].includes(qTestStatus) ||
+          test.is_active === false || test.isActive === false || test.is_deleted || test.isDeleted) {
+        return res.status(404).json({ success: false, message: "Test not available" });
+      }
+      return res.json({ success: true, data: toPublicTestDTO(test) });
     }
 
     const [context, series, [enrichedTest]] = await Promise.all([
@@ -1153,6 +1168,10 @@ router.get("/:testId/questions", protect, async (req, res) => {
       });
     }
 
+    if (isComingSoonAnnouncement(test)) return res.status(409).json({
+      success: false, code: "TEST_COMING_SOON", message: "This test is coming soon",
+    });
+
     // Test Lifecycle state enforcement (matches POST /:testId/start):
     const qTestStatus = String(test.status || "").toLowerCase();
     const qIsAdmin = req.user?.role === "admin" || Boolean(req.user?.isAdmin);
@@ -1362,6 +1381,7 @@ router.post("/:testId/prepare", protect, async (req, res) => {
     const test = await findTestByIdentifier(req.params.testId, dbHelpers);
     if (
       !test ||
+      isComingSoonAnnouncement(test) ||
       String(test.status || "").toLowerCase() !== "published" ||
       test.is_active === false ||
       test.isActive === false ||
@@ -1482,6 +1502,11 @@ router.post("/:testId/start", traceStart, protect, async (req, res) => {
         success: false,
         message: "Test not found",
       });
+    }
+
+    if (isComingSoonAnnouncement(test)) {
+      await finalizeStartTxn(false);
+      return res.status(409).json({ success: false, code: "TEST_COMING_SOON", message: "This test is coming soon" });
     }
 
     // Test Lifecycle state enforcement (matches POST /:testId/start):

@@ -178,6 +178,7 @@ export const checkIsPermanentTest = (test) => {
 
 export const checkIsUpcoming = (test) => {
   if (!test) return false;
+  if (checkIsComingSoon(test)) return checkIsLive(test) || checkIsQuiz(test);
   const dateVal = getTestStartDate(test);
   if (!dateVal) return false;
   const d = new Date(dateVal);
@@ -185,7 +186,7 @@ export const checkIsUpcoming = (test) => {
 };
 
 export const checkIsLiveExpired = (test) => {
-  if (!test) return false;
+  if (!test || checkIsComingSoon(test)) return false;
   if (test.status === "expired") return true;
   const endDate = getTestEndDate(test);
   if (endDate) {
@@ -229,6 +230,8 @@ export const getPublicScheduledEventEnd = (test, now = Date.now()) => {
     !(checkIsLive(test) || checkIsQuiz(test))
   )
     return null;
+  if (checkIsComingSoon(test))
+    return test.eventWindow === "announced" ? Infinity : null;
   const rawStart = getExplicitScheduleStartDate(test);
   if (!rawStart) return null;
   const start = new Date(rawStart).getTime();
@@ -316,17 +319,12 @@ export const checkIsLiveOngoing = (test) => {
   return true;
 };
 
-export const checkIsComingSoon = (test) => {
-  if (!test || checkIsLive(test) || checkIsUpcoming(test)) return false;
-  const isComingSoon = test.isComingSoon || test.is_coming_soon;
-  if (!isComingSoon) return false;
-  const releaseDate = test.comingSoonDate || test.coming_soon_date;
-  if (!releaseDate) return true;
-  return new Date(releaseDate) > new Date();
-};
+// Only the administrator's explicit flag controls readiness; a date never clears it.
+export const checkIsComingSoon = (test) =>
+  test?.isComingSoon === true || test?.is_coming_soon === true;
 
 export const getTestStartDate = (test) => {
-  if (!test) return null;
+  if (!test || checkIsComingSoon(test)) return null;
   return (
     test.scheduledAt ||
     test.scheduled_at ||
@@ -345,7 +343,7 @@ export const getTestStartDate = (test) => {
 };
 
 export const getTestEndDate = (test) => {
-  if (!test) return null;
+  if (!test || checkIsComingSoon(test)) return null;
   return (
     test.endTime ||
     test.end_time ||

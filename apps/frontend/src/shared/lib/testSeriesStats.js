@@ -1,5 +1,6 @@
 import {
   checkIsPermanentTest,
+  checkIsComingSoon,
   isTransientCatalogLabel,
   isPublishedCatalogTest,
 } from "../utils/testClassification.js";
@@ -78,7 +79,7 @@ export const categorizeTestsList = (tests = []) => {
   const otherCounts = {};
 
   tests.forEach((t) => {
-    if (!checkIsPermanentTest(t)) return;
+    if (!checkIsPermanentTest(t) || checkIsComingSoon(t)) return;
     const cat = String(t.categoryName || t.category_name || t.category || "");
     const sub = String(
       t.testCategoryName ||
@@ -225,7 +226,7 @@ const toCountObject = (counts = {}) => {
 
 export const getSeriesTestStats = (series = {}, tests = series.tests) => {
   const publishedRows = uniqueCatalogRows(tests, series);
-  const permanentRows = publishedRows.filter(checkIsPermanentTest);
+  const permanentRows = publishedRows.filter((test) => checkIsPermanentTest(test) && !checkIsComingSoon(test));
   const serverCounts = series.testCounts ?? series.test_counts;
 
   // Category aggregates are authoritative even when empty, but older cached

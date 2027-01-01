@@ -327,6 +327,11 @@ const LiveTestInterface = () => {
           details?.message || error?.message || "Failed to load live test";
         const code = details?.code || null;
 
+        if (code === "TEST_COMING_SOON") {
+          toast("This test is coming soon. Registration is available.");
+          navigate("/live-tests?when=upcoming", { replace: true });
+          return;
+        }
         if (status === 401) {
           navigate("/login", {
             state: { from: `/live-tests/${liveTestId}`, message: msg },

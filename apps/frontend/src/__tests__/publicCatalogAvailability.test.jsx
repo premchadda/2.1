@@ -460,6 +460,16 @@ describe("published catalog presentation", () => {
     catalog.getTestsBySeriesId.mockResolvedValue([
       scheduled,
       {
+        id: 1036,
+        title: "Upcoming announcement",
+        catalogKind: "live",
+        type: "live-tests",
+        status: "published",
+        isComingSoon: true,
+        eventWindow: "announced",
+        testCategoryId: 21,
+      },
+      {
         ...scheduled,
         id: 7,
         title: "Scheduled live sectional",
@@ -494,6 +504,7 @@ describe("published catalog presentation", () => {
       screen.getByRole("region", { name: "Scheduled live events" }),
     ).toBeInTheDocument();
     expect(screen.getByText("Tomorrow's live mock")).toBeInTheDocument();
+    expect(screen.getByText("Upcoming announcement")).toBeInTheDocument();
     expect(screen.getByText("Scheduled live sectional")).toBeInTheDocument();
     expect(screen.getByText("Scheduled live mini")).toBeInTheDocument();
     expect(screen.queryByText(/Hidden .* event/)).not.toBeInTheDocument();

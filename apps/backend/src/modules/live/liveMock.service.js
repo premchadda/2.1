@@ -1,3 +1,4 @@
+import { isComingSoonAnnouncement } from "../tests/publicCatalogCounts.js";
 /**
  * Live Mock Infrastructure Service
  *
@@ -467,11 +468,31 @@ const findAttempt = async (client, userId, session) =>
   (await client.query(attemptSql, [userId, session.test_id, session.id]))
     .rows[0] || null;
 
-const assertSessionOpen = (session, now) => {
+const assertSessionOpen = (session, now, { registration = false } = {}) => {
+  if (
+    session.test_is_active === false ||
+    (session.test_status &&
+      !["published", "active", "scheduled", "live"].includes(
+        session.test_status,
+      ))
+  ) {
+    throw liveError(
+      "Live test is not available",
+      "LIVE_TEST_NOT_AVAILABLE",
+      404,
+    );
+  }
+  if (!registration && isComingSoonAnnouncement(session)) {
+    throw liveError("This test is coming soon", "TEST_COMING_SOON", 409);
+  }
   if (session.is_active === false) {
     throw liveError("Live test is not active", "LIVE_TEST_NOT_ACTIVE");
   }
-  if (session.end_time && new Date(session.end_time) <= now) {
+  if (
+    !(registration && isComingSoonAnnouncement(session)) &&
+    session.end_time &&
+    new Date(session.end_time) <= now
+  ) {
     throw liveError("Live test has ended", "LIVE_TEST_EXPIRED");
   }
 };
@@ -733,7 +754,7 @@ const liveMockService = {
       client = await pool.connect();
       const result = await client.query(
         `
-        SELECT lt.*, t.title, t.total_questions, t.duration,
+        SELECT lt.*, t.title, t.total_questions, t.duration, t.is_coming_soon AS test_is_coming_soon, t.status AS test_status, t.is_active AS test_is_active,
                ts.title as series_name,
                CASE 
                  WHEN lt.start_time <= NOW() AND (lt.end_time IS NULL OR lt.end_time >= NOW()) THEN 'live'
@@ -746,7 +767,8 @@ const liveMockService = {
         WHERE lt.is_active = true
           AND NOT COALESCE(lt.is_deleted, false)
           AND NOT COALESCE(t.is_deleted, false)
-          AND (lt.end_time IS NULL OR lt.end_time >= NOW() - INTERVAL '2 hours')
+          AND t.is_active IS NOT FALSE AND LOWER(COALESCE(t.status,'published')) IN ('published','active','scheduled','live')
+          AND (COALESCE(t.is_coming_soon,false) OR lt.end_time IS NULL OR lt.end_time >= NOW() - INTERVAL '2 hours')
         ORDER BY 
           CASE WHEN lt.start_time <= NOW() AND (lt.end_time IS NULL OR lt.end_time >= NOW()) THEN 0 ELSE 1 END,
           lt.start_time ASC
@@ -778,7 +800,9 @@ const liveMockService = {
         WHERE lt.is_active = true
           AND NOT COALESCE(lt.is_deleted, false)
           AND NOT COALESCE(t.is_deleted, false)
-          AND lt.start_time <= NOW()
+          AND t.is_active IS NOT FALSE AND NOT COALESCE(t.is_coming_soon,false)
+        AND LOWER(COALESCE(t.status,'published')) IN ('published','active','scheduled','live')
+        AND lt.start_time <= NOW()
           AND (lt.end_time IS NULL OR lt.end_time > NOW())
         ORDER BY lt.start_time DESC
         LIMIT 1
@@ -807,6 +831,8 @@ const liveMockService = {
       `SELECT lt.*, t.id AS test_id, t.title, t.total_questions,
               COALESCE((to_jsonb(lt)->>'duration_minutes')::integer, t.duration) AS duration,
               t.instructions, t.public_id AS test_public_id, t.slug,
+              t.is_coming_soon AS test_is_coming_soon, t.status AS test_status,
+              t.is_active AS test_is_active,
               to_jsonb(t)->>'marks_per_question' AS marks_per_question,
               t.negative_marking, t.total_marks,
               t.content_source, t.start_time AS test_start_time,
@@ -846,7 +872,7 @@ const liveMockService = {
         const session = await lockLiveSession(client, resolved, this);
         if (!session)
           throw liveError("Live test not found", "LIVE_TEST_NOT_FOUND", 404);
-        assertSessionOpen(session, new Date());
+        assertSessionOpen(session, new Date(), { registration: true });
         const existing = await findAttempt(client, userId, session);
         if (existing)
           return { action: "already_registered", attemptId: existing.id };
@@ -1434,7 +1460,12 @@ const liveMockService = {
       if (!row) return null;
 
       const resultTime = row.result_time ? new Date(row.result_time) : null;
-      const resultReleased = !resultTime || resultTime <= new Date();
+      const endTime = session.end_time ? new Date(session.end_time) : null;
+      const resultReleased = Boolean(
+        endTime &&
+        endTime <= new Date() &&
+        (!resultTime || resultTime <= new Date()),
+      );
 
       // Rows without a snapshot predate the fix. They can only offer a
       // best-effort legacy review without changing existing awarded scores.

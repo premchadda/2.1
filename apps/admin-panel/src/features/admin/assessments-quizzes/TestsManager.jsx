@@ -2684,7 +2684,11 @@ function TestsManager() {
             : t,
         ),
       );
-      toast.success("Test published successfully");
+      toast.success(
+        updatedRow?.isComingSoon || updatedRow?.is_coming_soon
+          ? "Coming Soon announcement published. Paper details remain hidden."
+          : "Test published successfully",
+      );
     } catch (error) {
       logger.error("Failed to publish test:", error);
       setPublicationIssue({

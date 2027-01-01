@@ -54,6 +54,40 @@ const mountRoster = (client, url = "/live-tests") =>
   );
 
 describe("Live Tests directory", () => {
+  it("renders only announcement metadata and permits preregistration even after the stored schedule", () => {
+    const register = vi.fn();
+    render(
+      <MemoryRouter>
+        <ActualTestCard
+          test={{
+            id: 1036,
+            title: "Coming soon mock",
+            type: "live-tests",
+            isLive: true,
+            isComingSoon: true,
+            totalQuestions: 145,
+            totalMarks: 390,
+            duration: 135,
+            description: "Hidden duration 135",
+            scheduledAt: "2020-01-01T05:57:00Z",
+            endTime: "2020-01-01T08:12:00Z",
+          }}
+          user={{ id: 7 }}
+          onRegister={register}
+        />
+      </MemoryRouter>,
+    );
+    expect(
+      screen.getByText("COMING SOON", { exact: true }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        /145 Qs|390 Marks|135 Mins|2020|Hidden duration|Attempt Now|Solutions/,
+      ),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Register/i }));
+    expect(register).toHaveBeenCalledTimes(1);
+  });
   it("labels a registered future live paper Scheduled, never Attempt Now", () => {
     render(
       <MemoryRouter>

@@ -5,7 +5,7 @@ import responseCache from "../../middleware/responseCache.js";
 import { readQuery } from "../../../config/database-replicas.js";
 import logger from "../../infrastructure/logger/logger.js";
 
-import { catalogKind, classifyCatalogTest, publicCatalogVisibility } from "../../modules/tests/publicCatalogCounts.js";
+import { isComingSoonAnnouncement, toAnnouncementDTO, catalogKind, classifyCatalogTest, publicCatalogVisibility } from "../../modules/tests/publicCatalogCounts.js";
 
 const router = express.Router();
 const LIVE_ROSTER_KIND = catalogKind("t");
@@ -28,7 +28,7 @@ router.get(
         publicCatalogVisibility("t", { allowLiveStatus: true, allowScheduledStatus: true, extraLiveSignal: "lt.id IS NOT NULL" }),
         `(${LIVE_ROSTER_KIND} IN ('live', 'quiz') OR lt.id IS NOT NULL)`,
         `(
-        COALESCE(lt.end_time, t.end_time) IS NULL 
+        COALESCE(t.is_coming_soon,false) OR COALESCE(lt.end_time, t.end_time) IS NULL
         OR COALESCE(lt.end_time, t.end_time) >= NOW() - INTERVAL '7 days'
         OR (COALESCE(lt.start_time, t.scheduled_at, t.start_time) IS NOT NULL AND COALESCE(lt.start_time, t.scheduled_at, t.start_time) >= NOW() - INTERVAL '7 days')
       )`,
@@ -56,6 +56,7 @@ router.get(
         `WITH matching AS MATERIALIZED (
           SELECT t.id AS test_id, lt.id AS live_test_id,
             CASE
+              WHEN COALESCE(t.is_coming_soon,false) THEN 1
               WHEN COALESCE(lt.start_time, t.scheduled_at, t.start_time) <= NOW()
                 AND (COALESCE(lt.end_time, t.end_time) IS NULL OR COALESCE(lt.end_time, t.end_time) >= NOW()) THEN 0
               WHEN COALESCE(lt.start_time, t.scheduled_at, t.start_time) > NOW() THEN 1
@@ -69,7 +70,7 @@ router.get(
               AND NOT COALESCE(l.is_deleted, false) AND NOT COALESCE(l.is_archived, false)
               AND (l.status IS NULL OR LOWER(BTRIM(l.status)) IN
                 ('scheduled', 'live', 'active', 'published', 'completed', 'ended', 'expired'))
-              AND l.end_time >= NOW() - INTERVAL '7 days'
+              AND (COALESCE(t.is_coming_soon,false) OR l.end_time >= NOW() - INTERVAL '7 days')
             -- A test may have many scheduled instances. Choose exactly one:
             -- running first, nearest future second, most recent past last.
             ORDER BY CASE WHEN l.start_time <= NOW() AND l.end_time >= NOW() THEN 0
@@ -97,6 +98,7 @@ router.get(
                  SELECT COUNT(DISTINCT a.user_id)::integer
                  FROM attempts a
                  WHERE a.test_id = t.id AND a.is_active = true AND COALESCE(a.is_deleted, false) = false
+                   AND (lt.id IS NULL OR a.metadata->>'liveSessionId' = lt.id::text)
                ) END AS participants_count,
                totals.live_listing_total
         FROM (SELECT COUNT(*) AS live_listing_total FROM matching) totals
@@ -129,6 +131,9 @@ router.get(
           } = row;
           const camel = dbHelpers.toCamel(item);
           const isQuiz = classifyCatalogTest(camel) === "quiz";
+          if (isComingSoonAnnouncement(camel)) {
+            return { ...toAnnouncementDTO(camel), itemType: isQuiz ? "quiz" : "test" };
+          }
 
           const realParticipants = Number(row.participants_count) || 0;
 

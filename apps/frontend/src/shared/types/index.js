@@ -441,6 +441,8 @@ export function mapTestToFrontend(backendTest) {
       (backendTest.is_pro || backendTest.isPro ? "Pro" : "Free"),
     testType: backendTest.testType ?? backendTest.test_type ?? null,
     catalogKind: backendTest.catalogKind ?? backendTest.catalog_kind ?? null,
+    eventWindow: backendTest.eventWindow ?? backendTest.event_window ?? null,
+    liveTestId: backendTest.liveTestId ?? backendTest.live_test_id ?? null,
     isLive: backendTest.isLive === true || backendTest.is_live === true,
     isQuiz: backendTest.isQuiz === true || backendTest.is_quiz === true,
     isDeleted:

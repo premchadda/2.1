@@ -177,6 +177,22 @@ const getTestBank = (test, reqOverrides = {}) => {
 };
 
 describe("test-bank questions lifecycle guard (#58)", () => {
+  it("never loads published Coming Soon questions even when the hidden start is past", async () => {
+    mockFetchTestQuestions.mockClear();
+    const { statusCode, body } = await getTestBank({
+      id: 1,
+      status: "published",
+      isActive: true,
+      isComingSoon: true,
+      isLive: true,
+      scheduledAt: "2020-01-01T00:00:00Z",
+      totalQuestions: 100,
+    });
+    expect(statusCode).toBe(409);
+    expect(body.code).toBe("TEST_COMING_SOON");
+    expect(mockFetchTestQuestions).not.toHaveBeenCalled();
+  });
+
   beforeEach(() => {
     jest.clearAllMocks();
     mockFetchTestQuestions.mockResolvedValue([]);
@@ -369,7 +385,9 @@ describe("public series catalog exact lookup", () => {
   ])(
     "reads exact %s with one bounded SQL page and exact total",
     async (identifier, params) => {
-      mockSeriesQuery.mockResolvedValue({ rows: [{ ...papers[1], _catalog_total: 2 }] });
+      mockSeriesQuery.mockResolvedValue({
+        rows: [{ ...papers[1], _catalog_total: 2 }],
+      });
       const result = await serve(identifier, { page: "2", limit: "1" });
       expect(result.statusCode).toBe(200);
       expect(result.body).toEqual({
@@ -392,22 +410,32 @@ describe("public series catalog exact lookup", () => {
   );
 
   it("retains the exact total on an out-of-range paginated request", async () => {
-    mockSeriesQuery.mockResolvedValue({ rows: [{ id: null, _catalog_total: 2 }] });
+    mockSeriesQuery.mockResolvedValue({
+      rows: [{ id: null, _catalog_total: 2 }],
+    });
     expect((await serve(publicId, { page: "99", limit: "1" })).body).toEqual({
-      success: true, count: 0, total: 2, data: [],
+      success: true,
+      count: 0,
+      total: 2,
+      data: [],
     });
     expect(mockSeriesQuery).toHaveBeenCalledTimes(1);
     expect(mockSeriesLookup).not.toHaveBeenCalled();
   });
 
   it("bounded legacy alias fallback keeps an empty page and its exact total", async () => {
-    mockSeriesQuery.mockResolvedValueOnce({ rows: [] })
+    mockSeriesQuery
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [{ id: null, _catalog_total: 2 }] });
     mockSeriesLookup.mockResolvedValue({ id: 42 });
-    expect((await serve("SSC-CGL-2026-TIER-2", { page: "99", limit: "1" })).body)
-      .toEqual({ success: true, count: 0, total: 2, data: [] });
-    expect(mockSeriesQuery).toHaveBeenNthCalledWith(2,
-      expect.stringContaining("LIMIT $2 OFFSET $3"), [42, 1, 98]);
+    expect(
+      (await serve("SSC-CGL-2026-TIER-2", { page: "99", limit: "1" })).body,
+    ).toEqual({ success: true, count: 0, total: 2, data: [] });
+    expect(mockSeriesQuery).toHaveBeenNthCalledWith(
+      2,
+      expect.stringContaining("LIMIT $2 OFFSET $3"),
+      [42, 1, 98],
+    );
   });
 
   it("returns a genuinely empty exact series without fallback", async () => {

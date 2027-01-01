@@ -72,6 +72,46 @@ describe("live mock attempt integrity", () => {
     mockBroadcast.mockReset();
   });
 
+  it("allows early registration but blocks all start mutations while coming soon", async () => {
+    const announced = {
+      ...session,
+      test_status: "published",
+      test_is_active: true,
+      test_is_coming_soon: true,
+      end_time: new Date(Date.now() - 60_000).toISOString(),
+    };
+    jest.spyOn(liveMockService, "getById").mockResolvedValue(announced);
+    const registration = makeClient((sql) => {
+      if (sql.includes("live_registration_has_capacity"))
+        return { rows: [{ has_capacity: true }] };
+      if (sql.includes("INSERT INTO attempts"))
+        return { rows: [{ id: 99, status: "not_started" }] };
+      return { rows: [] };
+    });
+    await expect(liveMockService.register(7, 5)).resolves.toMatchObject({
+      action: "registered",
+      attemptId: 99,
+    });
+    expect(
+      registration.query.mock.calls.some(([sql]) =>
+        sql.includes("INSERT INTO attempts"),
+      ),
+    ).toBe(true);
+    const blocked = makeClient((sql) => {
+      if (/FROM attempts WHERE user_id/.test(sql))
+        return { rows: [{ id: 99, status: "not_started" }] };
+      return { rows: [] };
+    });
+    await expect(liveMockService.startAttempt(7, 5)).rejects.toMatchObject({
+      code: "TEST_COMING_SOON",
+    });
+    expect(
+      blocked.query.mock.calls.some(([sql]) =>
+        /INSERT INTO attempts|UPDATE attempts/.test(sql),
+      ),
+    ).toBe(false);
+  });
+
   it("rejects submissions for a registered-but-never-started attempt", async () => {
     jest.spyOn(liveMockService, "getById").mockResolvedValue(session);
     const client = makeClient((sql) => {
@@ -356,8 +396,13 @@ describe("live mock attempt integrity", () => {
     }
   });
 
-  it("releases review data only after result_time", async () => {
-    jest.spyOn(liveMockService, "getById").mockResolvedValue(session);
+  it("releases review data only after contest end and result_time", async () => {
+    jest
+      .spyOn(liveMockService, "getById")
+      .mockResolvedValue({
+        ...session,
+        end_time: new Date(Date.now() - 120_000).toISOString(),
+      });
     makeClient((sql) => {
       if (sql.includes("a.*") && sql.includes("FROM attempts a")) {
         return {
@@ -779,6 +824,12 @@ describe("live mock attempt integrity", () => {
       "live:14:2": "0",
       "live:14:3": false,
     });
+    jest
+      .spyOn(liveMockService, "getById")
+      .mockResolvedValue({
+        ...session,
+        end_time: new Date(Date.now() - 1).toISOString(),
+      });
     makeClient(handler);
     const result = await liveMockService.getResults(7, 5);
     expect(result.questions[0]).toMatchObject({
@@ -956,8 +1007,7 @@ describe("live mock attempt integrity", () => {
                 question_format: "cloze",
                 passage_id: 77,
                 passage_content: "Passage with {{blank:1}} and {{blank:2}}.",
-                passage_content_hi:
-                  "गद्यांश {{blank:1}} और {{blank:2}} के साथ।",
+                passage_content_hi: "गद्यांश {{blank:1}} और {{blank:2}} के साथ।",
                 passage_title: "Cloze Passage",
                 passage_blanks: ["1", "2"],
                 question_version_id: 505,
@@ -990,10 +1040,7 @@ describe("live mock attempt integrity", () => {
       expect(q.questionText).toBe("Fill in {{blank:1}} carefully.");
       expect(q.questionTextHi).toBe("{{blank:1}} को ध्यान से भरें।");
       expect(q.question_text_hi).toBe("{{blank:1}} को ध्यान से भरें।");
-      expect(q.optionsHi).toEqual([
-        { text: "विकल्प ए" },
-        { text: "विकल्प बी" },
-      ]);
+      expect(q.optionsHi).toEqual([{ text: "विकल्प ए" }, { text: "विकल्प बी" }]);
       expect(q.options_hi).toEqual(q.optionsHi);
       expect(q.optionIds).toEqual([
         "11111111-1111-4111-8111-111111111111",

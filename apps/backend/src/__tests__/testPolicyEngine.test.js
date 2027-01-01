@@ -117,6 +117,24 @@ describe("TestPolicyEngine Matrix Suite", () => {
   });
 
   describe("Guest Access Layer", () => {
+    test("published Coming Soon is discoverable but blocked from start even after date", () => {
+      const policy = TestPolicyEngine.resolveTestAccess(
+        { id: 1, role: "user" },
+        {
+          ...mockFreeTest,
+          isComingSoon: true,
+          scheduledAt: "2020-01-01T00:00:00Z",
+        },
+      );
+      expect(policy).toMatchObject({
+        canDiscover: true,
+        canViewDetails: true,
+        canViewInstructions: false,
+        canStart: false,
+        code: "TEST_COMING_SOON",
+      });
+    });
+
     test("guest can discover and view details of published free test, but cannot start", () => {
       const policy = TestPolicyEngine.resolveTestAccess(null, mockFreeTest);
       expect(policy.canDiscover).toBe(true);

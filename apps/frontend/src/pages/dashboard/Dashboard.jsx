@@ -32,6 +32,7 @@ import { historyAttemptId } from "../../shared/utils/resultNavigation.js";
 import TopPerformers from "./TopPerformers";
 import {
   checkIsLiveExpired,
+  checkIsComingSoon,
   checkIsQuiz,
   checkIsLive,
   isPublishedCatalogTest,
@@ -241,6 +242,7 @@ function DashboardContent({ user, currentUserId }) {
             .filter(
               (test) =>
                 isPublishedCatalogTest(test, { allowScheduled: true }) &&
+                !checkIsComingSoon(test) &&
                 test.isPublic !== false &&
                 test.is_public !== false &&
                 !checkIsQuiz(test) &&
@@ -302,6 +304,7 @@ function DashboardContent({ user, currentUserId }) {
             .filter(
               (test) =>
                 isPublishedCatalogTest(test, { allowScheduled: true }) &&
+                !checkIsComingSoon(test) &&
                 test.isPublic !== false &&
                 test.is_public !== false &&
                 getTestAccessType(test) === "FREE" &&

@@ -1,3 +1,4 @@
+import { isComingSoonAnnouncement } from "../../modules/tests/publicCatalogCounts.js";
 import express from "express";
 import {
   testQuestionPlacementFilter,
@@ -167,6 +168,7 @@ const syncLiveTestRow = async (client, testRow, { deleted = false } = {}) => {
           `UPDATE live_tests
            SET start_time = $2,
                end_time = $3,
+               result_time = GREATEST(COALESCE(result_time, $3::timestamp), $3::timestamp),
                is_active = true,
                is_deleted = false,
                deleted_at = NULL,
@@ -197,11 +199,11 @@ const syncLiveTestRow = async (client, testRow, { deleted = false } = {}) => {
       } else {
         await client.query(
           `INSERT INTO live_tests (
-            test_id, start_time, end_time, is_active, is_deleted, is_archived,
+            test_id, start_time, end_time, result_time, is_active, is_deleted, is_archived,
             name, description, category, duration_minutes, total_questions,
             negative_marking, status, created_at, updated_at
           ) VALUES (
-            $1, $2, $3, true, false, false,
+            $1, $2, $3, $3, true, false, false,
             $4, $5, $6, $7, $8,
             $9, $10, NOW(), NOW()
           )`,
@@ -239,6 +241,11 @@ const syncLiveTestRow = async (client, testRow, { deleted = false } = {}) => {
       );
     }
   } catch (err) {
+    if (
+      isComingSoonAnnouncement(testRow) &&
+      ["published", "scheduled", "active"].includes(String(testRow.status))
+    )
+      throw err;
     logger.warn("[LiveTestSync] Non-fatal sync warning:", err.message);
   }
 };
@@ -1614,7 +1621,29 @@ router.put("/tests/:id", validateBody(testSchema), async (req, res) => {
       );
     }
 
+    const incomingComingSoon = req.body.isComingSoon ?? req.body.is_coming_soon;
+    if (incomingComingSoon !== undefined) {
+      updateInput.isComingSoon = incomingComingSoon === true;
+      updateInput.is_coming_soon = incomingComingSoon === true;
+    }
     const payload = normalizeTestPayloadForDb(updateInput);
+    const effectiveTest = {
+      ...test,
+      ...payload,
+      ...(incomingComingSoon !== undefined
+        ? {
+            isComingSoon: incomingComingSoon === true,
+            is_coming_soon: incomingComingSoon === true,
+          }
+        : {}),
+      id: test.id,
+    };
+    const releasesAnnouncement =
+      isComingSoonAnnouncement(test) &&
+      !isComingSoonAnnouncement(effectiveTest) &&
+      [LIFECYCLE_STATES.PUBLISHED, LIFECYCLE_STATES.SCHEDULED].includes(
+        payload.status,
+      );
 
     if (req.body.tier && stageIds.length > existingStageIds.length) {
       logger.warn(
@@ -1626,13 +1655,9 @@ router.put("/tests/:id", validateBody(testSchema), async (req, res) => {
       [LIFECYCLE_STATES.PUBLISHED, LIFECYCLE_STATES.SCHEDULED].includes(
         payload.status,
       ) &&
-      test.status !== payload.status
+      (test.status !== payload.status || releasesAnnouncement)
     ) {
-      const { errors } = await getPublicationValidation({
-        ...test,
-        ...payload,
-        id: test.id,
-      });
+      const { errors } = await getPublicationValidation(effectiveTest);
       if (errors.length) return sendPublicationErrors(res, errors);
     }
 
@@ -1680,6 +1705,9 @@ router.put("/tests/:id", validateBody(testSchema), async (req, res) => {
         await syncTestSections(client, test.id, sectionIds, {
           unlinkMissing: true,
         });
+      }
+      if (releasesAnnouncement) {
+        await publishTestRevision(client, test.id, req.user?.id ?? null);
       }
       if (liveTouched) {
         await syncLiveTestRow(client, {
@@ -2161,6 +2189,18 @@ const getPublicationValidation = async (
         field: "scheduledEnd",
         message: "Live test end must be after its scheduled start",
       });
+    else if (!isComingSoonAnnouncement(test) && end <= Date.now())
+      validationErrors.push({
+        field: "scheduledEnd",
+        message: "Reschedule the ended live event before enabling attempts",
+      });
+  }
+  if (isComingSoonAnnouncement(test)) {
+    return {
+      errors: validationErrors,
+      questionCount:
+        Number(test.totalQuestions ?? test.total_questions ?? 0) || 0,
+    };
   }
   let fileQuestions;
   let questionCount;
@@ -2409,11 +2449,13 @@ router.post("/tests/:id/publish", async (req, res) => {
         client,
       );
       // Freeze an immutable revision of the just-published configuration.
-      publishedRevision = await publishTestRevision(
-        client,
-        test.id,
-        req.user?.id ?? null,
-      );
+      if (!isComingSoonAnnouncement(test)) {
+        publishedRevision = await publishTestRevision(
+          client,
+          test.id,
+          req.user?.id ?? null,
+        );
+      }
       if (liveTouched) {
         await syncLiveTestRow(client, {
           ...test,

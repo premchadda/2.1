@@ -904,6 +904,14 @@ export default function TestFormModal({
                         );
                       })}
                     </div>
+                    {formData.isComingSoon && (
+                      <p className="mt-2 text-xs text-amber-700 dark:text-amber-300">
+                        Published Coming Soon announcements hide questions,
+                        marks, duration and dates. Live registrations can open
+                        early. Untick Coming Soon and save only when the paper
+                        is ready.
+                      </p>
+                    )}
                     {formData.isLive && (
                       <p className="text-[11px] text-gray-600 dark:text-gray-400 mt-1">
                         Live is a scheduled delivery mode. Choose the Full Mock,

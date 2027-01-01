@@ -28,6 +28,7 @@ import {
   checkIsLiveExpired,
   checkIsArchivedLive,
   checkIsUpcoming,
+  checkIsComingSoon,
   checkIsLive,
   checkIsQuiz,
   isPublishedCatalogTest,
@@ -159,10 +160,10 @@ export default function LiveTests({ defaultFormat = "tests" }) {
 
   // Fetch user attempts to pre-populate registered tests
   const { data: userAttempts = [] } = useQuery({
-    queryKey: ["user-attempts-live", user?.id],
+    queryKey: ["live-registrations", user?.id],
     queryFn: async () => {
       try {
-        const res = await api.get("/api/users/attempts");
+        const res = await api.get("/api/live-tests/registrations");
         return res.data?.data || [];
       } catch {
         return [];
@@ -173,12 +174,26 @@ export default function LiveTests({ defaultFormat = "tests" }) {
   });
 
   useEffect(() => {
+    setRegisteredTests(new Set());
+  }, [user?.id]);
+
+  useEffect(() => {
     if (Array.isArray(userAttempts) && userAttempts.length > 0) {
       setRegisteredTests((prev) => {
         const next = new Set(prev);
         userAttempts.forEach((a) => {
-          const testId = a.testId || a.test_id || a.testIdShared || a.id;
-          if (testId) next.add(String(testId));
+          const sessionId = a.live_session_id ?? a.liveSessionId;
+          if (sessionId) next.add(`session:${sessionId}`);
+          for (const testId of [
+            a.public_id,
+            a.publicId,
+            a.slug,
+            a.testId,
+            a.test_id,
+            a.id,
+          ]) {
+            if (testId) next.add(String(testId));
+          }
         });
         return next;
       });
@@ -388,6 +403,10 @@ export default function LiveTests({ defaultFormat = "tests" }) {
       const dateVal = getTestStartDate(t);
       const scheduled = dateVal ? new Date(dateVal) : null;
 
+      if (checkIsComingSoon(t)) {
+        if (t.eventWindow !== "unavailable") upcoming.push(t);
+        return;
+      }
       if (isArchived) {
         // Fully archived after 7 days: hidden from LiveTests listing
         return;
@@ -585,6 +604,10 @@ export default function LiveTests({ defaultFormat = "tests" }) {
       navigate("/login", { state: { from: "/live-tests" } });
       return;
     }
+    if (checkIsComingSoon(test)) {
+      chooseWindow("upcoming");
+      return;
+    }
     navigate(`/live-tests/${getTestId(test)}`);
   };
 
@@ -599,11 +622,18 @@ export default function LiveTests({ defaultFormat = "tests" }) {
 
     try {
       setRegisteringId(testId);
-      const response = await api.post(`/api/live-tests/${testId}/register`);
+      const response = await api.post(
+        `/api/live-tests/${test.liveTestId ?? test.live_test_id ?? testId}/register`,
+      );
+      void queryClient.invalidateQueries({
+        queryKey: ["live-registrations", user?.id],
+      });
 
       setRegisteredTests((prev) => {
         const next = new Set(prev);
         next.add(testId);
+        const sessionId = test.liveTestId ?? test.live_test_id;
+        if (sessionId) next.add(`session:${sessionId}`);
         return next;
       });
 
@@ -677,7 +707,7 @@ export default function LiveTests({ defaultFormat = "tests" }) {
 
           return (
             <div key={testId} className="flex flex-col gap-1.5">
-              {isLiveSession && (
+              {isLiveSession && !checkIsComingSoon(test) && (
                 <div
                   className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 px-1"
                   aria-live="polite"
@@ -721,7 +751,7 @@ export default function LiveTests({ defaultFormat = "tests" }) {
                 isLiveArena={isLiveSession}
                 onRegister={extraCardProps.onRegister}
                 isRegistered={
-                  extraCardProps.isRegistered?.(testId) ??
+                  extraCardProps.isRegistered?.(testId, test) ??
                   extraCardProps.isRegistered
                 }
                 isRegistering={
@@ -991,7 +1021,12 @@ export default function LiveTests({ defaultFormat = "tests" }) {
               ? { showLeaderboardAndReview: true }
               : {
                   onRegister: handleRegister,
-                  isRegistered: (testId) => registeredTests.has(testId),
+                  isRegistered: (testId, test) => {
+                    const sessionId = test?.liveTestId ?? test?.live_test_id;
+                    return sessionId
+                      ? registeredTests.has(`session:${sessionId}`)
+                      : registeredTests.has(testId);
+                  },
                   isRegistering: (testId) => registeringId === testId,
                 }),
           })

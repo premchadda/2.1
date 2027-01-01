@@ -39,7 +39,7 @@ const SERIES_TEST_COUNTS_SQL = `
          COUNT(*)::int AS test_count,
          COUNT(*) FILTER (WHERE ${catalogFree("tests")})::int AS free_count
   FROM tests
-  WHERE ${publicCatalogVisibility("tests")}
+  WHERE ${publicCatalogVisibility("tests")} AND NOT COALESCE(tests.is_coming_soon,false)
     AND series_id = ANY($1::int[])
   GROUP BY series_id, category, sub_category, type, test_type, is_live, is_pyq, pyq_year, catalog_kind`;
 

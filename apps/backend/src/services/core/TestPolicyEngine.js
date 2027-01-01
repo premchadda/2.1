@@ -280,7 +280,12 @@ export class TestPolicyEngine {
     const hasActiveAttempt = Boolean(context.activeAttempt);
     const completedAttemptsCount = Number(context.completedAttemptsCount || 0);
 
-    if (isAdmin) {
+    if (test.isComingSoon === true || test.is_coming_soon === true) {
+      canViewInstructions = false;
+      canStart = false;
+      startCode = "TEST_COMING_SOON";
+      startMessage = "This test is coming soon.";
+    } else if (isAdmin) {
       canStart = true;
     } else if (!user) {
       canStart = false;
