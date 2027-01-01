@@ -121,8 +121,9 @@ function TestDetailsContent() {
     queryKey: ["user-attempts", user?.id ?? user?._id],
     queryFn: async () => {
       const response = await userAPI.getAttempts({ dedup: false });
-      return response.data?.data || [];
+      return response.data || { data: [] };
     },
+    select: (history) => Array.isArray(history) ? history : history?.data ?? [],
     enabled: !!user,
     staleTime: 1000 * 60,
   });

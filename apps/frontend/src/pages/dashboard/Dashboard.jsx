@@ -68,6 +68,13 @@ import {
   setDashboardCache,
 } from "../../shared/lib/dashboardCache";
 
+// The private history API reports all completed submissions separately from
+// its paginated history rows (which can also include created quiz templates).
+const readCompletedAttemptTotal = (response) => {
+  const total = response?.data?.completedAttemptTotal ?? response?.completedAttemptTotal;
+  return Number.isSafeInteger(total) && total >= 0 ? total : null;
+};
+
 function Dashboard() {
   const { user } = useAuth();
   const currentUserId = user?.id || user?._id || user?.email || null;
@@ -92,6 +99,9 @@ function DashboardContent({ user, currentUserId }) {
   const [allExams, setAllExams] = useState(() => cachedData?.examsData || []);
   const [attemptRows, setAttemptRows] = useState(
     () => cachedData?.attemptsData || [],
+  );
+  const [completedAttemptTotal, setCompletedAttemptTotal] = useState(
+    () => readCompletedAttemptTotal(cachedData),
   );
   // An empty initial/cache array is not evidence of an empty account.
   const [attemptsStatus, setAttemptsStatus] = useState("loading");
@@ -170,6 +180,7 @@ function DashboardContent({ user, currentUserId }) {
             if (!Array.isArray(payload))
               throw new Error("Invalid attempt history");
             setAttemptRows(payload);
+            setCompletedAttemptTotal(readCompletedAttemptTotal(response));
             setAttemptsStatus("ready");
           },
         ).then((result) => {
@@ -393,6 +404,9 @@ function DashboardContent({ user, currentUserId }) {
             allSeries,
             allTests,
             attemptsData,
+            completedAttemptTotal: attemptsRes.status === "fulfilled"
+              ? readCompletedAttemptTotal(attemptsRes.value)
+              : readCompletedAttemptTotal(previousCache),
             examsData,
             userEnrolledSeries: fetchedEnrolled,
             topPerformers: performersSorted,
@@ -961,13 +975,16 @@ function DashboardContent({ user, currentUserId }) {
 
   // Calculate user stats by fusing analytics with real-time attempt rows
   const userStats = useMemo(() => {
-    const testsTaken =
+    // Prefer the exact same owner-scoped count as the Tests page, including
+    // zero. Analytics and recent history may be bounded or stale.
+    const testsTaken = completedAttemptTotal ?? (
       Number(analytics?.totalTests) > 0
         ? Number(analytics.totalTests)
         : Math.max(
             derivedStatsFromAttempts.testsTaken,
             Number(user?.testsTaken) || Number(user?.totalTests) || 0,
-          );
+          )
+    );
 
     const accuracy =
       Number(analytics?.avgAccuracy) > 0
@@ -1016,7 +1033,7 @@ function DashboardContent({ user, currentUserId }) {
       streak,
       improvement: analytics?.improvement || null,
     };
-  }, [analytics, derivedStatsFromAttempts, user]);
+  }, [analytics, completedAttemptTotal, derivedStatsFromAttempts, user]);
 
   // Helper function to get category emoji for dashboard
   const getCategoryEmojiForDashboard = (category) => {
@@ -1119,11 +1136,11 @@ function DashboardContent({ user, currentUserId }) {
               </div>
               <div className="grid grid-cols-4 gap-1.5 sm:gap-2">
                 <div className="text-center px-1.5 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] hover:-translate-y-0.5 border border-white/15 hover:border-cyan-300/40 flex flex-col justify-center items-center transition-all duration-200">
-                  <p className="text-xs xs:text-sm sm:text-base font-bold font-mono tabular-nums text-white leading-none truncate w-full">
+                  <p data-testid="dashboard-completed-attempts" className="text-xs xs:text-sm sm:text-base font-bold font-mono tabular-nums text-white leading-none truncate w-full">
                     {userStats.testsTaken}
                   </p>
-                  <p className="text-cyan-100/80 text-[9px] sm:text-[10px] mt-1 font-semibold tracking-wider uppercase truncate w-full">
-                    Tests
+                  <p title="Completed attempts, including retakes" className="text-cyan-100/80 text-[9px] sm:text-[10px] mt-1 font-semibold tracking-wider uppercase w-full">
+                    Attempts
                   </p>
                 </div>
                 <div className="text-center px-1.5 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] hover:-translate-y-0.5 border border-white/15 hover:border-cyan-300/40 flex flex-col justify-center items-center transition-all duration-200">

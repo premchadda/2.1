@@ -368,12 +368,12 @@ export default function TestMobileSolutionsCard({
     <section
       data-testid="mobile-solution-card"
       aria-label="Mobile Question Solutions"
-      className="w-full bg-white dark:bg-slate-900 rounded-none sm:rounded-2xl border-x-0 border-t-0 border-b sm:border border-slate-200/80 dark:border-slate-800 shadow-sm"
+      className="result-panel w-full bg-white dark:bg-slate-900 rounded-xl sm:rounded-2xl border border-slate-300 dark:border-slate-700 shadow-sm"
     >
       {/* Top Control Row: Sticks cleanly at top-0 when scrolling questions — Horizontally Scrollable Sections (Left) + Multi-Select Filter Dropdown (Right) */}
       <div
         data-testid="sol-controls-bar"
-        className="sticky top-0 z-30 px-2.5 sm:px-3.5 py-2 border-b border-slate-200/75 dark:border-slate-800 bg-slate-50/95 dark:bg-slate-900/95 backdrop-blur-md shadow-2xs rounded-t-none sm:rounded-t-2xl flex items-center gap-2"
+        className="sticky top-0 z-30 px-2.5 sm:px-3.5 py-2 border-b border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 shadow-xs rounded-t-xl sm:rounded-t-2xl flex items-center gap-2"
       >
         {/* Scrollable Section Tabs (Left to Right) */}
         <div
@@ -572,7 +572,7 @@ export default function TestMobileSolutionsCard({
       </div>
 
       {/* Question List */}
-      <div className="p-3 space-y-2.5">
+      <div className="p-2.5 sm:p-3 space-y-2">
         {filtered.length === 0 ? (
           <div className="py-8 px-4 text-center rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-dashed border-slate-300 dark:border-slate-700 space-y-2">
             <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
@@ -601,10 +601,10 @@ export default function TestMobileSolutionsCard({
                 : "bg-slate-300 dark:bg-slate-600 text-slate-800 dark:text-slate-100 border border-slate-400/50 dark:border-slate-500";
 
             const cardCls = isCorrect
-              ? "bg-emerald-50/40 dark:bg-emerald-950/15 border-emerald-200/80 dark:border-emerald-900/50"
+              ? "bg-emerald-50 dark:bg-emerald-950/45 border-emerald-300 dark:border-emerald-800"
               : isWrong
-                ? "bg-rose-50/40 dark:bg-rose-950/15 border-rose-200/80 dark:border-rose-900/50"
-                : "bg-slate-100/90 dark:bg-slate-800/45 border-slate-200 dark:border-slate-700/80";
+                ? "bg-rose-50 dark:bg-rose-950/45 border-rose-300 dark:border-rose-800"
+                : "bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-600";
 
             const rawUserAns =
               item.q.userAnswer ??
@@ -677,7 +677,7 @@ export default function TestMobileSolutionsCard({
                     )
                   }
                   aria-expanded={isExpanded}
-                  className="w-full p-3 flex items-start gap-2.5 text-left cursor-pointer"
+                  className="w-full p-2.5 sm:p-3 flex items-start gap-2.5 text-left cursor-pointer"
                 >
                   <span
                     data-testid="mobile-solution-qnum"

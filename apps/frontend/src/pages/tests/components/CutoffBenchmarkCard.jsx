@@ -55,9 +55,9 @@ export default function CutoffBenchmarkCard({
       data-section-id="cutoff"
       className="w-full min-w-0"
     >
-      <div className="w-full bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200/80 dark:border-slate-800 overflow-hidden">
+      <div className="w-full result-panel bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-300 dark:border-slate-700 overflow-hidden">
         {/* Compact Header */}
-        <div className="bg-gradient-to-r from-sky-50/80 via-indigo-50/55 to-teal-50/50 dark:from-sky-950/35 dark:via-indigo-950/20 dark:to-teal-950/20 px-3.5 sm:px-4 py-2.5 sm:py-3 border-b border-sky-100/70 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+        <div className="bg-sky-100/90 dark:bg-sky-950 px-3.5 sm:px-4 py-2.5 sm:py-3 border-b border-sky-200 dark:border-sky-800 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <div className="w-7 h-7 rounded-lg bg-sky-50 dark:bg-sky-950/50 border border-sky-200/70 dark:border-sky-800/50 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
               <Award className="w-4 h-4" />
@@ -84,7 +84,7 @@ export default function CutoffBenchmarkCard({
         </div>
 
         <div
-          className={compact ? "p-3.5 space-y-3" : "p-3.5 sm:p-5 space-y-3.5"}
+          className={compact ? "p-3 space-y-2.5" : "p-3 sm:p-4 space-y-2.5"}
         >
           {/* Concise Status Row */}
           <div
@@ -156,7 +156,7 @@ export default function CutoffBenchmarkCard({
             </div>
 
             {userCat && Number(result?.categoryRank) > 0 ? (
-              <div className="inline-flex items-center gap-1.5 self-start bg-slate-50 dark:bg-slate-800/60 px-2.5 py-1 rounded-xl border border-slate-200/80 dark:border-slate-700/60 text-[11px] font-extrabold text-slate-900 dark:text-white tabular-nums shrink-0">
+              <div className="inline-flex items-center gap-1.5 self-start bg-slate-50 dark:bg-slate-800/60 px-2.5 py-1 rounded-xl border border-slate-300 dark:border-slate-600 text-[11px] font-extrabold text-slate-900 dark:text-white tabular-nums shrink-0">
                 <Award className="w-3.5 h-3.5 text-sky-500" />
                 <span>
                   Cat. Rank #{result.categoryRank}

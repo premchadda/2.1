@@ -1123,7 +1123,7 @@ function TestResultContent() {
       <div
         aria-busy="true"
         aria-label="Loading Test Result"
-        className="min-h-screen flex flex-col bg-[#F5F7FB] dark:bg-slate-950 relative"
+        className="min-h-screen flex flex-col bg-[#E8EDF5] dark:bg-slate-950 relative"
       >
         <Helmet>
           <title>Test Result | Trstprep</title>
@@ -1157,15 +1157,10 @@ function TestResultContent() {
         </div>
 
         <div className="flex-1 relative">
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 z-0 bg-[radial-gradient(rgba(100,116,139,0.22)_1px,transparent_1px)] dark:bg-[radial-gradient(rgba(148,163,184,0.14)_1px,transparent_1px)] [background-size:18px_18px]"
-          />
-
-          <div className="relative z-10 max-w-7xl w-full mx-auto px-3 sm:px-5 lg:px-6 py-4 sm:py-6 grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-start">
-            <main className="lg:col-span-8 min-w-0 w-full space-y-5 sm:space-y-6">
+          <div className="relative z-10 max-w-7xl w-full mx-auto px-3 sm:px-5 lg:px-6 py-4 sm:py-6 grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-4 lg:gap-4 items-start">
+            <main className="lg:col-span-8 min-w-0 w-full space-y-3 sm:space-y-4">
               {/* Hero Score Card Skeleton */}
-              <div className="bg-white/95 dark:bg-slate-900 rounded-2xl sm:rounded-3xl border border-slate-200/80 dark:border-slate-800 p-4 sm:p-6 shadow-sm space-y-4">
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-300 dark:border-slate-700 p-3 sm:p-4 shadow-sm space-y-3">
                 <div className="flex items-center gap-4 sm:gap-6">
                   {committedReceipt ? (
                     <div
@@ -1254,7 +1249,7 @@ function TestResultContent() {
               </div>
 
               {/* Scorecard Section Skeleton */}
-              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 sm:p-5 space-y-3 shadow-sm">
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-300 dark:border-slate-700 p-3 sm:p-4 space-y-2.5 shadow-sm">
                 <div className="flex justify-between items-center">
                   <div className="h-5 w-44 rounded skeleton-enhanced" />
                   <div className="h-6 w-20 rounded-lg skeleton-enhanced" />
@@ -1270,7 +1265,7 @@ function TestResultContent() {
             </main>
 
             {/* Right Column Skeleton (Cutoff before Rank) */}
-            <aside className="hidden lg:flex lg:col-span-4 flex-col gap-5 w-full min-w-0">
+            <aside className="hidden lg:flex lg:col-span-4 flex-col gap-3 sm:gap-4 w-full min-w-0">
               <div className="h-36 w-full rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 skeleton-enhanced" />
               <div className="h-28 w-full rounded-2xl skeleton-enhanced" />
               <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 space-y-2.5">
@@ -1519,7 +1514,7 @@ function TestResultContent() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F5F7FB] dark:bg-slate-950 relative page-transition">
+    <div className="min-h-screen flex flex-col bg-[#E8EDF5] dark:bg-slate-950 relative page-transition">
       <Helmet>
         <title>Test Result | Trstprep</title>
         <meta
@@ -1675,16 +1670,11 @@ function TestResultContent() {
       {/* ═══ UNIFIED PAGE BODY (Scrolls seamlessly together; Left Analysis + Right Cutoff & Rank) ═══ */}
       <div className="flex-1 relative">
         <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 z-0 bg-[radial-gradient(rgba(100,116,139,0.2)_1px,transparent_1px)] dark:bg-[radial-gradient(rgba(148,163,184,0.14)_1px,transparent_1px)] [background-size:18px_18px]"
-        />
-
-        <div
           data-testid="result-body-grid"
-          className={`relative z-10 max-w-7xl w-full mx-auto pb-24 lg:pb-10 grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-start ${
+          className={`relative z-10 max-w-7xl w-full mx-auto pb-24 lg:pb-10 grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-4 lg:gap-4 items-start ${
             mobileTab !== "analysis"
-              ? "px-0 sm:px-5 lg:px-6 pt-0 lg:pt-6"
-              : "px-3 sm:px-5 lg:px-6 py-4 sm:py-6"
+              ? "px-2.5 sm:px-5 lg:px-6 pt-0 lg:pt-4"
+              : "px-2.5 sm:px-5 lg:px-6 py-3 sm:py-4"
           }`}
         >
           {/* ── LEFT / MAIN COLUMN ── */}
@@ -1693,25 +1683,17 @@ function TestResultContent() {
             <div
               className={
                 mobileTab !== "analysis"
-                  ? "hidden lg:block space-y-5 sm:space-y-6"
-                  : "space-y-5 sm:space-y-6"
+                  ? "hidden lg:block space-y-3 sm:space-y-4"
+                  : "space-y-3 sm:space-y-4"
               }
             >
               {/* ── Section 1: Overall Performance Summary ── */}
               <section data-section-id="score" className="w-full min-w-0">
-                <div className="relative bg-gradient-to-br from-indigo-50/90 via-white to-sky-50/75 dark:from-slate-900 dark:via-indigo-950/90 dark:to-slate-900 rounded-2xl sm:rounded-3xl border border-indigo-200/70 dark:border-indigo-900/50 p-3.5 sm:p-5 md:p-6 overflow-hidden shadow-sm transition-all duration-300">
-                  {/* Soft Ambient Glow & Dot Background Effects */}
-                  <div className="absolute inset-0 overflow-hidden pointer-events-none z-0">
-                    <div className="absolute -top-32 -left-32 w-80 h-80 bg-indigo-400/12 dark:bg-indigo-500/15 rounded-full blur-3xl" />
-                    <div className="absolute -bottom-32 -right-32 w-80 h-80 bg-teal-400/12 dark:bg-teal-500/15 rounded-full blur-3xl" />
-                    <div
-                      aria-hidden="true"
-                      className="absolute inset-0 bg-[radial-gradient(rgba(99,102,241,0.14)_1px,transparent_1px)] dark:bg-[radial-gradient(rgba(148,163,184,0.14)_1px,transparent_1px)] [background-size:18px_18px]"
-                    />
-                  </div>
+                <div className="result-panel relative bg-white dark:bg-slate-900 rounded-2xl border border-indigo-300 dark:border-indigo-800 p-3 sm:p-4 overflow-hidden shadow-sm">
+                  <div aria-hidden="true" className="absolute top-0 inset-x-0 h-1 bg-indigo-500 dark:bg-indigo-400" />
 
                   {/* Top Row: Left Marks Dial + Right Test Name, Rank, Percentile, Badge */}
-                  <div className="relative z-10 flex flex-row items-center gap-3 sm:gap-6 text-left">
+                  <div className="relative z-10 flex flex-row items-center gap-3 sm:gap-4 text-left">
                     {/* Score Dial / Marks Display (Left Side) */}
                     <div className="relative w-20 h-20 sm:w-36 sm:h-36 md:w-40 md:h-40 flex-shrink-0 bg-white dark:bg-slate-900 rounded-full p-1.5 sm:p-2.5 shadow-md border-2 border-indigo-200 dark:border-indigo-800/80">
                       <svg
@@ -1768,7 +1750,7 @@ function TestResultContent() {
                     </div>
 
                     {/* Right Side: Overall Performance Summary + Larger Standing Cards */}
-                    <div className="flex-1 min-w-0 flex flex-col justify-center space-y-2 sm:space-y-2.5">
+                    <div className="flex-1 min-w-0 flex flex-col justify-center space-y-1.5 sm:space-y-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
                           Overall Performance Summary
@@ -1852,7 +1834,7 @@ function TestResultContent() {
                   </div>
 
                   {/* Encouraging Copy Banner (Full Width Row) */}
-                  <div className="relative z-10 bg-white/75 dark:bg-slate-800/75 backdrop-blur-md rounded-xl p-2.5 sm:p-3 border border-indigo-100 dark:border-indigo-900/40 flex items-center gap-2 shadow-2xs mt-2.5 sm:mt-4">
+                  <div className="relative z-10 bg-indigo-50 dark:bg-indigo-950/50 rounded-lg p-2.5 border border-indigo-200 dark:border-indigo-800 flex items-center gap-2 shadow-2xs mt-2.5 sm:mt-4">
                     <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
                     <p className="text-slate-700 dark:text-emerald-300 text-xs sm:text-sm font-bold leading-snug">
                       {getEncouragingCopy()}
@@ -1860,13 +1842,13 @@ function TestResultContent() {
                   </div>
 
                   {/* 5 KPI Cards/Buttons: Attempted, Correct, Wrong, Accuracy, Time Taken */}
-                  <div className="relative z-10 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 sm:gap-3 mt-3 sm:mt-4">
+                  <div className="relative z-10 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-1.5 sm:gap-2 mt-2.5 sm:mt-3">
                     <button
                       type="button"
                       data-testid="kpi-attempted-btn"
                       onClick={() => jumpToStatusFilter("attempted")}
                       style={{ "--card-index": 0 }}
-                      className="card-enter card-hover-lift cursor-card bg-white/90 dark:bg-slate-800/90 backdrop-blur-md rounded-xl sm:rounded-2xl p-2.5 sm:p-3.5 border border-cyan-200/80 dark:border-cyan-800/60 hover:border-cyan-400 shadow-2xs text-center sm:text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                      className="card-enter card-hover-lift cursor-card bg-cyan-50 dark:bg-cyan-950/60 rounded-xl p-2 sm:p-3 border border-cyan-300 dark:border-cyan-800 hover:border-cyan-400 shadow-2xs text-center sm:text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                       title="Click to inspect attempted questions"
                     >
                       <p className="text-[10px] sm:text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate flex items-center gap-1 justify-center sm:justify-start">
@@ -1889,7 +1871,7 @@ function TestResultContent() {
                       data-testid="kpi-correct-btn"
                       onClick={() => jumpToStatusFilter("correct")}
                       style={{ "--card-index": 1 }}
-                      className="card-enter card-hover-lift cursor-card bg-white/90 dark:bg-slate-800/90 backdrop-blur-md rounded-xl sm:rounded-2xl p-2.5 sm:p-3.5 border border-indigo-100 dark:border-slate-700/70 hover:border-emerald-300 shadow-2xs text-center sm:text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                      className="card-enter card-hover-lift cursor-card bg-emerald-50 dark:bg-emerald-950/50 rounded-xl p-2 sm:p-3 border border-emerald-300 dark:border-emerald-800 hover:border-emerald-500 shadow-2xs text-center sm:text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                       title="Click to inspect correct questions"
                     >
                       <p className="text-[10px] sm:text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate flex items-center gap-1 justify-center sm:justify-start">
@@ -1912,7 +1894,7 @@ function TestResultContent() {
                       data-testid="kpi-wrong-btn"
                       onClick={() => jumpToStatusFilter("wrong")}
                       style={{ "--card-index": 2 }}
-                      className="card-enter card-hover-lift cursor-card bg-white/90 dark:bg-slate-800/90 backdrop-blur-md rounded-xl sm:rounded-2xl p-2.5 sm:p-3.5 border border-indigo-100 dark:border-slate-700/70 hover:border-rose-300 shadow-2xs text-center sm:text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                      className="card-enter card-hover-lift cursor-card bg-rose-50 dark:bg-rose-950/50 rounded-xl p-2 sm:p-3 border border-rose-300 dark:border-rose-800 hover:border-rose-500 shadow-2xs text-center sm:text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                       title="Click to inspect wrong questions"
                     >
                       <p className="text-[10px] sm:text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate flex items-center gap-1 justify-center sm:justify-start">
@@ -1932,7 +1914,7 @@ function TestResultContent() {
 
                     <div
                       style={{ "--card-index": 3 }}
-                      className="card-enter card-hover-lift cursor-card bg-white/90 dark:bg-slate-800/90 backdrop-blur-md rounded-xl sm:rounded-2xl p-2.5 sm:p-3.5 border border-indigo-100 dark:border-slate-700/70 shadow-2xs text-center sm:text-left"
+                      className="card-enter card-hover-lift cursor-card bg-slate-100 dark:bg-slate-800 rounded-xl p-2 sm:p-3 border border-slate-300 dark:border-slate-700 shadow-2xs text-center sm:text-left"
                     >
                       <p
                         className="text-[10px] sm:text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate flex items-center gap-1 justify-center sm:justify-start"
@@ -1953,7 +1935,7 @@ function TestResultContent() {
 
                     <div
                       style={{ "--card-index": 4 }}
-                      className="col-span-2 sm:col-span-1 card-enter card-hover-lift cursor-card bg-white/90 dark:bg-slate-800/90 backdrop-blur-md rounded-xl sm:rounded-2xl p-2.5 sm:p-3.5 border border-indigo-100 dark:border-slate-700/70 shadow-2xs text-center sm:text-left"
+                      className="col-span-2 sm:col-span-1 card-enter card-hover-lift cursor-card bg-blue-50 dark:bg-blue-950/50 rounded-xl p-2 sm:p-3 border border-blue-300 dark:border-blue-800 shadow-2xs text-center sm:text-left"
                     >
                       <p
                         className="text-[10px] sm:text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate flex items-center gap-1 justify-center sm:justify-start"
@@ -2055,7 +2037,7 @@ function TestResultContent() {
               </div>
 
               {/* Mobile / Tablet Quick Jump Buttons (< lg) */}
-              <div className="lg:hidden pt-3 pb-1 border-t border-slate-200/80 dark:border-slate-800 flex flex-col sm:flex-row gap-3">
+              <div className="lg:hidden result-panel bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl p-2.5 flex flex-col sm:flex-row gap-2">
                 <button
                   type="button"
                   onClick={() => handleMobileTabChange("solution")}
@@ -2118,7 +2100,7 @@ function TestResultContent() {
           {/* ── DESKTOP RIGHT COLUMN (Scrolls with page: Cutoff first, then Rank & Top Rankers) ── */}
           <aside
             data-testid="desktop-right-column"
-            className="hidden lg:flex lg:col-span-4 flex-col gap-5 w-full min-w-0"
+            className="hidden lg:flex lg:col-span-4 flex-col gap-3 sm:gap-4 w-full min-w-0"
           >
             <CutoffBenchmarkCard compact result={result} />
 

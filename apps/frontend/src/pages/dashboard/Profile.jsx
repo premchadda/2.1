@@ -726,8 +726,8 @@ function ProfileView({ initialTab = "personal" }) {
       <div className="bg-gray-50 dark:bg-gray-900 pb-4 md:pb-8">
         <ProfileHeader
           user={displayUser}
-          personalInfo={personalInfo}
           userStats={userStats}
+          onViewAnalysis={() => navigate("/analysis")}
           fileInputRef={fileInputRef}
           bannerFileInputRef={bannerFileInputRef}
           handlePhotoClick={handlePhotoClick}

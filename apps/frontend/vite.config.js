@@ -6,6 +6,7 @@ import { VitePWA } from "vite-plugin-pwa";
 import { isAppShellNavigation } from "./src/shared/lib/pwaNavigation.js";
 import { visualizer } from "rollup-plugin-visualizer";
 import path from "path";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "url";
 import {
   discoveryAssetsPlugin,
@@ -171,85 +172,10 @@ export default defineConfig(({ mode }) => {
         // disabling plugin-added entries avoids duplicate SW precache URLs.
         includeAssets: [],
         includeManifestIcons: false,
-        manifest: {
-          id: "/",
-          name: "Trstprep - Exam Prep Platform",
-          short_name: "Trstprep",
-          description:
-            "India's platform for SSC, Railway & Banking exam preparation. Mock tests, practice labs, and study materials.",
-          theme_color: "#6366f1",
-          background_color: "#ffffff",
-          display: "standalone",
-          orientation: "portrait",
-          scope: "/",
-          start_url: "/",
-          lang: "en-IN",
-          dir: "ltr",
-          categories: ["education", "productivity"],
-          prefer_related_applications: false,
-          shortcuts: [
-            {
-              name: "Test Series",
-              short_name: "Tests",
-              description: "Explore full & sectional test series",
-              url: "/test-series",
-              icons: [{ src: "/icons/icon-192.png", sizes: "192x192" }],
-            },
-            {
-              name: "Live Tests",
-              short_name: "Live",
-              description: "Attempt live all-India mock tests",
-              url: "/live-tests",
-              icons: [{ src: "/icons/icon-192.png", sizes: "192x192" }],
-            },
-            {
-              name: "Practice Lab",
-              short_name: "Practice",
-              description: "Topic-wise practice questions",
-              url: "/practice",
-              icons: [{ src: "/icons/icon-192.png", sizes: "192x192" }],
-            },
-            {
-              name: "Current Affairs",
-              short_name: "GK",
-              description: "Daily news & current affairs",
-              url: "/current-affairs",
-              icons: [{ src: "/icons/icon-192.png", sizes: "192x192" }],
-            },
-          ],
-          icons: [
-            {
-              src: "/favicon.svg",
-              sizes: "any",
-              type: "image/svg+xml",
-              purpose: "any",
-            },
-            {
-              src: "/icons/icon-192.png",
-              sizes: "192x192",
-              type: "image/png",
-              purpose: "any",
-            },
-            {
-              src: "/icons/icon-512.png",
-              sizes: "512x512",
-              type: "image/png",
-              purpose: "any",
-            },
-            {
-              src: "/icons/icon-192-maskable.png",
-              sizes: "192x192",
-              type: "image/png",
-              purpose: "maskable",
-            },
-            {
-              src: "/icons/icon-512-maskable.png",
-              sizes: "512x512",
-              type: "image/png",
-              purpose: "maskable",
-            },
-          ],
-        },
+        // Keep the install manifest and generated production manifest in sync.
+        manifest: JSON.parse(
+          readFileSync(path.resolve(__dirname, "public/manifest.webmanifest"), "utf8"),
+        ),
         workbox: {
           globPatterns: ["**/*.{js,css,html,svg,png,woff2}"],
           cleanupOutdatedCaches: true,

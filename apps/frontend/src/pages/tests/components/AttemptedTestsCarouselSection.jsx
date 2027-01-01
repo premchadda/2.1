@@ -27,6 +27,8 @@ const MAX_CAROUSEL_CARDS = 12;
  */
 export default function AttemptedTestsCarouselSection({
   attempts = [],
+  completedAttemptTotal,
+  historyTotal,
   isLoading = false,
   onExploreClick,
 }) {
@@ -34,9 +36,14 @@ export default function AttemptedTestsCarouselSection({
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
 
-  const visibleAttempts = Array.isArray(attempts)
-    ? attempts.slice(0, MAX_CAROUSEL_CARDS)
-    : [];
+  const attemptItems = Array.isArray(attempts) ? attempts : [];
+  const completedOnPage = attemptItems.filter((attempt) => attempt.score !== null || !checkIsQuiz(attempt)).length;
+  const exactTotal = Number.isSafeInteger(completedAttemptTotal) && completedAttemptTotal >= 0;
+  const completedCount = exactTotal ? completedAttemptTotal : completedOnPage;
+  const exactHistory = Number.isSafeInteger(historyTotal) && historyTotal >= 0;
+  const entryCount = exactHistory ? historyTotal : attemptItems.length;
+  const entryLabel = entryCount === completedCount ? "Attempts" : "History Entries";
+  const visibleAttempts = attemptItems.slice(0, MAX_CAROUSEL_CARDS);
 
   const updateScrollControls = useCallback(() => {
     const el = scrollContainerRef.current;
@@ -75,30 +82,30 @@ export default function AttemptedTestsCarouselSection({
         className="relative overflow-hidden bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm"
       >
         {/* Header */}
-        <div className="bg-gradient-to-r from-emerald-50/80 via-teal-50/55 to-sky-50/50 dark:from-emerald-950/35 dark:via-teal-950/20 dark:to-sky-950/25 px-3.5 sm:px-5 py-3 sm:py-3.5 border-b border-emerald-100/70 dark:border-slate-800 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-2.5">
-          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+        <div className="bg-gradient-to-r from-emerald-50/80 via-teal-50/55 to-sky-50/50 dark:from-emerald-950/35 dark:via-teal-950/20 dark:to-sky-950/25 px-3.5 sm:px-5 py-3 sm:py-3.5 border-b border-emerald-100/70 dark:border-slate-800 flex flex-col sm:flex-row sm:flex-wrap lg:flex-nowrap items-stretch sm:items-center justify-between gap-2 sm:gap-2.5">
+          <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
             <div className="w-7 h-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200/70 dark:border-emerald-800/50 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shrink-0">
               <ClipboardCheck className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <h2
                   id="attempted-tests-section-heading"
-                  className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 leading-tight truncate"
+                  className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 leading-tight"
                 >
                   Attempted Tests
                 </h2>
                 <span className="bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800/50 text-[10px] sm:text-xs font-semibold px-2 py-0.5 rounded-full tabular-nums shrink-0">
-                  {attempts.length} Attempted
+                  {completedCount}{!exactTotal && attemptItems.length >= 50 ? "+" : ""} Completed Attempts
                 </span>
               </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                Your recent test submissions &amp; scorecards
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                Retakes count as separate completed attempts
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 ml-auto sm:ml-0 shrink-0">
+          <div className="flex flex-wrap items-center justify-between sm:justify-end gap-1.5 sm:gap-2 w-full sm:w-auto shrink-0">
             {visibleAttempts.length > 0 && (
               <div
                 role="group"
@@ -339,7 +346,7 @@ export default function AttemptedTestsCarouselSection({
                 );
               })}
 
-              {attempts.length > MAX_CAROUSEL_CARDS && (
+              {entryCount > MAX_CAROUSEL_CARDS && (
                 <Link
                   to="/attempted-tests"
                   className="flex-shrink-0 w-52 sm:w-56 rounded-xl border border-dashed border-emerald-300/80 dark:border-emerald-800/70 bg-emerald-50/40 dark:bg-emerald-950/20 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 p-4 flex flex-col items-center justify-center text-center gap-2 transition-colors group"
@@ -348,7 +355,7 @@ export default function AttemptedTestsCarouselSection({
                     <ArrowRight className="w-5 h-5" aria-hidden="true" />
                   </div>
                   <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100">
-                    View All {attempts.length} Attempts
+                    View All {entryCount} {entryLabel}
                   </p>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
                     Open full Attempted Tests page

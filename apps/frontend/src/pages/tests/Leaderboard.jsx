@@ -221,8 +221,9 @@ export default function Leaderboard() {
     queryKey: ["user-attempts", userId],
     queryFn: async ({ signal }) => {
       const res = await api.get("/api/users/attempts", { signal });
-      return res.data?.data || [];
+      return res.data || { data: [] };
     },
+    select: (history) => Array.isArray(history) ? history : history?.data ?? [],
     enabled: Boolean(hasAccess && accountKey !== null && tab === "tests"),
     staleTime: 1000 * 60 * 5,
   });

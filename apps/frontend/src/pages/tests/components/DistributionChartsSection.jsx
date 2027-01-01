@@ -334,14 +334,14 @@ export default function DistributionChartsSection({
   return (
     <div
       data-testid="distribution-charts-section"
-      className="w-full flex flex-col gap-5"
+      className="w-full flex flex-col gap-3"
     >
       {/* ── Card A: Marks Distribution ── */}
       <section
         aria-label="Marks Distribution"
-        className="w-full bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200/80 dark:border-slate-800 overflow-hidden"
+        className="w-full result-panel bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-300 dark:border-slate-700 overflow-hidden"
       >
-        <div className="px-4 py-3 border-b border-slate-200/70 dark:border-slate-800 flex items-center justify-between gap-2 bg-gradient-to-r from-sky-50/70 via-slate-50/70 to-indigo-50/50 dark:from-sky-950/20 dark:via-slate-900 dark:to-indigo-950/20">
+        <div className="px-3 py-2.5 border-b border-slate-300 dark:border-slate-700 flex items-center justify-between gap-2 bg-sky-100/90 dark:bg-sky-950">
           <div className="flex items-center gap-2 min-w-0">
             <div className="w-7 h-7 rounded-lg bg-sky-500/10 dark:bg-sky-500/20 border border-sky-200/80 dark:border-sky-800 flex items-center justify-center shrink-0">
               <TrendingUp className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
@@ -363,7 +363,7 @@ export default function DistributionChartsSection({
           </span>
         </div>
 
-        <div className="p-3 sm:p-4 space-y-3">
+        <div className="p-3 sm:p-4 space-y-2.5">
           {/* Compact marker legend strip so overlapping bins stay 100% readable */}
           <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold tabular-nums">
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border border-sky-200/80 dark:border-sky-800/70">
@@ -380,7 +380,7 @@ export default function DistributionChartsSection({
             </span>
           </div>
 
-          <div className="w-full overflow-hidden">
+          <div className="w-full overflow-hidden bg-slate-50 dark:bg-slate-950/60 rounded-lg border border-slate-200 dark:border-slate-700 p-1">
             <svg
               viewBox={`0 0 ${lc.w} ${lc.h}`}
               role="img"
@@ -548,9 +548,9 @@ export default function DistributionChartsSection({
       {/* ── Card B: Question Distribution ── */}
       <section
         aria-label="Question Distribution"
-        className="w-full bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200/80 dark:border-slate-800 overflow-hidden"
+        className="w-full result-panel bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-300 dark:border-slate-700 overflow-hidden"
       >
-        <div className="px-4 py-3 border-b border-slate-200/70 dark:border-slate-800 flex items-center justify-between gap-2 bg-gradient-to-r from-indigo-50/70 via-slate-50/70 to-emerald-50/50 dark:from-indigo-950/20 dark:via-slate-900 dark:to-emerald-950/20">
+        <div className="px-3 py-2.5 border-b border-slate-300 dark:border-slate-700 flex items-center justify-between gap-2 bg-indigo-100/90 dark:bg-indigo-950">
           <div className="flex items-center gap-2 min-w-0">
             <div className="w-7 h-7 rounded-lg bg-indigo-500/10 dark:bg-indigo-500/20 border border-indigo-200/80 dark:border-indigo-800 flex items-center justify-center shrink-0">
               <BarChart3 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
@@ -569,7 +569,7 @@ export default function DistributionChartsSection({
           </span>
         </div>
 
-        <div className="p-3 sm:p-4 space-y-3">
+        <div className="p-3 sm:p-4 space-y-2.5">
           {/* Legend */}
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[10px] font-bold text-slate-600 dark:text-slate-300">
             {seriesColors.map((s) => (
@@ -583,7 +583,7 @@ export default function DistributionChartsSection({
             ))}
           </div>
 
-          <div className="w-full overflow-hidden">
+          <div className="w-full overflow-hidden bg-slate-50 dark:bg-slate-950/60 rounded-lg border border-slate-200 dark:border-slate-700 p-1">
             <svg
               viewBox={`0 0 ${bc.w} ${bc.h}`}
               role="img"

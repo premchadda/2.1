@@ -305,9 +305,9 @@ it("paginates merged attempt and created-quiz history with exact total and stabl
   query.mockReset();
   const timestamp = new Date("2020-01-02T00:00:00.000Z");
   query.mockResolvedValueOnce({ rows: [
-    { _source: 1, id: 45, _history_total: 1208, quiz_title: "Created quiz", quiz_question_count: 3, quiz_created_at: timestamp, slug: "quiz" },
-    { _source: 0, id: 82, public_id: "att_82", _history_total: 1208, test_id: 7, series_id: 4, test_title: "Original title", score: 40, total_marks: 100, submitted_at: timestamp, status: "completed", is_completed: true },
-  ] }).mockResolvedValueOnce({ rows: [{ _source: null, id: null, _history_total: 1208 }] });
+    { _source: 1, id: 45, _history_total: 1208, _completed_attempt_total: 1200, quiz_title: "Created quiz", quiz_question_count: 3, quiz_created_at: timestamp, slug: "quiz" },
+    { _source: 0, id: 82, public_id: "att_82", _history_total: 1208, _completed_attempt_total: 1200, test_id: 7, series_id: 4, test_title: "Original title", score: 40, total_marks: 100, submitted_at: timestamp, status: "completed", is_completed: true },
+  ] }).mockResolvedValueOnce({ rows: [{ _source: null, id: null, _history_total: 1208, _completed_attempt_total: 1200 }] });
   find.mockImplementation(async (collection) => collection === "tests" ? [{id: 7, title: "Current title", seriesId: 4}] : collection === "testSeries" ? [{id: 4,title: "Series"}] : []);
   const app = express();
   app.use("/api/users", userRoutes);
@@ -321,6 +321,9 @@ it("paginates merged attempt and created-quiz history with exact total and stabl
     expect(result.headers.get("cache-control")).toBe("private, no-store");
     const payload = await result.json();
     expect(payload.pagination).toEqual({page: 2,limit: 2,total: 1208,totalPages: 604});
+    expect(payload.completedAttemptTotal).toBe(1200);
+    expect(query.mock.calls[0][0]).toContain("COUNT(*) FILTER (WHERE source = 0)");
+    expect(query.mock.calls[0][0]).toContain("NOT COALESCE(is_deleted, false)");
     expect(payload.data).toMatchObject([
       {id:45,title:"Created quiz",totalMarks:3,date:timestamp.toISOString(),score:null},
       {id:"att_82",title:"Original title",score:40,totalMarks:100},
@@ -330,12 +333,13 @@ it("paginates merged attempt and created-quiz history with exact total and stabl
     expect(query.mock.calls[0][0]).toContain("created_by = $1 AND is_active = true");
     expect(find.mock.calls.every(([collection]) => ["tests","testSeries"].includes(collection))).toBe(true);
     const empty = await (await fetch(url+"?page=999&limit=2")).json();
-    expect(empty).toMatchObject({success:true,total:1208,data:[],pagination:{page:999,limit:2,total:1208,totalPages:604}});
-    query.mockResolvedValueOnce({ rows: [{ _source: null, id: null, _history_total: 1209 }] });
+    expect(empty).toMatchObject({success:true,total:1208,completedAttemptTotal:1200,data:[],pagination:{page:999,limit:2,total:1208,totalPages:604}});
+    query.mockResolvedValueOnce({ rows: [{ _source: null, id: null, _history_total: 1209, _completed_attempt_total: 1201 }] });
     const refreshed = await (await fetch(url+"?page=999&limit=2")).json();
     expect(refreshed.total).toBe(1209);
+    expect(refreshed.completedAttemptTotal).toBe(1201);
     expect(query).toHaveBeenCalledTimes(3);
-    query.mockResolvedValueOnce({ rows: [{ _source: null, id: null, _history_total: 1209 }] });
+    query.mockResolvedValueOnce({ rows: [{ _source: null, id: null, _history_total: 1209, _completed_attempt_total: 1201 }] });
     const malformed = await (await fetch(url+"?page="+ "9".repeat(400) +"&limit=1000")).json();
     expect(malformed.pagination).toMatchObject({page:1,limit:100,total:1209});
     expect(query.mock.lastCall[1]).toEqual([1,100,0]);
